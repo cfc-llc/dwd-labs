@@ -2,7 +2,8 @@ param([string]$ProjectDir,[string]$EngineExe,[string]$OutDir,[string]$Shots='V1,
 $ErrorActionPreference='Stop'
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 if(Test-Path "$OutDir\capture.json"){throw 'Use a new job id/output directory; refusing stale evidence'}
-$p=Start-Process -FilePath $EngineExe -WindowStyle Hidden -ArgumentList @('-batchmode','-projectPath',('"' + $ProjectDir + '"'),'-executeMethod','Stage8Setup.Capture','-logFile',('"' + "$OutDir\engine-capture.log" + '"'),'-stage8Out',('"' + $OutDir + '"'),'-stage8Shots',$Shots,'-stage8States',$States,'-stage8Fps',$MeasureFps,'-stage8Width',$Width,'-stage8Height',$Height) -Wait -PassThru
+. "$PSScriptRoot\process.ps1"
+$p=Start-Stage8Engine -OutDir $OutDir -FilePath $EngineExe -ArgumentList @('-batchmode','-projectPath',('"' + $ProjectDir + '"'),'-executeMethod','Stage8Setup.Capture','-logFile',('"' + "$OutDir\engine-capture.log" + '"'),'-stage8Out',('"' + $OutDir + '"'),'-stage8Shots',$Shots,'-stage8States',$States,'-stage8Fps',$MeasureFps,'-stage8Width',$Width,'-stage8Height',$Height)
 
 if($p.ExitCode -ne 0){throw "Capture engine exited $($p.ExitCode)"}
 $manifestPath=Join-Path $OutDir 'capture.json'
