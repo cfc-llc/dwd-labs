@@ -217,7 +217,7 @@ public static class RtsStage5Verification
             commander.ResetRange();
         }
         Result = result;
-        System.IO.File.WriteAllText("C:/Dwd/unity-toy/Logs/stage5-play-result.txt", result);
+        System.IO.File.WriteAllText(System.IO.Path.Combine(Application.dataPath, "..", "Logs", "stage5-play-result.txt"), result);
         Debug.Log("[STAGE5 PLAY RESULT] " + result);
     }
 }

@@ -21,7 +21,7 @@ public static class RtsStage6Verification
     static float oldScale, started, deadline;
     static List<string> report = new List<string>();
     static readonly Dictionary<TankController, Vector3> squadScales = new Dictionary<TankController, Vector3>();
-    static readonly string Output = "C:/Dwd/unity-toy/Logs/";
+    static readonly string Output = System.IO.Path.GetFullPath(System.IO.Path.Combine(Application.dataPath, "..", "Logs")) + "/";
     static int playerShots, enemyShots;
     static bool batchStarted, batchEnding, priorPlayOptionsEnabled;
     static int batchSuite;

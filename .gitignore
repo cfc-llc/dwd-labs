@@ -9,3 +9,5 @@
 *.sln
 *.slnx
 .mcp.json
+
+test-results/

@@ -14,7 +14,7 @@ using Object = UnityEngine.Object;
 [NoAutoStaticsCleanup]
 public static class RtsStage6DVerification
 {
-    static readonly string Output = "C:/Dwd/unity-toy/Logs/";
+    static readonly string Output = System.IO.Path.GetFullPath(System.IO.Path.Combine(Application.dataPath, "..", "Logs")) + "/";
     static readonly List<string> report = new List<string>();
     static RtsCommander c;
     static OutpostMission mission;
