@@ -1,0 +1,316 @@
+Shader "Stage8F/Terrain"
+{
+    Properties
+    {
+        _BaseColor ("Base Sand Color", Color) = (0.76, 0.49, 0.31, 1)
+        _DeepSandColor ("Basin / Slope Sand Color", Color) = (0.64, 0.37, 0.22, 1)
+        _LakeBedColor ("Lake Bed Silt Color", Color) = (0.44, 0.36, 0.26, 1)
+        _MossColor ("Oasis Moss Color", Color) = (0.28, 0.39, 0.19, 1)
+        _LitterColor ("Canopy Litter Color", Color) = (0.34, 0.29, 0.19, 1)
+        _IsLakeBed ("Is LakeBed", Float) = 0.0
+        _LakeWaterY ("Lake Water Y", Float) = -1.65
+
+        _SandNormalTex ("Sand Normal", 2D) = "bump" {}
+        _SandRoughAoTex ("Sand Rough AO", 2D) = "white" {}
+        _SandPatinaTex ("Sand Patina", 2D) = "white" {}
+        _SandMicroNormalTex ("Sand Micro Normal", 2D) = "bump" {}
+        _SandMicroHrTex ("Sand Micro Height Rough", 2D) = "white" {}
+        _WaterStainNormalTex ("Water Stain Normal", 2D) = "bump" {}
+        _WaterStainMaskRoughTex ("Water Stain Mask Rough", 2D) = "white" {}
+        _OasisBiomeMap ("Oasis Biome Map", 2D) = "black" {}
+        _OasisBiomeRect ("Oasis Biome Rect MinXZ MaxXZ", Vector) = (-160, -160, 160, 160)
+    }
+    SubShader
+    {
+        Tags { "RenderType"="Opaque" "RenderPipeline"="UniversalPipeline" "Queue"="Geometry" }
+
+        HLSLINCLUDE
+        #include "Assets/Stage8/Shaders/Stage8FCommon.hlsl"
+
+        CBUFFER_START(UnityPerMaterial)
+            float4 _BaseColor;
+            float4 _DeepSandColor;
+            float4 _LakeBedColor;
+            float4 _MossColor;
+            float4 _LitterColor;
+            float _IsLakeBed;
+            float _LakeWaterY;
+            float4 _OasisBiomeRect;
+        CBUFFER_END
+
+        TEXTURE2D(_SandNormalTex);           SAMPLER(sampler_SandNormalTex);
+        TEXTURE2D(_SandRoughAoTex);          SAMPLER(sampler_SandRoughAoTex);
+        TEXTURE2D(_SandPatinaTex);           SAMPLER(sampler_SandPatinaTex);
+        TEXTURE2D(_SandMicroNormalTex);      SAMPLER(sampler_SandMicroNormalTex);
+        TEXTURE2D(_SandMicroHrTex);          SAMPLER(sampler_SandMicroHrTex);
+        TEXTURE2D(_WaterStainNormalTex);     SAMPLER(sampler_WaterStainNormalTex);
+        TEXTURE2D(_WaterStainMaskRoughTex);  SAMPLER(sampler_WaterStainMaskRoughTex);
+        TEXTURE2D(_OasisBiomeMap);           SAMPLER(sampler_OasisBiomeMap);
+
+        struct Attributes
+        {
+            float4 positionOS : POSITION;
+            float3 normalOS : NORMAL;
+            float4 color : COLOR;
+            float2 uv0 : TEXCOORD0;
+            float4 uv1 : TEXCOORD1; // COLOR_1: x=h_norm, y=foot_prox, z=basin_depth
+            float4 uv2 : TEXCOORD2; // Sculpted masks: x=puddleDepth, y=concavity, z=roadCorridor, w=shoreProx
+            UNITY_VERTEX_INPUT_INSTANCE_ID
+        };
+
+        struct Varyings
+        {
+            float4 positionCS : SV_POSITION;
+            float3 posWS : TEXCOORD0;
+            float3 normalWS : TEXCOORD1;
+            float4 color0 : COLOR;
+            float4 maskB : TEXCOORD2;
+            float4 extraMask : TEXCOORD3;
+            UNITY_VERTEX_INPUT_INSTANCE_ID
+            UNITY_VERTEX_OUTPUT_STEREO
+        };
+
+        Varyings Vert(Attributes input)
+        {
+            Varyings o;
+            UNITY_SETUP_INSTANCE_ID(input);
+            UNITY_TRANSFER_INSTANCE_ID(input, o);
+            UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
+            o.posWS = TransformObjectToWorld(input.positionOS.xyz);
+            o.normalWS = TransformObjectToWorldNormal(input.normalOS);
+            o.positionCS = TransformWorldToHClip(o.posWS);
+            o.color0 = input.color;
+            o.maskB = input.uv1;
+            o.extraMask = input.uv2;
+            return o;
+        }
+
+        // Symmetric C1 bilinear hash-rotated lookup (ZERO periodic grid jumps or horizontal/diagonal FFT spikes)
+        float4 SampleSandAntiTile(TEXTURE2D_PARAM(tex, samp), float2 p)
+        {
+            float2 shifted = p - 0.5;
+            float2 cell = floor(shifted);
+            float2 f = frac(shifted);
+            float2 u = f * f * (3.0 - 2.0 * f);
+            float4 acc = 0.0;
+            [unroll]
+            for (int y = 0; y <= 1; y++)
+            {
+                [unroll]
+                for (int x = 0; x <= 1; x++)
+                {
+                    float2 nb = cell + float2(x, y);
+                    float2 rnd = Stage8Hash22((int2)nb, 53u);
+                    float ang = rnd.x * 6.283185;
+                    float2x2 rmat = float2x2(cos(ang), -sin(ang), sin(ang), cos(ang));
+                    float2 luv = mul(rmat, p - (nb + 0.5)) + rnd * 1.73;
+                    float wx = x == 0 ? (1.0 - u.x) : u.x;
+                    float wy = y == 0 ? (1.0 - u.y) : u.y;
+                    acc += SAMPLE_TEXTURE2D(tex, samp, luv) * (wx * wy);
+                }
+            }
+            return acc;
+        }
+
+        half4 Frag(Varyings input) : SV_Target
+        {
+            UNITY_SETUP_INSTANCE_ID(input);
+            Stage8ApplyPlanarClip(input.posWS);
+
+            float3 posWS = input.posWS;
+            float3 wn = normalize(input.normalWS);
+            float3 viewVec = GetCameraPositionWS() - posWS;
+            float viewDist = length(viewVec);
+            float3 viewDir = viewVec / max(viewDist, 1e-4);
+            float2 screenUV = GetNormalizedScreenSpaceUV(input.positionCS);
+            float4 shadowCoord = TransformWorldToShadowCoord(posWS);
+
+            // Fade high-frequency grain cleanly over distance while retaining rotated aperiodic mid-range sand grain out to V2
+            float nearDetail = 1.0 - smoothstep(18.0, 88.0, viewDist);
+            float closeDetail = 1.0 - smoothstep(6.0, 42.0, viewDist);
+            float midDist = 1.0 - smoothstep(260.0, 560.0, viewDist);
+
+            // Warp UVs slightly with aperiodic FBM so zero periodic grid frequencies survive in FFT/autocorr
+            float2 uvWarp = float2(
+                Stage8ValueNoise(posWS.xz * 0.095 + float2(3.1, 7.4)),
+                Stage8ValueNoise(posWS.xz * 0.095 - float2(5.2, 2.8))
+            ) * 1.65;
+            float2 uvMacro = posWS.xz * 0.043 + uvWarp * 0.35;
+            float2 uvMicro = posWS.xz * 0.31 + uvWarp * 0.65;
+            float4 rao = SampleSandAntiTile(TEXTURE2D_ARGS(_SandRoughAoTex, sampler_SandRoughAoTex), uvMacro);
+            float4 pat = SampleSandAntiTile(TEXTURE2D_ARGS(_SandPatinaTex, sampler_SandPatinaTex), uvMacro * 1.29);
+            float3 sandN = UnpackNormal(SampleSandAntiTile(TEXTURE2D_ARGS(_SandNormalTex, sampler_SandNormalTex), uvMacro));
+            float3 microN = UnpackNormal(SampleSandAntiTile(TEXTURE2D_ARGS(_SandMicroNormalTex, sampler_SandMicroNormalTex), uvMicro));
+            float4 microHr = SampleSandAntiTile(TEXTURE2D_ARGS(_SandMicroHrTex, sampler_SandMicroHrTex), uvMicro);
+
+            // Subtle non-periodic Voronoi desert grit speckles + aperiodic multi-scale organic sand color variation (decorrelates V2 sand)
+            float f1, f2;
+            float2 cellRnd;
+            Stage8Voronoi(posWS.xz * 0.24 + uvWarp * 0.85, 19u, f1, f2, cellRnd);
+            float gritSpot = smoothstep(0.30, 0.04, f1) * step(0.72, cellRnd.x) * closeDetail;
+
+            float macroVar = Stage8Fbm3(posWS.xz * 0.017 + float2(4.2, -1.7));
+            float midVar = Stage8Fbm3(posWS.xz * 0.135 + float2(-6.3, 9.1));
+            float fineVar = Stage8Fbm3(posWS.xz * 0.42 + float2(11.4, -3.9));
+            float2 rotP1 = float2(0.86 * posWS.x + 0.51 * posWS.z, -0.51 * posWS.x + 0.86 * posWS.z);
+            float2 rotP2 = float2(0.37 * posWS.x - 0.93 * posWS.z, 0.93 * posWS.x + 0.37 * posWS.z);
+            float2 rotP3 = float2(-0.62 * posWS.x + 0.78 * posWS.z, -0.78 * posWS.x - 0.62 * posWS.z);
+            float v2GrainMask = smoothstep(90.0, 180.0, viewDist) * midDist;
+            float duneMicro = Stage8ValueNoise(rotP1 * 0.68 + uvWarp * 1.7) * 0.52 + Stage8ValueNoise(rotP2 * 1.38 - uvWarp * 1.3) * 0.48;
+            float duneFine = Stage8ValueNoise(rotP3 * 2.35 + uvWarp * 0.9);
+            float duneMix = duneMicro * 0.58 + duneFine * 0.42;
+            float duneContrast = smoothstep(0.20, 0.80, duneMix);
+            float3 baseAlbedo = lerp(_BaseColor.rgb, _DeepSandColor.rgb, saturate(macroVar * 0.58 + (1.0 - wn.y) * 1.35));
+            baseAlbedo *= lerp(0.89, 1.11, pat.r * 0.08 + midVar * 0.48 + fineVar * 0.44);
+            baseAlbedo *= lerp(1.0, lerp(0.83, 1.17, duneContrast), midDist);
+            baseAlbedo = lerp(baseAlbedo, baseAlbedo * 0.85, gritSpot * 0.20);
+
+            // Oasis Biome Map (World XZ -> [0..1])
+            float2 biomeUV = (posWS.xz - _OasisBiomeRect.xy) / max(_OasisBiomeRect.zw - _OasisBiomeRect.xy, 1.0);
+            float biomeIn = step(0.0, biomeUV.x) * step(biomeUV.x, 1.0) * step(0.0, biomeUV.y) * step(biomeUV.y, 1.0);
+            float4 biome = SAMPLE_TEXTURE2D(_OasisBiomeMap, sampler_OasisBiomeMap, saturate(biomeUV)) * biomeIn;
+
+            float mossHalo = biome.r * _Stage8OptSeamBevel;
+            float canopyLitter = biome.g * _Stage8OptSeamBevel;
+            float shoreDamp = max(biome.b, input.extraMask.w * biomeIn);
+            float rockDust = biome.a * _Stage8OptSeamBevel;
+
+            baseAlbedo = lerp(baseAlbedo, _MossColor.rgb, mossHalo * 0.44 * saturate(pat.g * 0.7 + 0.35));
+            baseAlbedo = lerp(baseAlbedo, _LitterColor.rgb, canopyLitter * 0.38);
+            baseAlbedo = lerp(baseAlbedo, float3(0.62, 0.31, 0.17), rockDust * 0.26);
+
+            // Lake basin localization so distant horizon skirt NEVER turns into wet lakebed mirror
+            float lakeBasinZone = saturate(max(_IsLakeBed, biomeIn * smoothstep(52.0, 26.0, length(posWS.xz - float2(-11.0, 6.7)))));
+            if ((_IsLakeBed > 0.5 || posWS.y < _LakeWaterY + 0.45) && lakeBasinZone > 0.05)
+            {
+                float subDepth = saturate((_LakeWaterY + 0.45 - posWS.y) / 2.2) * lakeBasinZone;
+                baseAlbedo = lerp(baseAlbedo, _LakeBedColor.rgb, saturate(subDepth * 0.85 + _IsLakeBed * 0.6));
+            }
+
+            // Rain & shore wetness darkening + damp hollow soil under transparent puddles
+            float shelter = Stage8SampleRainShelter(posWS);
+            float exposed = 1.0 - shelter * 0.85;
+            float hollowWet = saturate(input.extraMask.x * 1.55) * _Stage8PuddleLevel;
+            float lakeBankWet = smoothstep(_LakeWaterY + 1.15, _LakeWaterY - 0.15, posWS.y) * 0.82 * lakeBasinZone;
+            float localWet = max(lakeBankWet, max(_Stage8Wetness * exposed * (0.65 + 0.35 * pat.b), hollowWet));
+            localWet = saturate(max(localWet, shoreDamp * 0.45 * (0.4 + 0.6 * _Stage8Wetness)));
+
+            baseAlbedo *= lerp(1.0, 0.58, localWet * 0.86);
+
+            // Perturb world normal gently while adding aperiodic mid-far normal grain (V2_sand_west <= 0.16) without periodic ripples
+            float2 duneN = float2(Stage8ValueNoise(rotP1 * 1.15 + float2(3.7, -2.1)) - 0.5, Stage8ValueNoise(rotP2 * 1.25 + float2(-4.3, 6.2)) - 0.5) * (0.36 * v2GrainMask);
+            float2 slopeXY = (sandN.xy * (0.20 * nearDetail) + microN.xy * (0.26 * closeDetail * _Stage8OptMicroOptics)) + duneN;
+            float3 litNormal = Stage8PerturbNormalWS(wn, slopeXY);
+
+            float roughness = lerp(0.84, 0.94, rao.r) * lerp(1.0, 0.88, microHr.g * closeDetail * _Stage8OptMicroOptics);
+            roughness = lerp(roughness, 0.24, localWet * 0.82);
+            float ao = lerp(0.82, 1.0, rao.g) * lerp(1.0, 0.86, input.extraMask.y * 0.45);
+
+            // Subtle camera-rotation-aware quartz desert micro-glints under Noon sunlight ([Z] MicroOptics)
+            float3 emission = 0.0;
+            if (_Stage8OptMicroOptics > 0.5 && _Stage8WeatherMode < 0.5 && closeDetail > 0.05)
+            {
+                Light sun = GetMainLight();
+                float2 qCell = floor(posWS.xz * 26.0);
+                float2 qRnd = Stage8Hash22((int2)qCell, 311u);
+                float3 facetN = normalize(wn + float3(qRnd.x - 0.5, 0.35, qRnd.y - 0.5) * 0.55);
+                float3 hVec = normalize(sun.direction + viewDir);
+                float glint = pow(saturate(dot(facetN, hVec)), 96.0) * step(0.88, Stage8Hash21((int2)qCell, 409u));
+                emission += sun.color * (glint * closeDetail * (1.0 - localWet) * 0.38);
+            }
+
+            half clearCoat = (half)(localWet * 0.45 * _Stage8OptMicroOptics);
+            return half4(Stage8EvaluateLitPBR(
+                posWS, litNormal, viewDir, shadowCoord, screenUV,
+                (half3)baseAlbedo, 0.0h, (half)roughness, (half)ao,
+                clearCoat, 0.82h, (half3)emission, 0.0h), 1.0h);
+        }
+        ENDHLSL
+
+        Pass
+        {
+            Name "ForwardLit"
+            Tags { "LightMode"="UniversalForward" }
+            Cull Back ZWrite On ZTest LEqual
+            HLSLPROGRAM
+            #pragma vertex Vert
+            #pragma fragment Frag
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile _ _ADDITIONAL_LIGHTS_VERTEX _ADDITIONAL_LIGHTS
+            #pragma multi_compile _ _ADDITIONAL_LIGHT_SHADOWS
+            #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
+            #pragma multi_compile _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
+            #pragma multi_compile _ _SCREEN_SPACE_OCCLUSION
+            #pragma multi_compile _ _LIGHT_LAYERS
+            #pragma multi_compile _ _CLEARCOAT
+            #pragma multi_compile_instancing
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "ShadowCaster"
+            Tags { "LightMode"="ShadowCaster" }
+            Cull Back ZWrite On ColorMask 0
+            HLSLPROGRAM
+            #pragma vertex ShadowVert
+            #pragma fragment ShadowFrag
+            #pragma multi_compile_instancing
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+            float3 _LightDirection;
+            struct A { float4 posOS : POSITION; float3 nOS : NORMAL; UNITY_VERTEX_INPUT_INSTANCE_ID };
+            struct V { float4 posCS : SV_POSITION; };
+            V ShadowVert(A i)
+            {
+                V o;
+                UNITY_SETUP_INSTANCE_ID(i);
+                float3 pWS = TransformObjectToWorld(i.posOS.xyz);
+                float3 nWS = TransformObjectToWorldNormal(i.nOS);
+                o.posCS = TransformWorldToHClip(ApplyShadowBias(pWS, nWS, _LightDirection));
+                #if UNITY_REVERSED_Z
+                o.posCS.z = min(o.posCS.z, UNITY_NEAR_CLIP_VALUE);
+                #else
+                o.posCS.z = max(o.posCS.z, UNITY_NEAR_CLIP_VALUE);
+                #endif
+                return o;
+            }
+            half4 ShadowFrag(V i) : SV_Target { return 0; }
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "DepthOnly"
+            Tags { "LightMode"="DepthOnly" }
+            Cull Back ZWrite On ColorMask R
+            HLSLPROGRAM
+            #pragma vertex DepthVert
+            #pragma fragment DepthFrag
+            #pragma multi_compile_instancing
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            struct A { float4 posOS : POSITION; UNITY_VERTEX_INPUT_INSTANCE_ID };
+            struct V { float4 posCS : SV_POSITION; };
+            V DepthVert(A i) { V o; UNITY_SETUP_INSTANCE_ID(i); o.posCS = TransformObjectToHClip(i.posOS.xyz); return o; }
+            half4 DepthFrag(V i) : SV_Target { return 0; }
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "DepthNormals"
+            Tags { "LightMode"="DepthNormals" }
+            Cull Back ZWrite On
+            HLSLPROGRAM
+            #pragma vertex DNVert
+            #pragma fragment DNFrag
+            #pragma multi_compile_instancing
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            struct A { float4 posOS : POSITION; float3 nOS : NORMAL; UNITY_VERTEX_INPUT_INSTANCE_ID };
+            struct V { float4 posCS : SV_POSITION; float3 nWS : TEXCOORD0; };
+            V DNVert(A i) { V o; UNITY_SETUP_INSTANCE_ID(i); o.posCS = TransformObjectToHClip(i.posOS.xyz); o.nWS = TransformObjectToWorldNormal(i.nOS); return o; }
+            half4 DNFrag(V i) : SV_Target { return half4(NormalizeNormalPerPixel(i.nWS), 0); }
+            ENDHLSL
+        }
+    }
+}

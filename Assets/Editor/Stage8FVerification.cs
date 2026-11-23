@@ -1,0 +1,238 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Unity.Scripting.LifecycleManagement;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+
+[NoAutoStaticsCleanup]
+public static class Stage8FVerification
+{
+    static readonly List<string> lines = new List<string>();
+    static string outDir;
+    static IEnumerator playRoutine;
+    static bool ending;
+    static double startWall;
+    static string finalStatus = "NOT RUN";
+    static int errorCount = 0;
+
+    [MenuItem("DWD/Stage 8/Verify Stage 8A-1F (BatchRun)")]
+    public static void BatchRun()
+    {
+        lines.Clear();
+        errorCount = 0;
+        outDir = GetArg("-stage8TestOut", Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Logs")));
+        Directory.CreateDirectory(outDir);
+
+        try
+        {
+            RunStaticChecks();
+        }
+        catch (Exception ex)
+        {
+            lines.Add($"FAIL static check: {ex.Message}");
+            WriteLogAndExit(1);
+            return;
+        }
+
+        // Enter PlayMode verification (must NOT pass -quit in command line when invoking BatchRun)
+        Application.logMessageReceived += OnLog;
+        startWall = EditorApplication.timeSinceStartup;
+        ending = false;
+        playRoutine = PlayChecks();
+        EditorApplication.update += Tick;
+        EditorApplication.isPlaying = true;
+    }
+
+    static string GetArg(string flag, string def)
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (int i = 0; i + 1 < args.Length; i++)
+            if (string.Equals(args[i], flag, StringComparison.OrdinalIgnoreCase))
+                return args[i + 1];
+        return def;
+    }
+
+    static void Assert(bool cond, string label)
+    {
+        lines.Add((cond ? "PASS " : "FAIL ") + label);
+        Debug.Log($"[STAGE8F] {(cond ? "PASS" : "FAIL")} {label}");
+        if (!cond) throw new Exception(label);
+    }
+
+    static void RunStaticChecks()
+    {
+        string frictionPath = Path.GetFullPath("Assets/Stage8F/import_friction_unity.json");
+        Assert(File.Exists(frictionPath), "import_friction_unity.json exists");
+
+        Stage8FBuilder.BuildScene();
+        EditorSceneManager.OpenScene("Assets/Stage8/Stage8Visual.unity", OpenSceneMode.Single);
+
+        // 1) Check ZERO shader compilation errors across all Stage8F custom shaders
+        string[] shaderPaths = AssetDatabase.FindAssets("t:Shader", new[] { "Assets/Stage8/Shaders" })
+            .Select(AssetDatabase.GUIDToAssetPath).ToArray();
+        Assert(shaderPaths.Length >= 10, $"Stage8F custom shaders count={shaderPaths.Length}");
+        foreach (string sp in shaderPaths)
+        {
+            var sh = AssetDatabase.LoadAssetAtPath<Shader>(sp);
+            Assert(sh != null && sh.isSupported, $"Shader supported: {sp}");
+            var msgs = ShaderUtil.GetShaderMessages(sh);
+            int errMsgs = msgs.Count(m => m.severity == UnityEditor.Rendering.ShaderCompilerMessageSeverity.Error);
+            if (errMsgs > 0)
+            {
+                foreach (var m in msgs) Debug.LogError($"Shader {sp}: {m.message} (line {m.line})");
+            }
+            Assert(errMsgs == 0, $"Shader 0 compile errors: {sp}");
+        }
+
+        // 2) Check Terrain & Lake Water +Y normals (open-sheet -Y winding regression guard)
+        var terrainMesh = AssetDatabase.LoadAssetAtPath<Mesh>("Assets/Stage8F/Generated/Meshes/Terrain_DesertChassis_Sculpted.asset");
+        var waterMesh = AssetDatabase.LoadAssetAtPath<Mesh>("Assets/Stage8F/Generated/Meshes/Lake_WaterPlane_Subdivided.asset");
+        float minTerrainNY = terrainMesh.normals.Min(n => n.y);
+        float minWaterNY = waterMesh.normals.Min(n => n.y);
+        Assert(minTerrainNY > 0.0f, $"Terrain_DesertChassis all normals +Y (min={minTerrainNY:0.####})");
+        Assert(minWaterNY > 0.99f, $"Lake_WaterPlane all normals +Y (min={minWaterNY:0.####})");
+
+        // 3) Check coordinates alignment < 1mm vs scene_layout.json
+        var layout = Stage8FMiniJson.AsDict(Stage8FMiniJson.Deserialize(File.ReadAllText(Path.GetFullPath("Assets/Stage8F/SharedAssets/scene_layout.json"))));
+        var landmarks = Stage8FMiniJson.AsList(layout["landmarks"]).ToDictionary(
+            x => Stage8FMiniJson.AsStr(Stage8FMiniJson.AsDict(x)["name"]),
+            x => Stage8FMiniJson.BlenderPosToUnity(Stage8FMiniJson.AsDict(x)["pos"]));
+        foreach (string lm in new[] { "Mesa_Left", "Mesa_Right", "Butte_FarCenter" })
+        {
+            var go = GameObject.Find(lm);
+            Assert(go != null, $"Landmark exists: {lm}");
+            float errMm = Vector3.Distance(go.transform.position, landmarks[lm]) * 1000f;
+            Assert(errMm < 1.0f, $"Landmark alignment {lm}: err={errMm:0.####} mm < 1.0 mm");
+        }
+        var tankGo = GameObject.Find("Scene_Tank_Root");
+        Vector3 tankExp = Stage8FMiniJson.BlenderPosToUnity(Stage8FMiniJson.AsDict(layout["hero_tank"])["pos"]);
+        Assert(tankGo != null && Vector3.Distance(tankGo.transform.position, tankExp) * 1000f < 1.0f, "HeroTank alignment < 1mm");
+
+        // 4) Check Puddles, 499 stress slots (500 total), V1..V5 cameras, URP VolFog feature & Tonemapping
+        var ctrl = UnityEngine.Object.FindFirstObjectByType<Stage8Controller>();
+        Assert(ctrl != null && ctrl.sceneData != null, "Stage8Controller + Stage8FSceneData wired");
+        Assert(ctrl.sceneData.puddles.Length == 3, $"3 curated LowPoly puddles (count={ctrl.sceneData.puddles.Length})");
+        Assert(ctrl.sceneData.stressTankMatrices.Length == 499, $"499 stress tank slots (500 total) (count={ctrl.sceneData.stressTankMatrices.Length})");
+        Assert(ctrl.presetCameras != null && ctrl.presetCameras.Length == 5 && ctrl.presetCameras.All(c => c != null), "V1..V5 physical cameras present");
+
+        Assert(ctrl.postVolume != null && ctrl.postVolume.sharedProfile != null &&
+               ctrl.postVolume.sharedProfile.TryGet<Tonemapping>(out var tm) && tm.active && tm.mode.value == TonemappingMode.Neutral,
+               "Persistent VolumeProfile Neutral Tonemapping active");
+
+        var pcRenderer = AssetDatabase.LoadAssetAtPath<ScriptableRendererData>("Assets/Settings/PC_Renderer.asset");
+        Assert(pcRenderer != null && pcRenderer.rendererFeatures.Any(f => f is Stage8FVolumetricFogFeature vf && vf.fogMaterial != null && vf.isActive),
+               "PC_Renderer has active Stage8FVolumetricFogFeature with serialized Material");
+    }
+
+    static void OnLog(string cond, string stack, LogType type)
+    {
+        if (type == LogType.Error || type == LogType.Exception || type == LogType.Assert)
+        {
+            errorCount++;
+            lines.Add($"LOG_ERROR: {cond}");
+        }
+    }
+
+    static IEnumerator PlayChecks()
+    {
+        yield return null;
+        yield return null;
+        var ctrl = UnityEngine.Object.FindFirstObjectByType<Stage8Controller>();
+        var viewer = UnityEngine.Object.FindFirstObjectByType<Stage8Viewer>();
+        Assert(ctrl != null && viewer != null, "PlayMode controller & viewer found");
+
+        // Weather cycle (noon -> rain -> rain_after freeze -> aurora -> noon)
+        ctrl.SetState("rain");
+        yield return null;
+        Assert(Shader.GetGlobalFloat("_Stage8Wetness") > 0.9f && Shader.GetGlobalFloat("_Stage8RainMotionActive") > 0.5f, "Rain state sets wetness & motion active");
+
+        ctrl.ToggleFreezeRain();
+        yield return null;
+        Assert(Shader.GetGlobalFloat("_Stage8RainMotionActive") < 0.5f && Shader.GetGlobalFloat("_Stage8Wetness") > 0.9f, "K key freezes rain motion immediately while keeping wetness/puddles");
+
+        ctrl.SetState("aurora");
+        yield return null;
+        Assert(ctrl.headlightLeft != null && ctrl.headlightLeft.enabled && Shader.GetGlobalFloat("_Stage8MesopicFactor") > 0.5f, "Aurora turns on real SpotLight headlights & mesopic factor");
+
+        ctrl.SetStressTankCount(200);
+        yield return null;
+        ctrl.SetStressTankCount(500);
+        yield return null;
+        Assert(ctrl.stressTankCount == 500, "Stress tanks switch cleanly to 500");
+
+        ctrl.SetQualityIndex(0);
+        yield return null;
+        ctrl.SetQualityIndex(2);
+        yield return null;
+
+        ctrl.optMicroOptics = !ctrl.optMicroOptics;
+        ctrl.optSeamBevel = !ctrl.optSeamBevel;
+        ctrl.ApplyState("noon", false);
+        yield return null;
+        ctrl.optMicroOptics = true;
+        ctrl.optSeamBevel = true;
+        ctrl.SetState("noon");
+
+        // Free viewer P9 check
+        ctrl.SelectCamera(-1);
+        Vector3 pBefore = ctrl.freeCamera.transform.position;
+        ctrl.freeCamera.transform.position += ctrl.freeCamera.transform.forward * 5f;
+        yield return null;
+        Assert(Vector3.Distance(ctrl.freeCamera.transform.position, pBefore) > 4.5f, "FreeViewer camera translates cleanly in Play mode");
+        ctrl.SelectCamera(0);
+
+        Assert(errorCount == 0, $"Zero runtime errors in PlayMode (errorCount={errorCount})");
+        finalStatus = "PASS Stage8F";
+    }
+
+    static void Tick()
+    {
+        if (ending)
+        {
+            if (EditorApplication.isPlaying) return;
+            EditorApplication.update -= Tick;
+            Application.logMessageReceived -= OnLog;
+            WriteLogAndExit(finalStatus.StartsWith("PASS") ? 0 : 1);
+            return;
+        }
+        if (EditorApplication.timeSinceStartup - startWall > 120.0)
+        {
+            lines.Add("FAIL Stage8F timeout");
+            finalStatus = "FAIL timeout";
+            ending = true;
+            EditorApplication.isPlaying = false;
+            return;
+        }
+        if (!EditorApplication.isPlaying || playRoutine == null) return;
+
+        try
+        {
+            if (!playRoutine.MoveNext())
+            {
+                ending = true;
+                EditorApplication.isPlaying = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            lines.Add($"FAIL PlayChecks: {ex.Message}");
+            finalStatus = "FAIL exception";
+            ending = true;
+            EditorApplication.isPlaying = false;
+        }
+    }
+
+    static void WriteLogAndExit(int code)
+    {
+        lines.Add(finalStatus);
+        File.WriteAllLines(Path.Combine(outDir, "stage8f-verify.log"), lines);
+        Debug.Log($"[STAGE8F] {finalStatus}");
+        if (Application.isBatchMode) EditorApplication.Exit(code);
+    }
+}

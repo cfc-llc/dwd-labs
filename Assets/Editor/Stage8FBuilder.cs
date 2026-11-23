@@ -1,0 +1,1346 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using UnityEditor;
+using UnityEngine;
+
+using UnityEditor.SceneManagement;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+using UnityEngine.SceneManagement;
+
+public static class Stage8FBuilder
+{
+    const string SharedDir = "Assets/Stage8F/SharedAssets";
+    const string OutputDir = "Assets/Stage8F";
+
+    [MenuItem("DWD/Stage 8/Probe 8A-1F Import Friction")]
+    public static void ProbeImportFriction()
+    {
+        AssetDatabase.Refresh(ImportAssetOptions.ForceUpdate);
+
+        string glbScenePath = $"{SharedDir}/Scene_8A1F_Full.glb";
+        string glbTankPath = $"{SharedDir}/LowPoly_Tank.glb";
+        string fbxScenePath = $"{SharedDir}/Scene_8A1F_Full.fbx";
+        string layoutPath = Path.GetFullPath($"{SharedDir}/scene_layout.json");
+
+        var layout = Stage8FMiniJson.AsDict(Stage8FMiniJson.Deserialize(File.ReadAllText(layoutPath)));
+        var glbGo = AssetDatabase.LoadAssetAtPath<GameObject>(glbScenePath);
+        var tankGo = AssetDatabase.LoadAssetAtPath<GameObject>(glbTankPath);
+        var fbxGo = AssetDatabase.LoadAssetAtPath<GameObject>(fbxScenePath);
+
+        var glbRaw = Stage8FGlbData.Load(Path.GetFullPath(glbScenePath));
+        var tankRaw = Stage8FGlbData.Load(Path.GetFullPath(glbTankPath));
+
+        var report = new Dictionary<string, object>();
+        report["unity_version"] = Application.unityVersion;
+        report["probed_at_utc"] = DateTime.UtcNow.ToString("o");
+        report["gltfast_package"] = "com.unity.cloud.gltfast@6.20.0";
+
+        // 1) Inspect glTFast ScriptedImporter on Scene_8A1F_Full.glb
+        var gltfastInfo = InspectUnityAssetHierarchy(glbGo, glbScenePath);
+        report["gltfast_scene_glb"] = gltfastInfo;
+
+        // 2) Inspect glTFast ScriptedImporter on LowPoly_Tank.glb
+        report["gltfast_tank_glb"] = InspectUnityAssetHierarchy(tankGo, glbTankPath);
+
+        // 3) Inspect FBXImporter on Scene_8A1F_Full.fbx
+        report["fbx_scene"] = InspectUnityAssetHierarchy(fbxGo, fbxScenePath);
+
+        // 4) Inspect raw GLB attributes including COLOR_1
+        var c1Report = new List<object>();
+        foreach (var m in glbRaw.meshes)
+        {
+            for (int pi = 0; pi < m.primitives.Count; pi++)
+            {
+                var p = m.primitives[pi];
+                if (p.hasColor1)
+                {
+                    c1Report.Add(new Dictionary<string, object>
+                    {
+                        ["mesh"] = m.name,
+                        ["primitive"] = pi,
+                        ["material"] = p.materialName,
+                        ["verts"] = p.positions.Length,
+                        ["tris"] = p.indices.Length / 3,
+                        ["color1_sample0"] = new List<object> { p.color1[0].r, p.color1[0].g, p.color1[0].b, p.color1[0].a }
+                    });
+                }
+            }
+        }
+        report["raw_glb_summary"] = new Dictionary<string, object>
+        {
+            ["nodes"] = glbRaw.nodes.Count,
+            ["meshes"] = glbRaw.meshes.Count,
+            ["materials"] = glbRaw.materialNames.Count,
+            ["material_names"] = glbRaw.materialNames.Cast<object>().ToList(),
+            ["color1_primitives_count"] = c1Report.Count,
+            ["color1_primitives"] = c1Report,
+            ["tank_nodes"] = tankRaw.nodes.Count,
+            ["tank_meshes"] = tankRaw.meshes.Count,
+            ["tank_materials"] = tankRaw.materialNames.Count
+        };
+
+        // 5) Check coordinate & open-sheet winding behavior in glTFast vs Raw GLB vs scene_layout.json
+        var layoutCheck = new List<object>();
+        var landmarks = Stage8FMiniJson.AsList(layout["landmarks"]);
+        var expectedMap = new Dictionary<string, Vector3>();
+        foreach (var lObj in landmarks)
+        {
+            var ld = Stage8FMiniJson.AsDict(lObj);
+            expectedMap[Stage8FMiniJson.AsStr(ld["name"])] = Stage8FMiniJson.BlenderPosToUnity(ld["pos"]);
+        }
+
+        string[] probeNames = { "Mesa_Left", "Mesa_Right", "Butte_FarCenter", "Boulder_Inst_00", "Terrain_DesertChassis", "Lake_WaterPlane" };
+        float maxRawErrorM = 0f;
+        float maxGltfast180ErrorM = 0f;
+        foreach (string pn in probeNames)
+        {
+            Transform gt = glbGo ? FindChildRecursive(glbGo.transform, pn) : null;
+            Transform ft = fbxGo ? FindChildRecursive(fbxGo.transform, pn) : null;
+            var rawNode = glbRaw.nodes.FirstOrDefault(n => n.name == pn);
+
+            var entry = new Dictionary<string, object> { ["name"] = pn };
+            if (gt != null)
+            {
+                Vector3 gp = gt.position;
+                Vector3 gpRot180 = new Vector3(-gp.x, gp.y, -gp.z);
+                entry["gltfast_pos"] = VecList(gp);
+                entry["gltfast_rotY180_pos"] = VecList(gpRot180);
+                if (expectedMap.TryGetValue(pn, out Vector3 exp))
+                {
+                    float err180 = Vector3.Distance(gpRot180, exp);
+                    maxGltfast180ErrorM = Mathf.Max(maxGltfast180ErrorM, err180);
+                    entry["layout_expected_pos"] = VecList(exp);
+                    entry["gltfast_rotY180_error_m"] = err180;
+                }
+            }
+            if (ft != null) entry["fbx_pos"] = VecList(ft.position);
+            if (rawNode != null)
+            {
+                entry["raw_glb_unity_pos"] = VecList(rawNode.localPosition);
+                if (expectedMap.TryGetValue(pn, out Vector3 exp))
+                {
+                    float errRaw = Vector3.Distance(rawNode.localPosition, exp);
+                    maxRawErrorM = Mathf.Max(maxRawErrorM, errRaw);
+                    entry["raw_glb_error_m"] = errRaw;
+                }
+            }
+            layoutCheck.Add(entry);
+        }
+        report["coordinate_alignment"] = new Dictionary<string, object>
+        {
+            ["expected_unity_convention"] = "1 unit = 1m, +X East, +Y Up, +Z North (ux=bx, uy=bz, uz=by)",
+            ["gltfast_requires_rotY180"] = true,
+            ["max_gltfast_rotY180_error_mm"] = maxGltfast180ErrorM * 1000f,
+            ["max_raw_glb_error_mm"] = maxRawErrorM * 1000f,
+            ["samples"] = layoutCheck
+        };
+
+        // 6) Check open-sheet -Y normals & winding on Terrain_DesertChassis and Lake_WaterPlane
+        report["open_sheet_winding_audit"] = new Dictionary<string, object>
+        {
+            ["Terrain_DesertChassis_gltfast"] = AuditOpenSheetWinding(glbGo, "Terrain_DesertChassis"),
+            ["Lake_WaterPlane_gltfast"] = AuditOpenSheetWinding(glbGo, "Lake_WaterPlane"),
+            ["Terrain_DesertChassis_fbx"] = AuditOpenSheetWinding(fbxGo, "Terrain_DesertChassis"),
+            ["Lake_WaterPlane_fbx"] = AuditOpenSheetWinding(fbxGo, "Lake_WaterPlane"),
+            ["Terrain_DesertChassis_raw_glb"] = AuditRawOpenSheet(glbRaw, "Terrain_DesertChassis"),
+            ["Lake_WaterPlane_raw_glb"] = AuditRawOpenSheet(glbRaw, "Lake_WaterPlane")
+        };
+
+        string outJsonPath = Path.GetFullPath($"{OutputDir}/import_friction_unity.json");
+        File.WriteAllText(outJsonPath, Stage8FMiniJson.Serialize(report, true));
+        AssetDatabase.Refresh();
+        Debug.Log($"[Stage8F] ProbeImportFriction PASS: wrote {outJsonPath}, gltfast_nodes={gltfastInfo["nodes"]}, raw_err_mm={maxRawErrorM * 1000f:0.###}, gltfast180_err_mm={maxGltfast180ErrorM * 1000f:0.###}");
+    }
+
+    static Dictionary<string, object> InspectUnityAssetHierarchy(GameObject root, string assetPath)
+    {
+        var dict = new Dictionary<string, object>();
+        if (root == null)
+        {
+            dict["loaded"] = false;
+            return dict;
+        }
+        dict["loaded"] = true;
+        var allTransforms = root.GetComponentsInChildren<Transform>(true);
+        var meshFilters = root.GetComponentsInChildren<MeshFilter>(true);
+        var renderers = root.GetComponentsInChildren<MeshRenderer>(true);
+        var uniqueMeshes = new HashSet<Mesh>();
+        var uniqueMats = new HashSet<string>();
+        int totalTris = 0;
+        int meshesWithColor0 = 0;
+        int meshesWithUv2 = 0;
+        foreach (var mf in meshFilters)
+        {
+            var m = mf.sharedMesh;
+            if (!m) continue;
+            if (uniqueMeshes.Add(m))
+            {
+                if (m.colors != null && m.colors.Length > 0) meshesWithColor0++;
+                if (m.uv2 != null && m.uv2.Length > 0) meshesWithUv2++;
+            }
+            totalTris += m.triangles.Length / 3;
+        }
+        foreach (var r in renderers)
+            foreach (var mat in r.sharedMaterials)
+                if (mat) uniqueMats.Add(mat.name);
+
+        var subAssets = AssetDatabase.LoadAllAssetsAtPath(assetPath);
+        int subMeshes = subAssets.Count(a => a is Mesh);
+        int subMats = subAssets.Count(a => a is Material);
+
+        dict["nodes"] = allTransforms.Length;
+        dict["mesh_renderers"] = renderers.Length;
+        dict["unique_meshes"] = uniqueMeshes.Count;
+        dict["subasset_meshes"] = subMeshes;
+        dict["total_instanced_tris"] = totalTris;
+        dict["unique_material_names"] = uniqueMats.Count;
+        dict["subasset_materials"] = subMats;
+        dict["meshes_with_color0"] = meshesWithColor0;
+        dict["meshes_with_uv2_color1"] = meshesWithUv2;
+        return dict;
+    }
+
+    static Dictionary<string, object> AuditOpenSheetWinding(GameObject root, string nodeName)
+    {
+        var d = new Dictionary<string, object> { ["found"] = false };
+        if (!root) return d;
+        var t = FindChildRecursive(root.transform, nodeName);
+        if (!t) return d;
+        var mf = t.GetComponent<MeshFilter>();
+        if (!mf || !mf.sharedMesh) return d;
+        var m = mf.sharedMesh;
+        d["found"] = true;
+        d["submeshes"] = m.subMeshCount;
+        d["verts"] = m.vertexCount;
+        d["tris"] = m.triangles.Length / 3;
+        d["has_color0"] = m.colors != null && m.colors.Length == m.vertexCount;
+        d["has_uv2"] = m.uv2 != null && m.uv2.Length == m.vertexCount;
+        d["local_euler"] = VecList(t.localEulerAngles);
+        var norms = m.normals;
+        int negY = norms.Count(n => n.y < -0.5f);
+        int posY = norms.Count(n => n.y > 0.5f);
+        d["stored_normal_negY_count"] = negY;
+        d["stored_normal_posY_count"] = posY;
+
+        var verts = m.vertices;
+        var tris = m.triangles;
+        int cwNegY = 0;
+        int cwPosY = 0;
+        for (int i = 0; i + 2 < tris.Length; i += 3)
+        {
+            Vector3 v0 = t.TransformPoint(verts[tris[i]]);
+            Vector3 v1 = t.TransformPoint(verts[tris[i + 1]]);
+            Vector3 v2 = t.TransformPoint(verts[tris[i + 2]]);
+            Vector3 fn = Vector3.Cross(v1 - v0, v2 - v0);
+            if (fn.y < 0f) cwNegY++;
+            else if (fn.y > 0f) cwPosY++;
+        }
+        d["unity_geom_winding_negY_tris"] = cwNegY;
+        d["unity_geom_winding_posY_tris"] = cwPosY;
+        return d;
+    }
+
+    static Dictionary<string, object> AuditRawOpenSheet(Stage8FGlbData raw, string nodeName)
+    {
+        var d = new Dictionary<string, object> { ["found"] = false };
+        var nd = raw.nodes.FirstOrDefault(n => n.name == nodeName);
+        if (nd == null || nd.meshIndex < 0) return d;
+        var mesh = raw.meshes[nd.meshIndex];
+        d["found"] = true;
+        d["primitives"] = mesh.primitives.Count;
+        int negY = 0, posY = 0, geomNegY = 0, geomPosY = 0;
+        foreach (var p in mesh.primitives)
+        {
+            if (p.normals != null)
+            {
+                negY += p.normals.Count(n => n.y < -0.5f);
+                posY += p.normals.Count(n => n.y > 0.5f);
+            }
+            for (int i = 0; i + 2 < p.indices.Length; i += 3)
+            {
+                Vector3 fn = Vector3.Cross(p.positions[p.indices[i + 1]] - p.positions[p.indices[i]], p.positions[p.indices[i + 2]] - p.positions[p.indices[i]]);
+                if (fn.y < 0f) geomNegY++;
+                else if (fn.y > 0f) geomPosY++;
+            }
+        }
+        d["raw_stored_normal_negY"] = negY;
+        d["raw_stored_normal_posY"] = posY;
+        d["raw_geom_winding_negY_tris"] = geomNegY;
+        d["raw_geom_winding_posY_tris"] = geomPosY;
+        return d;
+    }
+
+    static Transform FindChildRecursive(Transform root, string name)
+    {
+        if (root.name == name) return root;
+        for (int i = 0; i < root.childCount; i++)
+        {
+            var r = FindChildRecursive(root.GetChild(i), name);
+            if (r != null) return r;
+        }
+        return null;
+    }
+
+    static List<object> VecList(Vector3 v) => new List<object> { v.x, v.y, v.z };
+
+    [MenuItem("DWD/Stage 8/Build 8A-1F Baked Assets & Meshes (Step 3)")]
+    public static void BuildStep3Assets()
+    {
+        Stage8FGeometryTools.EnsureDirs();
+        AssetDatabase.Refresh(ImportAssetOptions.ForceUpdate);
+
+        string glbScenePath = Path.GetFullPath($"{SharedDir}/Scene_8A1F_Full.glb");
+        string glbTankPath = Path.GetFullPath($"{SharedDir}/LowPoly_Tank.glb");
+        string layoutPath = Path.GetFullPath($"{SharedDir}/scene_layout.json");
+
+        var rawScene = Stage8FGlbData.Load(glbScenePath);
+        var rawTank = Stage8FGlbData.Load(glbTankPath);
+        var layout = Stage8FMiniJson.AsDict(Stage8FMiniJson.Deserialize(File.ReadAllText(layoutPath)));
+
+        Vector3 heroPos = Stage8FMiniJson.BlenderPosToUnity(Stage8FMiniJson.AsDict(layout["hero_tank"])["pos"]);
+        Vector3 rigPos = Stage8FMiniJson.BlenderPosToUnity(Stage8FMiniJson.AsDict(layout["lookdev_rig"])["pos"]);
+
+        // 1) Build spatial lookup grids for Lake_WaterPlane & Road_Network
+        var waterGrid = new Stage8FTerrainAndScatter.SpatialTriGridXZ(10f);
+        var waterNode = rawScene.nodes.Find(n => n.name == "Lake_WaterPlane");
+        foreach (var p in rawScene.meshes[waterNode.meshIndex].primitives)
+            waterGrid.AddMesh(p.positions, p.indices, Matrix4x4.identity);
+
+        var roadGrid = new Stage8FTerrainAndScatter.SpatialTriGridXZ(12f);
+        var roadNode = rawScene.nodes.Find(n => n.name == "Road_Network");
+        foreach (var p in rawScene.meshes[roadNode.meshIndex].primitives)
+            roadGrid.AddMesh(p.positions, p.indices, Matrix4x4.identity);
+
+        // 2) Bake 1024x1024 8SSEDT road_soil_mask.png and 512x512 oasis_biome_map.png
+        Stage8FTerrainAndScatter.BakeRoadSoilMaskPng(rawScene, $"{Stage8FGeometryTools.GenDir}/road_soil_mask.png", out Vector4 roadRect);
+        Stage8FTerrainAndScatter.BakeOasisBiomeMapPng(rawScene, waterGrid, roadGrid, layout, $"{Stage8FGeometryTools.GenDir}/oasis_biome_map.png", out Vector4 biomeRect);
+
+        // 3) Build sculpted terrain & horizon skirt
+        var terrainNode = rawScene.nodes.Find(n => n.name == "Terrain_DesertChassis");
+        var puddles = Stage8FTerrainAndScatter.GetCuratedPuddleSpecs();
+        Stage8FTerrainAndScatter.BuildSculptedTerrainAndSkirt(
+            rawScene.meshes[terrainNode.meshIndex],
+            waterGrid, roadGrid, heroPos, rigPos,
+            ref puddles,
+            out Mesh sculptedTerrain,
+            out Mesh horizonSkirt,
+            out var sculptedSampler);
+
+        sculptedTerrain = Stage8FGeometryTools.SaveMeshAsset(sculptedTerrain, $"{Stage8FGeometryTools.MeshDir}/Terrain_DesertChassis_Sculpted.asset");
+        horizonSkirt = Stage8FGeometryTools.SaveMeshAsset(horizonSkirt, $"{Stage8FGeometryTools.MeshDir}/Terrain_HorizonSkirt.asset");
+
+        // 4) Subdivide lake water & build 3 curated transparent puddles + fixed Road_Network mesh + clouds + details
+        var waterSub = Stage8FTerrainAndScatter.BuildSubdividedLakeWaterMesh(rawScene.meshes[waterNode.meshIndex]);
+        waterSub = Stage8FGeometryTools.SaveMeshAsset(waterSub, $"{Stage8FGeometryTools.MeshDir}/Lake_WaterPlane_Subdivided.asset");
+
+        var puddleMesh = Stage8FTerrainAndScatter.BuildCuratedPuddlesMesh(puddles, sculptedSampler);
+        puddleMesh = Stage8FGeometryTools.SaveMeshAsset(puddleMesh, $"{Stage8FGeometryTools.MeshDir}/LowPolyPuddles.asset");
+
+        var roadMesh = Stage8FGeometryTools.BuildRawGlbMesh(rawScene.meshes[roadNode.meshIndex], "Road_Network_Fixed", fixOpenSheetWinding: true, flatFacet: false);
+        roadMesh = Stage8FGeometryTools.SaveMeshAsset(roadMesh, $"{Stage8FGeometryTools.MeshDir}/Road_Network_Fixed.asset");
+
+        Stage8FGeometryTools.SaveMeshAsset(Stage8FTerrainAndScatter.BuildCloudCanopyMesh(), $"{Stage8FGeometryTools.MeshDir}/CloudShadowCanopy.asset");
+        Stage8FGeometryTools.SaveMeshAsset(Stage8FTerrainAndScatter.BuildProceduralTuftMesh("Grass_Tuft", 6, 0.34f, 0.28f), $"{Stage8FGeometryTools.MeshDir}/Grass_Tuft.asset");
+        Stage8FGeometryTools.SaveMeshAsset(Stage8FTerrainAndScatter.BuildLowPolyPebbleMesh("Talus_Pebble", 31, 0.55f), $"{Stage8FGeometryTools.MeshDir}/Talus_Pebble.asset");
+        Stage8FGeometryTools.SaveMeshAsset(Stage8FTerrainAndScatter.BuildLowPolyPebbleMesh("Micro_Pebble", 97, 0.22f), $"{Stage8FGeometryTools.MeshDir}/Micro_Pebble.asset");
+        Stage8FGeometryTools.SaveMeshAsset(Stage8FGeometryTools.BuildMergedStressTankMesh(rawTank), $"{Stage8FGeometryTools.MeshDir}/StressTank_Merged.asset");
+
+        // 5) Process all remaining GLB unique meshes (chamfered rocks/mesas/boulders, root-flared trees, bushes, tank/rig parts)
+        var processedMeshes = new Dictionary<int, string>();
+        for (int mi = 0; mi < rawScene.meshes.Count; mi++)
+        {
+            var rm = rawScene.meshes[mi];
+            string mn = SanitizeAssetName(rm.name);
+            if (rm.name.StartsWith("Terrain_DesertChassis") || rm.name.StartsWith("Lake_WaterPlane") || rm.name.StartsWith("Road_Network"))
+                continue;
+
+            bool isRock = mn.StartsWith("Mesa_") || mn.StartsWith("Butte_") || mn.StartsWith("Rock_") ||
+                          mn.StartsWith("Hill_") || mn.StartsWith("Ridge_") || mn.StartsWith("Boulder_");
+            bool isMesaCap = mn == "Mesa_Left_Mesh" || mn == "Mesa_Right_Mesh" || mn == "Mesa_MidBack_Mesh";
+            bool isTree = mn.StartsWith("Tree_");
+
+            Mesh outM;
+            if (isRock)
+                outM = Stage8FGeometryTools.BuildChamferedRockMesh(rm, mn, isMesaCap, (mi + 1) * 1.37f);
+            else if (isTree)
+                outM = Stage8FGeometryTools.BuildTreeMeshWithRootFlare(rm, mn);
+            else
+                outM = Stage8FGeometryTools.BuildRawGlbMesh(rm, mn, fixOpenSheetWinding: false, flatFacet: false);
+
+            string assetPath = $"{Stage8FGeometryTools.MeshDir}/{mn}.asset";
+            Stage8FGeometryTools.SaveMeshAsset(outM, assetPath);
+            processedMeshes[mi] = assetPath;
+        }
+
+        // 6) Collect obstacle circles from landmarks, boulders, and foliage so scatter + 499 tanks avoid all collisions
+        var obstacles = new List<(Vector2 pos, float rad)>();
+        foreach (var lObj in Stage8FMiniJson.AsList(layout["landmarks"]))
+        {
+            var ld = Stage8FMiniJson.AsDict(lObj);
+            Vector3 up = Stage8FMiniJson.BlenderPosToUnity(ld["pos"]);
+            string nm = Stage8FMiniJson.AsStr(ld["name"]);
+            float r = nm.StartsWith("Mesa_") ? 28f : (nm.StartsWith("Rock_") ? 14f : (nm.StartsWith("Butte_") ? 45f : 18f));
+            obstacles.Add((new Vector2(up.x, up.z), r));
+        }
+        foreach (var bObj in Stage8FMiniJson.AsList(layout["boulder_instances"]))
+        {
+            var bd = Stage8FMiniJson.AsDict(bObj);
+            Vector3 up = Stage8FMiniJson.BlenderPosToUnity(bd["pos"]);
+            obstacles.Add((new Vector2(up.x, up.z), 3.6f));
+        }
+        foreach (var fObj in Stage8FMiniJson.AsList(layout["foliage_instances"]))
+        {
+            var fd = Stage8FMiniJson.AsDict(fObj);
+            Vector3 up = Stage8FMiniJson.BlenderPosToUnity(fd["pos"]);
+            bool isTreeF = Stage8FMiniJson.AsStr(fd["asset"]).StartsWith("Tree_");
+            obstacles.Add((new Vector2(up.x, up.z), isTreeF ? 2.4f : 1.1f));
+        }
+
+        // 7) Generate scatter & 499 collision-free stress tank transforms snapped onto sculpted terrain
+        Stage8FTerrainAndScatter.GenerateScatterAndStressTankTransforms(
+            sculptedSampler, waterGrid, roadGrid, puddles, heroPos, rigPos, obstacles,
+            out var grassXfs, out var talusXfs, out var microXfs, out var stressXfs);
+
+        WriteMatrixListJson($"{Stage8FGeometryTools.GenDir}/oasis_details.json", new Dictionary<string, object>
+        {
+            ["grass"] = EncodeMatrices(grassXfs),
+            ["talus"] = EncodeMatrices(talusXfs),
+            ["micro_pebble"] = EncodeMatrices(microXfs)
+        });
+        WriteMatrixListJson($"{Stage8FGeometryTools.GenDir}/stress_tank_transforms.json", new Dictionary<string, object>
+        {
+            ["count"] = stressXfs.Count,
+            ["matrices"] = EncodeMatrices(stressXfs)
+        });
+
+        string dataAssetPath = $"{Stage8FGeometryTools.GenDir}/Stage8FSceneData.asset";
+        var sceneData = AssetDatabase.LoadAssetAtPath<Stage8FSceneData>(dataAssetPath);
+        if (!sceneData)
+        {
+            sceneData = ScriptableObject.CreateInstance<Stage8FSceneData>();
+            AssetDatabase.CreateAsset(sceneData, dataAssetPath);
+        }
+        sceneData.roadSoilRect = roadRect;
+        sceneData.oasisBiomeRect = biomeRect;
+        sceneData.grassMatrices = grassXfs.ToArray();
+        sceneData.talusMatrices = talusXfs.ToArray();
+        sceneData.microPebbleMatrices = microXfs.ToArray();
+        sceneData.stressTankMatrices = stressXfs.ToArray();
+        sceneData.sculptedTerrainTris = sculptedTerrain.triangles.Length / 3;
+        sceneData.subdividedLakeTris = waterSub.triangles.Length / 3;
+
+        var wpRaw = Stage8FMiniJson.AsList(layout["flythrough_waypoints"]);
+        var wps = new Vector3[wpRaw.Count];
+        for (int wi = 0; wi < wpRaw.Count; wi++) wps[wi] = Stage8FMiniJson.BlenderPosToUnity(wpRaw[wi]);
+        sceneData.flythroughWaypoints = wps;
+
+        var pInfos = new Stage8FSceneData.PuddleInfo[puddles.Length];
+        for (int i = 0; i < puddles.Length; i++)
+        {
+            pInfos[i] = new Stage8FSceneData.PuddleInfo
+            {
+                id = i, cx = puddles[i].cx, cz = puddles[i].cz,
+                rx = puddles[i].rx, rz = puddles[i].rz,
+                surfaceY = puddles[i].surfaceY, depth = puddles[i].depth
+            };
+        }
+        sceneData.puddles = pInfos;
+        EditorUtility.SetDirty(sceneData);
+
+        var puddleList = new List<object>();
+        for (int i = 0; i < puddles.Length; i++)
+        {
+            puddleList.Add(new Dictionary<string, object>
+            {
+                ["id"] = i, ["cx"] = puddles[i].cx, ["cz"] = puddles[i].cz,
+                ["rx"] = puddles[i].rx, ["rz"] = puddles[i].rz,
+                ["surfaceY"] = puddles[i].surfaceY, ["depth"] = puddles[i].depth
+            });
+        }
+        var meta = new Dictionary<string, object>
+        {
+            ["road_soil_rect"] = new List<object> { roadRect.x, roadRect.y, roadRect.z, roadRect.w },
+            ["oasis_biome_rect"] = new List<object> { biomeRect.x, biomeRect.y, biomeRect.z, biomeRect.w },
+            ["puddles"] = puddleList,
+            ["terrain_verts"] = sculptedTerrain.vertexCount,
+            ["terrain_tris"] = sculptedTerrain.triangles.Length / 3,
+            ["lake_tris"] = waterSub.triangles.Length / 3,
+            ["puddle_tris"] = puddleMesh.triangles.Length / 3,
+            ["grass_count"] = grassXfs.Count,
+            ["talus_count"] = talusXfs.Count,
+            ["micro_pebble_count"] = microXfs.Count,
+            ["stress_tank_count"] = stressXfs.Count
+        };
+        File.WriteAllText(Path.GetFullPath($"{Stage8FGeometryTools.GenDir}/scene_generated_meta.json"), Stage8FMiniJson.Serialize(meta, true));
+
+        AssetDatabase.SaveAssets();
+        AssetDatabase.Refresh();
+        Debug.Log($"[Stage8F] BuildStep3Assets PASS: terrainTris={sculptedTerrain.triangles.Length / 3}, lakeTris={waterSub.triangles.Length / 3}, puddles={puddles.Length}, grass={grassXfs.Count}, talus={talusXfs.Count}, micro={microXfs.Count}, stressTanks={stressXfs.Count}");
+    }
+
+    static string SanitizeAssetName(string raw)
+    {
+        foreach (char c in Path.GetInvalidFileNameChars()) raw = raw.Replace(c, '_');
+        return raw.Replace('/', '_').Replace('\\', '_');
+    }
+
+    static List<object> EncodeMatrices(List<Matrix4x4> list)
+    {
+        var arr = new List<object>(list.Count);
+        foreach (var m in list)
+        {
+            var row = new List<object>(16);
+            for (int r = 0; r < 4; r++)
+                for (int c = 0; c < 4; c++)
+                    row.Add(m[r, c]);
+            arr.Add(row);
+        }
+        return arr;
+    }
+
+    static void WriteMatrixListJson(string assetPath, Dictionary<string, object> obj)
+    {
+        File.WriteAllText(Path.GetFullPath(assetPath), Stage8FMiniJson.Serialize(obj, false));
+    }
+
+    const string ScenePath = "Assets/Stage8/Stage8Visual.unity";
+
+    [MenuItem("DWD/Stage 8/Build Full 8A-1F Scene (Step 4+5)")]
+    public static void BuildScene()
+    {
+        // Ensure Step 3 baked assets exist (or rebuild quickly if missing)
+        if (!AssetDatabase.LoadAssetAtPath<Stage8FSceneData>($"{Stage8FGeometryTools.GenDir}/Stage8FSceneData.asset"))
+            BuildStep3Assets();
+
+        Stage8FGeometryTools.EnsureDirs();
+        ConfigureUrpAssetsAndProfiles(out Material fogMat, out VolumeProfile volProfile);
+        var mats = CreateAllMaterials(out Material skyMat, out Material waterMat, out Material puddleMat,
+            out Material tankHeadMat, out Material lookdevEmMat, out Material grassMat,
+            out Material talusMat, out Material pebbleMat, out Material[] stressTankMats,
+            out Material rainStreakMat, out Material rainCurtainMat, out Material rainMistMat, out Material cloudShadowMat);
+
+        string glbScenePath = Path.GetFullPath($"{SharedDir}/Scene_8A1F_Full.glb");
+        string layoutPath = Path.GetFullPath($"{SharedDir}/scene_layout.json");
+        var rawScene = Stage8FGlbData.Load(glbScenePath);
+        var layout = Stage8FMiniJson.AsDict(Stage8FMiniJson.Deserialize(File.ReadAllText(layoutPath)));
+        var sceneData = AssetDatabase.LoadAssetAtPath<Stage8FSceneData>($"{Stage8FGeometryTools.GenDir}/Stage8FSceneData.asset");
+
+        // Rebuild runtime spatial sampler from sculpted terrain so tree/bush placement conforms to dunes & hollows
+        var sculptedTerrainMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/Terrain_DesertChassis_Sculpted.asset");
+        var terrainSampler = new Stage8FTerrainAndScatter.SpatialTriGridXZ(12f);
+        var tVerts = sculptedTerrainMesh.vertices;
+        for (int sm = 0; sm < sculptedTerrainMesh.subMeshCount; sm++)
+            terrainSampler.AddMesh(tVerts, sculptedTerrainMesh.GetTriangles(sm), Matrix4x4.identity);
+
+        // Fresh Scene
+        Scene scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+        RenderSettings.skybox = skyMat;
+
+        var root = new GameObject("Stage8Root");
+        var ctrl = root.AddComponent<Stage8Controller>();
+        var viewer = root.AddComponent<Stage8Viewer>();
+        var capture = root.AddComponent<Stage8Capture>();
+        var bench = root.AddComponent<Stage8FBenchmark>();
+        viewer.controller = ctrl;
+
+        ctrl.sceneData = sceneData;
+        ctrl.skyboxMaterial = skyMat;
+        ctrl.fogMaterial = fogMat;
+        ctrl.lakeWaterMaterial = waterMat;
+        ctrl.puddleMaterial = puddleMat;
+        ctrl.grassMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/Grass_Tuft.asset");
+        ctrl.grassMaterial = grassMat;
+        ctrl.talusMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/Talus_Pebble.asset");
+        ctrl.talusMaterial = talusMat;
+        ctrl.microPebbleMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/Micro_Pebble.asset");
+        ctrl.microPebbleMaterial = pebbleMat;
+        ctrl.stressTankMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/StressTank_Merged.asset");
+        ctrl.stressTankMaterials = stressTankMats;
+        ctrl.tankHeadlightMaterial = tankHeadMat;
+        ctrl.lookdevEmissiveMaterial = lookdevEmMat;
+
+        // Global Volume
+        var volGo = new GameObject("GlobalVolume");
+        volGo.transform.SetParent(root.transform, false);
+        var vol = volGo.AddComponent<Volume>();
+        vol.isGlobal = true;
+        vol.sharedProfile = volProfile;
+        ctrl.postVolume = vol;
+
+        // Main Sun Light
+        var sunGo = new GameObject("Sun");
+        sunGo.transform.SetParent(root.transform, false);
+        var sun = sunGo.AddComponent<Light>();
+        sun.type = LightType.Directional;
+        sun.shadows = LightShadows.Soft;
+        sun.shadowBias = 0.025f;
+        sun.shadowNormalBias = 0.0f;
+        var sunUal = sunGo.AddComponent<UniversalAdditionalLightData>();
+        sunUal.usePipelineSettings = false;
+        ctrl.sunLight = sun;
+
+        // Terrain & Skirt
+        var terrainGo = CreateRenderObject("Terrain_DesertChassis", root.transform, sculptedTerrainMesh,
+            new[] { mats["Mat_DesertSand"], mats["Mat_LakeBed"] }, castShadows: false, receiveShadows: true, layer: 0);
+        terrainGo.AddComponent<MeshCollider>().sharedMesh = sculptedTerrainMesh;
+
+        var skirtMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/Terrain_HorizonSkirt.asset");
+        CreateRenderObject("Terrain_HorizonSkirt", root.transform, skirtMesh, new[] { mats["Mat_DesertSand"] }, false, true, 0);
+
+        // Lake & 3 Curated Puddles (Water layer = 4 so PlanarReflCam skips them)
+        var lakeMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/Lake_WaterPlane_Subdivided.asset");
+        CreateRenderObject("Lake_WaterPlane", root.transform, lakeMesh, new[] { waterMat }, false, true, 4);
+
+        var puddleMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/LowPolyPuddles.asset");
+        CreateRenderObject("LowPolyPuddles", root.transform, puddleMesh, new[] { puddleMat }, false, true, 4);
+
+        // Road Network
+        var roadMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/Road_Network_Fixed.asset");
+        CreateRenderObject("Road_Network", root.transform, roadMesh, new[] { mats["Mat_RoadTrack"], mats["Mat_RoadCurb"] }, false, true, 0);
+
+        // Build full node hierarchy from Scene_8A1F_Full.glb (landmarks, boulders, foliage, HeroTank, LookDevRig)
+        var landmarksGroup = new GameObject("Landmarks").transform; landmarksGroup.SetParent(root.transform, false);
+        var bouldersGroup = new GameObject("Boulders").transform; bouldersGroup.SetParent(root.transform, false);
+        var foliageGroup = new GameObject("Foliage").transform; foliageGroup.SetParent(root.transform, false);
+
+        var occTriangles = new List<(Vector3 a, Vector3 b, Vector3 c)>();
+        var nodeObjects = new GameObject[rawScene.nodes.Count];
+
+        // First pass: instantiate all nodes except Terrain/Lake/Road
+        for (int ni = 0; ni < rawScene.nodes.Count; ni++)
+        {
+            var nd = rawScene.nodes[ni];
+            if (nd.name == "Terrain_DesertChassis" || nd.name == "Lake_WaterPlane" || nd.name == "Road_Network")
+                continue;
+
+            var go = new GameObject(nd.name);
+            nodeObjects[ni] = go;
+            if (nd.name.Contains("_Inst_") && nd.name.StartsWith("Boulder")) go.transform.SetParent(bouldersGroup, false);
+            else if (nd.name.Contains("_Inst_") || nd.name.StartsWith("Tree_") || nd.name.StartsWith("Bush_") || nd.name.StartsWith("ShoreTuft"))
+                go.transform.SetParent(foliageGroup, false);
+            else if (nd.name.StartsWith("Mesa_") || nd.name.StartsWith("Butte_") || nd.name.StartsWith("Rock_") ||
+                     nd.name.StartsWith("Hill_") || nd.name.StartsWith("Ridge_") || nd.name == "Boulder_LakeIslet")
+                go.transform.SetParent(landmarksGroup, false);
+            else
+                go.transform.SetParent(root.transform, false);
+
+            go.transform.localPosition = nd.localPosition;
+            go.transform.localRotation = nd.localRotation;
+            go.transform.localScale = nd.localScale;
+        }
+
+        // Second pass: parent child nodes properly (Tank hull/turret/barrel & LookDevRig frame/9 balls)
+        for (int ni = 0; ni < rawScene.nodes.Count; ni++)
+        {
+            var nd = rawScene.nodes[ni];
+            if (nodeObjects[ni] == null) continue;
+            if (nd.parentIndex >= 0 && nodeObjects[nd.parentIndex] != null)
+            {
+                nodeObjects[ni].transform.SetParent(nodeObjects[nd.parentIndex].transform, false);
+                nodeObjects[ni].transform.localPosition = nd.localPosition;
+                nodeObjects[ni].transform.localRotation = nd.localRotation;
+                nodeObjects[ni].transform.localScale = nd.localScale;
+            }
+
+            // Re-ground trees & bushes cleanly onto sculpted terrain
+            if (nd.parentIndex < 0 && (nd.name.StartsWith("Tree_") || nd.name.StartsWith("Bush_") || nd.name.StartsWith("ShoreTuft")))
+            {
+                Vector3 wp = nodeObjects[ni].transform.position;
+                if (terrainSampler.SampleHeight(wp.x, wp.z, out float gy, out _))
+                    nodeObjects[ni].transform.position = new Vector3(wp.x, gy - 0.05f, wp.z);
+            }
+
+            // Assign processed mesh + Stage8F materials
+            if (nd.meshIndex >= 0)
+            {
+                var rm = rawScene.meshes[nd.meshIndex];
+                string mn = SanitizeAssetName(rm.name);
+                var meshAsset = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/{mn}.asset");
+                if (meshAsset != null)
+                {
+                    var mf = nodeObjects[ni].AddComponent<MeshFilter>();
+                    mf.sharedMesh = meshAsset;
+                    var mr = nodeObjects[ni].AddComponent<MeshRenderer>();
+                    var slotMats = new Material[rm.primitives.Count];
+                    for (int pi = 0; pi < rm.primitives.Count; pi++)
+                    {
+                        string matKey = rm.primitives[pi].materialName;
+                        slotMats[pi] = mats.TryGetValue(matKey, out var assigned) ? assigned : mats["Mat_DesertSand"];
+                    }
+                    mr.sharedMaterials = slotMats;
+                    mr.shadowCastingMode = ShadowCastingMode.On;
+                    mr.receiveShadows = true;
+
+                    // Collect overhead triangles inside RainOcclusion bake region [-110, 110]
+                    Vector3 wp = nodeObjects[ni].transform.position;
+                    if (Mathf.Abs(wp.x) < 130f && Mathf.Abs(wp.z) < 130f && !nd.name.StartsWith("Scene_LookDev_5BallRig_Ball"))
+                    {
+                        var l2w = nodeObjects[ni].transform.localToWorldMatrix;
+                        var vs = meshAsset.vertices;
+                        var ts = meshAsset.triangles;
+                        for (int t = 0; t + 2 < ts.Length; t += 3)
+                            occTriangles.Add((l2w.MultiplyPoint3x4(vs[ts[t]]), l2w.MultiplyPoint3x4(vs[ts[t + 1]]), l2w.MultiplyPoint3x4(vs[ts[t + 2]])));
+                    }
+                }
+            }
+        }
+
+        // Configure Hero Tank Headlight SpotLights (Real forward-facing URP SpotLights casting shadows in Aurora)
+        int heroIdx = rawScene.nodes.FindIndex(n => n.name == "Scene_Tank_Root");
+        if (heroIdx >= 0 && nodeObjects[heroIdx] != null)
+        {
+            var heroGo = nodeObjects[heroIdx];
+            ctrl.tankRoot = heroGo;
+            ctrl.headlightLeft = CreateTankHeadlight("Headlight_Left", heroGo.transform, new Vector3(-0.88f, 0.96f, -2.28f));
+            ctrl.headlightRight = CreateTankHeadlight("Headlight_Right", heroGo.transform, new Vector3(0.88f, 0.96f, -2.28f));
+        }
+
+        // Configure 5-Ball Look-Dev Rig PointLight & Realtime ReflectionProbe
+        int rigIdx = rawScene.nodes.FindIndex(n => n.name == "Scene_LookDev_5BallRig_Root");
+        if (rigIdx >= 0 && nodeObjects[rigIdx] != null)
+        {
+            var rigGo = nodeObjects[rigIdx];
+            var emPtGo = new GameObject("LookDev_EmissiveLight");
+            emPtGo.transform.SetParent(rigGo.transform, false);
+            emPtGo.transform.localPosition = new Vector3(1.47f, 0.88f, -0.35f);
+            var pt = emPtGo.AddComponent<Light>();
+            pt.type = LightType.Point;
+            pt.range = 10f;
+            pt.color = new Color(0.42f, 0.88f, 1.0f);
+            pt.intensity = 4.2f;
+            pt.shadows = LightShadows.None;
+            ctrl.lookdevEmissiveLight = pt;
+
+            var probeGo = new GameObject("LookDev_ReflectionProbe");
+            probeGo.transform.SetParent(rigGo.transform, false);
+            probeGo.transform.localPosition = new Vector3(0f, 1.55f, 0f);
+            var probe = probeGo.AddComponent<ReflectionProbe>();
+            probe.mode = ReflectionProbeMode.Realtime;
+            probe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
+            probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.NoTimeSlicing;
+            probe.resolution = 256;
+            probe.size = new Vector3(22f, 14f, 22f);
+            probe.hdr = true;
+            probe.cullingMask = ~(1 << 4);
+            ctrl.lookdevReflectionProbe = probe;
+        }
+
+        // Bake Static Overhead RainOcclusion Texture (RFloat)
+        ctrl.staticRainOcclusionTex = BakeStaticRainOcclusion(occTriangles);
+
+        // Cloud Shadow Canopy (shadow-only overhead stylized cloud cards)
+        var cloudMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/CloudShadowCanopy.asset");
+        var cloudGo = CreateRenderObject("CloudShadowCanopy", root.transform, cloudMesh, new[] { cloudShadowMat }, true, false, 0);
+        cloudGo.GetComponent<MeshRenderer>().shadowCastingMode = ShadowCastingMode.ShadowsOnly;
+        ctrl.cloudShadowCanopy = cloudGo;
+
+        // Rain Streaks, Curtains, and Ground-Flush Splashes (prewarmed so batchmode Frame 0 shows full rain)
+        CreateRainWeatherRig(root.transform, terrainSampler, rainStreakMat, rainCurtainMat, rainMistMat, ctrl);
+
+        // Locked Physical Cameras V1..V5 + FreeViewerCam + PlanarReflCam
+        BuildCamerasAndReflCam(root.transform, layout, ctrl);
+
+        ctrl.SetState("noon");
+        ctrl.SelectCamera(0);
+
+        EditorSceneManager.SaveScene(scene, ScenePath);
+        EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
+        AssetDatabase.SaveAssets();
+        AssetDatabase.Refresh();
+        Debug.Log($"[Stage8F] BuildScene PASS: saved {ScenePath} (tris={sceneData.sculptedTerrainTris}, lakes={sceneData.subdividedLakeTris}, stressSlots={sceneData.stressTankMatrices.Length})");
+    }
+
+    static GameObject CreateRenderObject(string name, Transform parent, Mesh mesh, Material[] mats, bool castShadows, bool receiveShadows, int layer)
+    {
+        var go = new GameObject(name);
+        go.layer = layer;
+        go.transform.SetParent(parent, false);
+        go.AddComponent<MeshFilter>().sharedMesh = mesh;
+        var mr = go.AddComponent<MeshRenderer>();
+        mr.sharedMaterials = mats;
+        mr.shadowCastingMode = castShadows ? ShadowCastingMode.On : ShadowCastingMode.Off;
+        mr.receiveShadows = receiveShadows;
+        return go;
+    }
+
+    static Light CreateTankHeadlight(string name, Transform tankParent, Vector3 localPos)
+    {
+        var go = new GameObject(name);
+        go.transform.SetParent(tankParent, false);
+        go.transform.localPosition = localPos;
+        go.transform.localRotation = Quaternion.Euler(7.5f, 180f, 0f); // Tank local forward is -Z
+        var sp = go.AddComponent<Light>();
+        sp.type = LightType.Spot;
+        sp.spotAngle = 46f;
+        sp.innerSpotAngle = 20f;
+        sp.range = 68f;
+        sp.color = new Color(1.0f, 0.92f, 0.76f);
+        sp.intensity = 0f;
+        sp.shadows = LightShadows.Soft;
+        sp.shadowBias = 0.03f;
+        sp.shadowNormalBias = 0.0f;
+        sp.shadowNearPlane = 0.45f;
+        sp.enabled = false;
+        return sp;
+    }
+
+    static Texture2D BakeStaticRainOcclusion(List<(Vector3 a, Vector3 b, Vector3 c)> tris)
+    {
+        const int S = 256;
+        const float minXZ = -110f, maxXZ = 110f;
+        float invScale = S / (maxXZ - minXZ);
+        var buf = new float[S * S];
+        for (int i = 0; i < buf.Length; i++) buf[i] = -999f;
+
+        foreach (var (a, b, c) in tris)
+        {
+            float maxY = Mathf.Max(a.y, Mathf.Max(b.y, c.y));
+            if (maxY < -1.0f) continue;
+            int x0 = Mathf.Clamp(Mathf.FloorToInt((Mathf.Min(a.x, Mathf.Min(b.x, c.x)) - minXZ) * invScale), 0, S - 1);
+            int x1 = Mathf.Clamp(Mathf.CeilToInt((Mathf.Max(a.x, Mathf.Max(b.x, c.x)) - minXZ) * invScale), 0, S - 1);
+            int z0 = Mathf.Clamp(Mathf.FloorToInt((Mathf.Min(a.z, Mathf.Min(b.z, c.z)) - minXZ) * invScale), 0, S - 1);
+            int z1 = Mathf.Clamp(Mathf.CeilToInt((Mathf.Max(a.z, Mathf.Max(b.z, c.z)) - minXZ) * invScale), 0, S - 1);
+            for (int iz = z0; iz <= z1; iz++)
+            {
+                float wz = minXZ + (iz + 0.5f) / invScale;
+                for (int ix = x0; ix <= x1; ix++)
+                {
+                    float wx = minXZ + (ix + 0.5f) / invScale;
+                    float d1 = (wx - b.x) * (a.z - b.z) - (a.x - b.x) * (wz - b.z);
+                    float d2 = (wx - c.x) * (b.z - c.z) - (b.x - c.x) * (wz - c.z);
+                    float d3 = (wx - a.x) * (c.z - a.z) - (c.x - a.x) * (wz - a.z);
+                    if (!((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0)))
+                    {
+                        float denom = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
+                        float y = maxY;
+                        if (Mathf.Abs(denom) > 1e-6f)
+                        {
+                            float l1 = ((b.z - c.z) * (wx - c.x) + (c.x - b.x) * (wz - c.z)) / denom;
+                            float l2 = ((c.z - a.z) * (wx - c.x) + (a.x - c.x) * (wz - c.z)) / denom;
+                            float l3 = 1f - l1 - l2;
+                            y = l1 * a.y + l2 * b.y + l3 * c.y;
+                        }
+                        int k = iz * S + ix;
+                        if (y > buf[k]) buf[k] = y;
+                    }
+                }
+            }
+        }
+
+        var cols = new Color[S * S];
+        for (int i = 0; i < buf.Length; i++) cols[i] = new Color(buf[i], 0f, 0f, 1f);
+        string assetPath = $"{Stage8FGeometryTools.GenDir}/Stage8F_RainOcc.asset";
+        var existing = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
+        if (existing != null && existing.width == S && existing.format == TextureFormat.RFloat)
+        {
+            existing.SetPixels(cols);
+            existing.Apply(false, false);
+            EditorUtility.SetDirty(existing);
+            return existing;
+        }
+        if (existing != null) AssetDatabase.DeleteAsset(assetPath);
+        var tex = new Texture2D(S, S, TextureFormat.RFloat, false, true)
+        {
+            name = "Stage8F_RainOcc",
+            wrapMode = TextureWrapMode.Clamp,
+            filterMode = FilterMode.Bilinear
+        };
+        tex.SetPixels(cols);
+        tex.Apply(false, false);
+        AssetDatabase.CreateAsset(tex, assetPath);
+        return tex;
+    }
+
+    static void CreateRainWeatherRig(Transform parent, Stage8FTerrainAndScatter.SpatialTriGridXZ sampler,
+        Material streakMat, Material curtainMat, Material mistMat, Stage8Controller ctrl)
+    {
+        // 1) Prewarmed stretched falling raindrop particle system
+        var rainGo = new GameObject("RainParticles");
+        rainGo.transform.SetParent(parent, false);
+        rainGo.transform.position = new Vector3(16f, 24f, -32f);
+        var ps = rainGo.AddComponent<ParticleSystem>();
+        var main = ps.main;
+        main.loop = true;
+        main.prewarm = true;
+        main.duration = 1.6f;
+        main.startLifetime = 1.35f;
+        main.startSpeed = 24f;
+        main.startSize = 0.048f;
+        main.startColor = new Color(0.88f, 0.93f, 1.0f, 0.85f);
+        main.maxParticles = 3200;
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+        var em = ps.emission;
+        em.rateOverTime = 2400f;
+        var shape = ps.shape;
+        shape.shapeType = ParticleSystemShapeType.Box;
+        shape.scale = new Vector3(120f, 6f, 115f);
+        var vel = ps.velocityOverLifetime;
+        vel.enabled = true;
+        vel.x = new ParticleSystem.MinMaxCurve(1.4f);
+        vel.y = new ParticleSystem.MinMaxCurve(-24f);
+        vel.z = new ParticleSystem.MinMaxCurve(1.6f);
+        var psr = rainGo.GetComponent<ParticleSystemRenderer>();
+        psr.renderMode = ParticleSystemRenderMode.Stretch;
+        psr.velocityScale = 0.085f;
+        psr.lengthScale = 0f;
+        psr.sharedMaterial = streakMat;
+        psr.shadowCastingMode = ShadowCastingMode.Off;
+        rainGo.SetActive(false);
+        ctrl.rainParticlesGo = rainGo;
+
+        // 2) Ground-flush rain impact splashes mesh (anchored right on ground, zero floating steam cards)
+        var spPos = new List<Vector3>();
+        var spUv = new List<Vector2>();
+        var spCol = new List<Color>();
+        var spTris = new List<int>();
+        var rng = new System.Random(773);
+        for (int i = 0; i < 140; i++)
+        {
+            float wx = Mathf.Lerp(-68f, 68f, (float)rng.NextDouble());
+            float wz = Mathf.Lerp(-76f, 52f, (float)rng.NextDouble());
+            if (!sampler.SampleHeight(wx, wz, out float gy, out _)) continue;
+            gy = Mathf.Max(gy, -1.65f);
+            float w = 0.55f + (float)rng.NextDouble() * 0.65f;
+            float h = 0.24f + (float)rng.NextDouble() * 0.14f;
+            float yaw = (float)rng.NextDouble() * Mathf.PI;
+            Vector3 right = new Vector3(Mathf.Cos(yaw), 0f, Mathf.Sin(yaw)) * (w * 0.5f);
+            Vector3 c = new Vector3(wx, gy, wz);
+            int o = spPos.Count;
+            spPos.Add(c - right); spPos.Add(c + right); spPos.Add(c + right + Vector3.up * h); spPos.Add(c - right + Vector3.up * h);
+            spUv.Add(new Vector2(0, 0)); spUv.Add(new Vector2(1, 0)); spUv.Add(new Vector2(1, 1)); spUv.Add(new Vector2(0, 1));
+            Color col = new Color(0.86f, 0.90f, 0.95f, 0.65f);
+            spCol.Add(col); spCol.Add(col); spCol.Add(col); spCol.Add(col);
+            spTris.Add(o); spTris.Add(o + 1); spTris.Add(o + 2);
+            spTris.Add(o); spTris.Add(o + 2); spTris.Add(o + 3);
+        }
+        var spMesh = new Mesh { name = "RainSplashes_Mesh" };
+        spMesh.SetVertices(spPos); spMesh.SetUVs(0, spUv); spMesh.SetColors(spCol); spMesh.SetTriangles(spTris, 0);
+        spMesh = Stage8FGeometryTools.SaveMeshAsset(spMesh, $"{Stage8FGeometryTools.MeshDir}/RainSplashes_Mesh.asset");
+        var spGo = CreateRenderObject("RainSplashes", parent, spMesh, new[] { mistMat }, false, false, 0);
+        spGo.SetActive(false);
+        ctrl.rainSplashesGo = spGo;
+
+        // 3) Soft distant rain curtains across canyon mesas
+        var cPos = new List<Vector3>();
+        var cUv = new List<Vector2>();
+        var cCol = new List<Color>();
+        var cTris = new List<int>();
+        for (int i = 0; i < 14; i++)
+        {
+            float wx = Mathf.Lerp(-160f, 165f, i / 13f) + ((i % 2 == 0) ? -14f : 14f);
+            float wz = Mathf.Lerp(-25f, 260f, (float)((i * 37) % 14) / 13f);
+            float cw = 95f;
+            float ch = 68f;
+            Vector3 b = new Vector3(wx, -2f, wz);
+            int o = cPos.Count;
+            cPos.Add(b + new Vector3(-cw * 0.5f, 0f, 0f));
+            cPos.Add(b + new Vector3(cw * 0.5f, 0f, 0f));
+            cPos.Add(b + new Vector3(cw * 0.5f, ch, 0f));
+            cPos.Add(b + new Vector3(-cw * 0.5f, ch, 0f));
+            cUv.Add(new Vector2(0, 0)); cUv.Add(new Vector2(1, 0)); cUv.Add(new Vector2(1, 1)); cUv.Add(new Vector2(0, 1));
+            Color cc = new Color(0.8f, 0.86f, 0.94f, 0.72f);
+            cCol.Add(cc); cCol.Add(cc); cCol.Add(cc); cCol.Add(cc);
+            cTris.Add(o); cTris.Add(o + 1); cTris.Add(o + 2);
+            cTris.Add(o); cTris.Add(o + 2); cTris.Add(o + 3);
+        }
+        var cMesh = new Mesh { name = "RainCurtains_Mesh" };
+        cMesh.SetVertices(cPos); cMesh.SetUVs(0, cUv); cMesh.SetColors(cCol); cMesh.SetTriangles(cTris, 0);
+        cMesh = Stage8FGeometryTools.SaveMeshAsset(cMesh, $"{Stage8FGeometryTools.MeshDir}/RainCurtains_Mesh.asset");
+        var cGo = CreateRenderObject("RainCurtains", parent, cMesh, new[] { curtainMat }, false, false, 0);
+        cGo.SetActive(false);
+        ctrl.rainCurtainsGo = cGo;
+    }
+
+    static void BuildCamerasAndReflCam(Transform root, Dictionary<string, object> layout, Stage8Controller ctrl)
+    {
+        var camsDict = Stage8FMiniJson.AsDict(layout["cameras"]);
+        string[] camKeys = { "V1_Main", "V2_TopDown", "V3_Close_Tank_5Balls", "V4_ReverseOverview", "V3b_5Balls_Detail" };
+        string[] camNames = { "Stage8_V1", "Stage8_V2", "Stage8_V3", "Stage8_V4", "Stage8_V5" };
+        ctrl.presetCameras = new Camera[camKeys.Length];
+
+        for (int i = 0; i < camKeys.Length; i++)
+        {
+            var spec = Stage8FMiniJson.AsDict(camsDict[camKeys[i]]);
+            Vector3 pos = Stage8FMiniJson.BlenderPosToUnity(spec["loc"]);
+            Vector3 target = Stage8FMiniJson.BlenderPosToUnity(spec["target"]);
+            float lens = Stage8FMiniJson.AsFloat(spec["lens"], 28f);
+            // Physical 16:9 36x20.25mm sensor -> vertical FOV
+            float vfov = 2f * Mathf.Atan(20.25f / (2f * lens)) * Mathf.Rad2Deg;
+
+            var go = new GameObject(camNames[i]);
+            go.transform.SetParent(root, false);
+            go.transform.position = pos;
+            go.transform.LookAt(target, Vector3.up);
+            if (i == 0) go.tag = "MainCamera";
+
+            var cam = go.AddComponent<Camera>();
+            cam.fieldOfView = vfov;
+            cam.nearClipPlane = i == 4 ? 0.12f : 0.30f;
+            cam.farClipPlane = 3200f;
+            cam.allowHDR = true;
+            cam.enabled = (i == 0);
+            var uac = go.AddComponent<UniversalAdditionalCameraData>();
+            uac.renderShadows = true;
+            uac.renderPostProcessing = true;
+            uac.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing;
+            uac.antialiasingQuality = AntialiasingQuality.High;
+            ctrl.presetCameras[i] = cam;
+        }
+
+        // Free Viewer Camera
+        var freeGo = new GameObject("FreeViewerCam");
+        freeGo.transform.SetParent(root, false);
+        freeGo.transform.SetPositionAndRotation(ctrl.presetCameras[0].transform.position, ctrl.presetCameras[0].transform.rotation);
+        var freeCam = freeGo.AddComponent<Camera>();
+        freeCam.fieldOfView = ctrl.presetCameras[0].fieldOfView;
+        freeCam.nearClipPlane = 0.25f;
+        freeCam.farClipPlane = 3200f;
+        freeCam.allowHDR = true;
+        freeCam.enabled = false;
+        var fUac = freeGo.AddComponent<UniversalAdditionalCameraData>();
+        fUac.renderShadows = true;
+        fUac.renderPostProcessing = true;
+        fUac.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing;
+        fUac.antialiasingQuality = AntialiasingQuality.High;
+        ctrl.freeCamera = freeCam;
+
+        // Planar Reflection Camera (Water Layer 4 excluded)
+        var reflGo = new GameObject("PlanarReflCam");
+        reflGo.transform.SetParent(root, false);
+        var reflCam = reflGo.AddComponent<Camera>();
+        reflCam.cullingMask = ~(1 << 4);
+        reflCam.allowHDR = true;
+        reflCam.enabled = false;
+        reflCam.nearClipPlane = 0.30f;
+        reflCam.farClipPlane = 3200f;
+        var rUac = reflGo.AddComponent<UniversalAdditionalCameraData>();
+        rUac.renderShadows = false;
+        rUac.renderPostProcessing = false;
+        ctrl.planarReflCam = reflCam;
+    }
+
+    static void ConfigureUrpAssetsAndProfiles(out Material fogMat, out VolumeProfile volProfile)
+    {
+        int pcIdx = Array.IndexOf(QualitySettings.names, "PC");
+        if (pcIdx >= 0 && QualitySettings.GetQualityLevel() != pcIdx)
+            QualitySettings.SetQualityLevel(pcIdx, true);
+        QualitySettings.realtimeReflectionProbes = true;
+
+        fogMat = CreateOrUpdateMat("Mat_VolumetricFog", Shader.Find("Stage8F/VolumetricFog"), m => { });
+
+        var pcRp = AssetDatabase.LoadAssetAtPath<UniversalRenderPipelineAsset>("Assets/Settings/PC_RPAsset.asset");
+        if (pcRp != null)
+        {
+            pcRp.shadowDistance = 1100f;
+            pcRp.shadowCascadeCount = 4;
+            pcRp.cascade4Split = new Vector3(0.04f, 0.13f, 0.34f);
+            pcRp.mainLightShadowmapResolution = 4096;
+            pcRp.additionalLightsShadowmapResolution = 2048;
+            pcRp.msaaSampleCount = 4;
+            pcRp.supportsHDR = true;
+            pcRp.shadowDepthBias = 0.025f;
+            pcRp.shadowNormalBias = 0.0f;
+            var so = new SerializedObject(pcRp);
+            var soft = so.FindProperty("m_SoftShadowsSupported"); if (soft != null) soft.boolValue = true;
+            var softQ = so.FindProperty("m_SoftShadowQuality"); if (softQ != null) softQ.intValue = 3;
+            var addS = so.FindProperty("m_AdditionalLightShadowsSupported"); if (addS != null) addS.boolValue = true;
+            var reqD = so.FindProperty("m_RequireDepthTexture"); if (reqD != null) reqD.boolValue = true;
+            var reqO = so.FindProperty("m_RequireOpaqueTexture"); if (reqO != null) reqO.boolValue = true;
+            so.ApplyModifiedPropertiesWithoutUndo();
+            EditorUtility.SetDirty(pcRp);
+        }
+
+        // Persistent VolumeProfile
+        string vpPath = $"{Stage8FGeometryTools.GenDir}/Stage8F_VolumeProfile.asset";
+        var vp = AssetDatabase.LoadAssetAtPath<VolumeProfile>(vpPath);
+        if (!vp)
+        {
+            vp = ScriptableObject.CreateInstance<VolumeProfile>();
+            AssetDatabase.CreateAsset(vp, vpPath);
+        }
+        T EnsureVolComp<T>() where T : VolumeComponent
+        {
+            if (!vp.TryGet<T>(out var c)) c = vp.Add<T>(true);
+            if (!EditorUtility.IsPersistent(c))
+            {
+                c.hideFlags = HideFlags.HideInHierarchy | HideFlags.HideInInspector;
+                AssetDatabase.AddObjectToAsset(c, vp);
+            }
+            c.active = true;
+            EditorUtility.SetDirty(c);
+            return c;
+        }
+        var tm = EnsureVolComp<Tonemapping>();
+        tm.mode.Override(TonemappingMode.Neutral);
+        var bloom = EnsureVolComp<Bloom>();
+        bloom.threshold.Override(1.16f);
+        bloom.intensity.Override(0.12f);
+        bloom.scatter.Override(0.58f);
+        var ca = EnsureVolComp<ColorAdjustments>();
+        ca.postExposure.Override(0.02f);
+        ca.contrast.Override(7f);
+        ca.saturation.Override(4f);
+        EditorUtility.SetDirty(vp);
+        volProfile = vp;
+
+        // Configure PC_Renderer: SSAO + Stage8FVolumetricFogFeature
+        var pcRenderer = AssetDatabase.LoadAssetAtPath<ScriptableRendererData>("Assets/Settings/PC_Renderer.asset");
+        if (pcRenderer != null)
+        {
+            Stage8FVolumetricFogFeature volFeat = null;
+            foreach (var feat in pcRenderer.rendererFeatures)
+            {
+                if (!feat) continue;
+                if (feat.GetType().Name.Contains("AmbientOcclusion"))
+                {
+                    feat.SetActive(true);
+                    var fso = new SerializedObject(feat);
+                    var s = fso.FindProperty("m_Settings");
+                    if (s != null)
+                    {
+                        SetFloatProp(s, "Intensity", 0.36f);
+                        SetFloatProp(s, "DirectLightingStrength", 0.14f);
+                        SetFloatProp(s, "Radius", 1.45f);
+                        SetFloatProp(s, "Falloff", 160f);
+                    }
+                    fso.ApplyModifiedPropertiesWithoutUndo();
+                    EditorUtility.SetDirty(feat);
+                }
+                else if (feat is Stage8FVolumetricFogFeature vf)
+                {
+                    volFeat = vf;
+                }
+            }
+            if (volFeat == null)
+            {
+                volFeat = ScriptableObject.CreateInstance<Stage8FVolumetricFogFeature>();
+                volFeat.name = "Stage8FVolumetricFogFeature";
+                volFeat.hideFlags |= HideFlags.HideInHierarchy;
+                AssetDatabase.AddObjectToAsset(volFeat, pcRenderer);
+                AssetDatabase.SaveAssets();
+                var rso = new SerializedObject(pcRenderer);
+                var featsProp = rso.FindProperty("m_RendererFeatures");
+                int idx = featsProp.arraySize;
+                featsProp.InsertArrayElementAtIndex(idx);
+                featsProp.GetArrayElementAtIndex(idx).objectReferenceValue = volFeat;
+                var mapProp = rso.FindProperty("m_RendererFeatureMap");
+                if (mapProp != null && AssetDatabase.TryGetGUIDAndLocalFileIdentifier(volFeat, out _, out long localId))
+                {
+                    mapProp.arraySize = featsProp.arraySize;
+                    mapProp.GetArrayElementAtIndex(idx).longValue = localId;
+                }
+                rso.ApplyModifiedPropertiesWithoutUndo();
+            }
+            volFeat.fogMaterial = fogMat;
+            volFeat.SetActive(true);
+            EditorUtility.SetDirty(volFeat);
+            pcRenderer.SetDirty();
+            EditorUtility.SetDirty(pcRenderer);
+        }
+    }
+
+    static void SetFloatProp(SerializedProperty parent, string name, float val)
+    {
+        var p = parent.FindPropertyRelative(name);
+        if (p != null && p.propertyType == SerializedPropertyType.Float) p.floatValue = val;
+    }
+
+    static Dictionary<string, Material> CreateAllMaterials(
+        out Material skyMat, out Material waterMat, out Material puddleMat,
+        out Material tankHeadMat, out Material lookdevEmMat, out Material grassMat,
+        out Material talusMat, out Material pebbleMat, out Material[] stressTankMats,
+        out Material rainStreakMat, out Material rainCurtainMat, out Material rainMistMat, out Material cloudShadowMat)
+    {
+        Texture2D T(string name) => AssetDatabase.LoadAssetAtPath<Texture2D>($"Assets/Stage8F/Textures/{name}");
+        Texture2D G(string name) => AssetDatabase.LoadAssetAtPath<Texture2D>($"{Stage8FGeometryTools.GenDir}/{name}");
+
+        var meta = Stage8FMiniJson.AsDict(Stage8FMiniJson.Deserialize(File.ReadAllText(Path.GetFullPath($"{Stage8FGeometryTools.GenDir}/scene_generated_meta.json"))));
+        var rr = Stage8FMiniJson.AsList(meta["road_soil_rect"]);
+        var br = Stage8FMiniJson.AsList(meta["oasis_biome_rect"]);
+        Vector4 roadRect = new Vector4(Stage8FMiniJson.AsFloat(rr[0]), Stage8FMiniJson.AsFloat(rr[1]), Stage8FMiniJson.AsFloat(rr[2]), Stage8FMiniJson.AsFloat(rr[3]));
+        Vector4 biomeRect = new Vector4(Stage8FMiniJson.AsFloat(br[0]), Stage8FMiniJson.AsFloat(br[1]), Stage8FMiniJson.AsFloat(br[2]), Stage8FMiniJson.AsFloat(br[3]));
+
+        var dict = new Dictionary<string, Material>();
+
+        skyMat = CreateOrUpdateMat("Mat_Skybox", Shader.Find("Stage8F/Skybox"), m => { });
+
+        var terrainSh = Shader.Find("Stage8F/Terrain");
+        void SetupTerrainMat(Material m, float isLakeBed)
+        {
+            m.SetColor("_BaseColor", new Color(0.84f, 0.54f, 0.34f));
+            m.SetColor("_DeepSandColor", new Color(0.70f, 0.40f, 0.22f));
+            m.SetColor("_LakeBedColor", new Color(0.45f, 0.37f, 0.26f));
+            m.SetColor("_MossColor", new Color(0.30f, 0.42f, 0.20f));
+            m.SetColor("_LitterColor", new Color(0.35f, 0.29f, 0.19f));
+            m.SetFloat("_IsLakeBed", isLakeBed);
+            m.SetFloat("_LakeWaterY", -1.65f);
+            m.SetTexture("_SandNormalTex", T("desert_sand_normal.png"));
+            m.SetTexture("_SandRoughAoTex", T("desert_sand_rough_ao.png"));
+            m.SetTexture("_SandPatinaTex", T("desert_sand_patina.png"));
+            m.SetTexture("_SandMicroNormalTex", T("sand_micro_normal.png"));
+            m.SetTexture("_SandMicroHrTex", T("sand_micro_height_rough.png"));
+            m.SetTexture("_WaterStainNormalTex", T("water_stain_normal.png"));
+            m.SetTexture("_WaterStainMaskRoughTex", T("water_stain_mask_rough.png"));
+            m.SetTexture("_OasisBiomeMap", G("oasis_biome_map.png"));
+            m.SetVector("_OasisBiomeRect", biomeRect);
+        }
+        dict["Mat_DesertSand"] = CreateOrUpdateMat("Mat_DesertSand", terrainSh, m => SetupTerrainMat(m, 0f));
+        dict["Mat_DesertSandAlt"] = dict["Mat_DesertSand"];
+        dict["Mat_LakeBed"] = CreateOrUpdateMat("Mat_LakeBed", terrainSh, m => SetupTerrainMat(m, 1f));
+
+        var rockSh = Shader.Find("Stage8F/Rock");
+        void SetupRockMat(Material m, Color baseC, Color capC, Color crevC, float isPebble)
+        {
+            m.enableInstancing = true;
+            m.SetColor("_BaseColor", baseC);
+            m.SetColor("_CapColor", capC);
+            m.SetColor("_CreviceColor", crevC);
+            m.SetFloat("_IsPebble", isPebble);
+            m.SetTexture("_SandstoneNormalTex", T("navajo_sandstone_normal.png"));
+            m.SetTexture("_SandstoneRoughAoTex", T("navajo_sandstone_rough_ao.png"));
+            m.SetTexture("_SandstonePatinaTex", T("navajo_sandstone_patina.png"));
+            m.SetTexture("_SandstoneMicroNormalTex", T("sandstone_micro_normal.png"));
+            m.SetTexture("_SandstoneMicroHrTex", T("sandstone_micro_height_rough.png"));
+            m.SetTexture("_WaterStainNormalTex", T("water_stain_normal.png"));
+            m.SetTexture("_WaterStainMaskRoughTex", T("water_stain_mask_rough.png"));
+        }
+        dict["Mat_Rock_SandstoneMain"] = CreateOrUpdateMat("Mat_Rock_SandstoneMain", rockSh, m => SetupRockMat(m, new Color(0.67f, 0.30f, 0.16f), new Color(0.82f, 0.50f, 0.29f), new Color(0.38f, 0.15f, 0.08f), 0f));
+        dict["Mat_Rock_SandstoneDeep"] = CreateOrUpdateMat("Mat_Rock_SandstoneDeep", rockSh, m => SetupRockMat(m, new Color(0.48f, 0.19f, 0.10f), new Color(0.68f, 0.34f, 0.19f), new Color(0.27f, 0.10f, 0.05f), 0f));
+        dict["Mat_Rock_CapLight"] = CreateOrUpdateMat("Mat_Rock_CapLight", rockSh, m => SetupRockMat(m, new Color(0.77f, 0.46f, 0.27f), new Color(0.88f, 0.60f, 0.38f), new Color(0.52f, 0.27f, 0.16f), 0f));
+        talusMat = CreateOrUpdateMat("Mat_TalusPebble", rockSh, m => SetupRockMat(m, new Color(0.54f, 0.24f, 0.14f), new Color(0.68f, 0.38f, 0.22f), new Color(0.32f, 0.14f, 0.09f), 1f));
+        pebbleMat = CreateOrUpdateMat("Mat_MicroPebble", rockSh, m => SetupRockMat(m, new Color(0.60f, 0.34f, 0.21f), new Color(0.72f, 0.45f, 0.28f), new Color(0.38f, 0.20f, 0.12f), 1f));
+
+        var roadSh = Shader.Find("Stage8F/Road");
+        void SetupRoadMat(Material m, float isCurb)
+        {
+            m.SetColor("_BaseColor", new Color(0.33f, 0.32f, 0.31f));
+            m.SetColor("_CurbColor", new Color(0.41f, 0.39f, 0.36f));
+            m.SetColor("_DriftSandColor", new Color(0.71f, 0.44f, 0.27f));
+            m.SetFloat("_IsCurb", isCurb);
+            m.SetTexture("_RoadSoilMask", G("road_soil_mask.png"));
+            m.SetVector("_RoadSoilRect", roadRect);
+            m.SetTexture("_SandNormalTex", T("desert_sand_normal.png"));
+            m.SetTexture("_SandRoughAoTex", T("desert_sand_rough_ao.png"));
+            m.SetTexture("_SandPatinaTex", T("desert_sand_patina.png"));
+            m.SetTexture("_SandMicroNormalTex", T("sand_micro_normal.png"));
+            m.SetTexture("_SandMicroHrTex", T("sand_micro_height_rough.png"));
+        }
+        dict["Mat_RoadTrack"] = CreateOrUpdateMat("Mat_RoadTrack", roadSh, m => SetupRoadMat(m, 0f));
+        dict["Mat_RoadCurb"] = CreateOrUpdateMat("Mat_RoadCurb", roadSh, m => SetupRoadMat(m, 1f));
+
+        waterMat = CreateOrUpdateMat("Mat_LakeWater", Shader.Find("Stage8F/Water"), m =>
+        {
+            m.SetColor("_ShallowAbsorption", new Color(0.14f, 0.64f, 0.66f));
+            m.SetColor("_DeepAbsorption", new Color(0.03f, 0.24f, 0.33f));
+            m.SetFloat("_AbsorptionDist", 2.1f);
+            m.SetFloat("_ReflBoost", 1.0f);
+            m.SetFloat("_WaveScale", 1.0f);
+        });
+        dict["Mat_LakeWater"] = waterMat;
+        puddleMat = CreateOrUpdateMat("Mat_Puddle", Shader.Find("Stage8F/Puddle"), m =>
+        {
+            m.SetColor("_Tint", new Color(0.14f, 0.16f, 0.15f));
+        });
+
+        var folSh = Shader.Find("Stage8F/Foliage");
+        void SetupFol(Material m, Color col, Color sss, float isBark, float isGrass)
+        {
+            m.enableInstancing = true;
+            m.SetColor("_BaseColor", col);
+            m.SetColor("_SubsurfaceColor", sss);
+            m.SetFloat("_IsBark", isBark);
+            m.SetFloat("_IsGrass", isGrass);
+            m.SetTexture("_FoliageAlbedoAoTex", T("foliage_cluster_albedo_ao.png"));
+            m.SetTexture("_FoliageNormalTex", T("foliage_cluster_normal.png"));
+            m.SetTexture("_BarkNormalTex", T("bark_normal.png"));
+            m.SetTexture("_BarkRoughAoTex", T("bark_rough_ao.png"));
+        }
+        dict["Mat_Wood_Bark"] = CreateOrUpdateMat("Mat_Wood_Bark", folSh, m => SetupFol(m, new Color(0.32f, 0.22f, 0.15f), Color.black, 1f, 0f));
+        dict["Mat_Wood_DryBark"] = CreateOrUpdateMat("Mat_Wood_DryBark", folSh, m => SetupFol(m, new Color(0.38f, 0.29f, 0.20f), Color.black, 1f, 0f));
+        dict["Mat_Foliage_Bright"] = CreateOrUpdateMat("Mat_Foliage_Bright", folSh, m => SetupFol(m, new Color(0.36f, 0.49f, 0.19f), new Color(0.62f, 0.76f, 0.25f), 0f, 0f));
+        dict["Mat_Foliage_Mid"] = CreateOrUpdateMat("Mat_Foliage_Mid", folSh, m => SetupFol(m, new Color(0.27f, 0.39f, 0.16f), new Color(0.48f, 0.64f, 0.21f), 0f, 0f));
+        dict["Mat_Foliage_Deep"] = CreateOrUpdateMat("Mat_Foliage_Deep", folSh, m => SetupFol(m, new Color(0.19f, 0.30f, 0.13f), new Color(0.36f, 0.52f, 0.18f), 0f, 0f));
+        dict["Mat_Foliage_BushBright"] = CreateOrUpdateMat("Mat_Foliage_BushBright", folSh, m => SetupFol(m, new Color(0.34f, 0.45f, 0.19f), new Color(0.56f, 0.68f, 0.24f), 0f, 0f));
+        dict["Mat_Foliage_BushMid"] = CreateOrUpdateMat("Mat_Foliage_BushMid", folSh, m => SetupFol(m, new Color(0.26f, 0.36f, 0.16f), new Color(0.44f, 0.56f, 0.21f), 0f, 0f));
+        dict["Mat_Foliage_AcaciaSage"] = CreateOrUpdateMat("Mat_Foliage_AcaciaSage", folSh, m => SetupFol(m, new Color(0.33f, 0.40f, 0.24f), new Color(0.52f, 0.60f, 0.30f), 0f, 0f));
+        dict["Mat_Foliage_AridPine"] = CreateOrUpdateMat("Mat_Foliage_AridPine", folSh, m => SetupFol(m, new Color(0.22f, 0.33f, 0.19f), new Color(0.36f, 0.50f, 0.24f), 0f, 0f));
+        grassMat = CreateOrUpdateMat("Mat_GrassTuft", folSh, m => SetupFol(m, new Color(0.35f, 0.46f, 0.19f), new Color(0.58f, 0.70f, 0.24f), 0f, 1f));
+
+        var tankSh = Shader.Find("Stage8F/Tank");
+        void SetupTankMat(Material m, Color col, float met, float rgh, float hl)
+        {
+            m.enableInstancing = true;
+            m.SetColor("_BaseColor", col);
+            m.SetFloat("_Metallic", met);
+            m.SetFloat("_Roughness", rgh);
+            m.SetFloat("_IsHeadlight", hl);
+            m.SetFloat("_EmissiveStrength", 1.1f);
+            m.SetTexture("_SandPatinaTex", T("desert_sand_patina.png"));
+        }
+        dict["Mat_Tank_ArmorOlive"] = CreateOrUpdateMat("Mat_Tank_ArmorOlive", tankSh, m => SetupTankMat(m, new Color(0.31f, 0.34f, 0.22f), 0.18f, 0.62f, 0f));
+        dict["Mat_Tank_DarkMetal"] = CreateOrUpdateMat("Mat_Tank_DarkMetal", tankSh, m => SetupTankMat(m, new Color(0.18f, 0.19f, 0.20f), 0.85f, 0.42f, 0f));
+        dict["Mat_Tank_Tracks"] = CreateOrUpdateMat("Mat_Tank_Tracks", tankSh, m => SetupTankMat(m, new Color(0.16f, 0.15f, 0.14f), 0.35f, 0.82f, 0f));
+        tankHeadMat = CreateOrUpdateMat("Mat_Tank_Headlight", tankSh, m => SetupTankMat(m, new Color(0.95f, 0.90f, 0.75f), 0.1f, 0.12f, 1f));
+        dict["Mat_Tank_Headlight"] = tankHeadMat;
+        stressTankMats = new[] { dict["Mat_Tank_ArmorOlive"], dict["Mat_Tank_DarkMetal"], tankHeadMat, dict["Mat_Tank_Tracks"] };
+
+        var ldSh = Shader.Find("Stage8F/LookDev");
+        void SetupLd(Material m, Color col, float met, float rgh, Color emC, float emE, float neutral)
+        {
+            m.SetColor("_BaseColor", col);
+            m.SetFloat("_Metallic", met);
+            m.SetFloat("_Roughness", rgh);
+            m.SetColor("_EmissionColor", emC);
+            m.SetFloat("_EmissionEnergy", emE);
+            m.SetFloat("_IsNeutralCal", neutral);
+        }
+        dict["Mat_LookDev_Chrome"] = CreateOrUpdateMat("Mat_LookDev_Chrome", ldSh, m => SetupLd(m, new Color(0.94f, 0.95f, 0.96f), 1.0f, 0.04f, Color.black, 0f, 0f));
+        dict["Mat_LookDev_DarkGloss"] = CreateOrUpdateMat("Mat_LookDev_DarkGloss", ldSh, m => SetupLd(m, new Color(0.05f, 0.055f, 0.06f), 0.0f, 0.08f, Color.black, 0f, 0f));
+        lookdevEmMat = CreateOrUpdateMat("Mat_LookDev_Emissive", ldSh, m => SetupLd(m, new Color(0.28f, 0.72f, 0.92f), 0.0f, 0.25f, new Color(0.35f, 0.86f, 1.0f), 4.2f, 0f));
+        dict["Mat_LookDev_Emissive"] = lookdevEmMat;
+        dict["Mat_LookDev_Metal_R15"] = CreateOrUpdateMat("Mat_LookDev_Metal_R15", ldSh, m => SetupLd(m, new Color(0.82f, 0.80f, 0.76f), 1.0f, 0.15f, Color.black, 0f, 0f));
+        dict["Mat_LookDev_Metal_R40"] = CreateOrUpdateMat("Mat_LookDev_Metal_R40", ldSh, m => SetupLd(m, new Color(0.82f, 0.80f, 0.76f), 1.0f, 0.40f, Color.black, 0f, 0f));
+        dict["Mat_LookDev_Metal_R70"] = CreateOrUpdateMat("Mat_LookDev_Metal_R70", ldSh, m => SetupLd(m, new Color(0.82f, 0.80f, 0.76f), 1.0f, 0.70f, Color.black, 0f, 0f));
+        dict["Mat_LookDev_MidGrey18"] = CreateOrUpdateMat("Mat_LookDev_MidGrey18", ldSh, m => SetupLd(m, new Color(0.18f, 0.18f, 0.18f), 0.0f, 0.55f, Color.black, 0f, 1f));
+        dict["Mat_Rig_Frame"] = CreateOrUpdateMat("Mat_Rig_Frame", ldSh, m => SetupLd(m, new Color(0.16f, 0.17f, 0.18f), 0.7f, 0.48f, Color.black, 0f, 0f));
+        dict["Mat_LookDev_Glass"] = CreateOrUpdateMat("Mat_LookDev_Glass", Shader.Find("Stage8F/LookDevGlass"), m =>
+        {
+            m.SetColor("_Tint", new Color(0.88f, 0.96f, 0.96f));
+            m.SetFloat("_IOR", 1.52f);
+        });
+
+        rainStreakMat = CreateOrUpdateMat("Mat_RainStreak", Shader.Find("Stage8F/RainStreak"), m => m.SetColor("_Tint", new Color(0.82f, 0.89f, 0.98f, 0.48f)));
+        rainCurtainMat = CreateOrUpdateMat("Mat_RainCurtain", Shader.Find("Stage8F/RainCurtain"), m =>
+        {
+            m.SetTexture("_MainTex", T("rain_curtain_streaks.png"));
+            m.SetColor("_Tint", new Color(0.62f, 0.70f, 0.78f, 0.24f));
+        });
+        rainMistMat = CreateOrUpdateMat("Mat_RainMist", Shader.Find("Stage8F/RainMist"), m => m.SetColor("_Tint", new Color(0.72f, 0.78f, 0.84f, 0.18f)));
+        cloudShadowMat = CreateOrUpdateMat("Mat_CloudShadow", Shader.Find("Stage8F/CloudShadow"), m => { });
+
+        return dict;
+    }
+
+    static Material CreateOrUpdateMat(string name, Shader shader, Action<Material> configure)
+    {
+        if (shader == null) throw new Exception($"Shader missing when creating material {name}");
+        string path = $"{Stage8FGeometryTools.GenDir}/Materials/{name}.mat";
+        var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
+        if (!mat)
+        {
+            mat = new Material(shader) { name = name };
+            configure(mat);
+            AssetDatabase.CreateAsset(mat, path);
+        }
+        else
+        {
+            mat.shader = shader;
+            configure(mat);
+            EditorUtility.SetDirty(mat);
+        }
+        return mat;
+    }
+}

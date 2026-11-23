@@ -1,0 +1,595 @@
+{
+  "manifest_version": "1.0",
+  "experiment": "8A-1F Part A",
+  "status": "frozen_part_a_accepted_rework3_v7",
+  "accepted_version": "Rework 3 (Monument Valley V7 procedural engine)",
+  "accepted_at_yunnan": "2026-11-21T21:14:44+08:00",
+  "final_decision_yunnan": "2026-11-21T22:58:09+08:00",
+  "author": "Antigravity · Gemini 4 Neon",
+  "exported_pair_count": 39,
+  "exported_file_count": 78,
+  "non_manifold_audited_objects": {
+    "Mesa_Left": 0,
+    "Mesa_Right": 0,
+    "Mesa_MidBack": 0,
+    "Rock_FgRight": 0,
+    "Butte_FarLeft": 0,
+    "Butte_FarCenter": 0,
+    "Butte_FarRight": 0,
+    "Hill_MidLeft": 0,
+    "Tank_Hull": 0,
+    "Tank_Tracks": 0,
+    "Tank_Turret": 0,
+    "Tank_Barrel": 0
+  },
+  "rejected_post_acceptance_experiments": [
+    "v8_tripo_unified",
+    "v75_sculpted_unified"
+  ],
+  "key_files": {
+    "blend/scene_8a1f_master.blend": {
+      "bytes": 902557,
+      "sha256": "21e28d86d94fab35364ebc1e34c0cbe222caef5ded750714e3b079d657cbb9f8"
+    },
+    "scene_layout.json": {
+      "bytes": 83316,
+      "sha256": "1a1974d114bc371706a65b47f280a8f37042429f37ca7a7da892c2f7a44a49e8"
+    },
+    "qa_report.json": {
+      "bytes": 3071,
+      "sha256": "7e98f9195c7563db6e6ba41ae347754426dc65cdf1f0cb84522dde50d0de80d7"
+    },
+    "previews/v1_alignment_metrics.json": {
+      "bytes": 1619,
+      "sha256": "bafa111e141a7846dbd141b88bcee4b6ec8eb5210bc9b15b2b727cb4e881e61f"
+    }
+  },
+  "exports": [
+    {
+      "asset_name": "Boulder_LakeIslet",
+      "glb": {
+        "rel_path": "exports/glb/Boulder_LakeIslet.glb",
+        "bytes": 9920,
+        "sha256": "ed5b3ffbdbc5600a1a79bf20d6f79785b873db99ca05cd40170c961084169c6a"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Boulder_LakeIslet.fbx",
+        "bytes": 19916,
+        "sha256": "b8fe077a5d9a4199816e2cf5f7ed402b7f6a297c527f5ba0498564041a33984c"
+      },
+      "polygon_count_ref": 88
+    },
+    {
+      "asset_name": "Boulder_Proto_A",
+      "glb": {
+        "rel_path": "exports/glb/Boulder_Proto_A.glb",
+        "bytes": 9140,
+        "sha256": "5c8effe0dc1337f7596178179f35d9db468aa550e1b50df829eb1e82cae4d18f"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Boulder_Proto_A.fbx",
+        "bytes": 19564,
+        "sha256": "c6f60f395d3f0e8b24696aa0b3e46c4a62285b34e1c6017bb22607ea65b5b527"
+      },
+      "polygon_count_ref": 78
+    },
+    {
+      "asset_name": "Boulder_Proto_B",
+      "glb": {
+        "rel_path": "exports/glb/Boulder_Proto_B.glb",
+        "bytes": 8452,
+        "sha256": "eb27a80e75980d8b5bf4a36bb1b491d66b924d226d68008a574883901294291b"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Boulder_Proto_B.fbx",
+        "bytes": 19260,
+        "sha256": "659702e48e6bb053e72554e988b23198099a392b62024ec988f4abeb9fa62441"
+      },
+      "polygon_count_ref": 70
+    },
+    {
+      "asset_name": "Boulder_Proto_C",
+      "glb": {
+        "rel_path": "exports/glb/Boulder_Proto_C.glb",
+        "bytes": 9140,
+        "sha256": "4eb0e41d3e928fc2aa1ec731e369b5776c8c9f623bd71a8e215fa5e0fe074122"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Boulder_Proto_C.fbx",
+        "bytes": 19596,
+        "sha256": "36fb95db57891e69723b3a197a4e6d9358302552686a7112715b451944a8a817"
+      },
+      "polygon_count_ref": 78
+    },
+    {
+      "asset_name": "Boulder_Proto_D",
+      "glb": {
+        "rel_path": "exports/glb/Boulder_Proto_D.glb",
+        "bytes": 9852,
+        "sha256": "d8437fa093e9a9bd83953eb1ec2e2ff2b18671ef10ef76d88d373ec207882a71"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Boulder_Proto_D.fbx",
+        "bytes": 19948,
+        "sha256": "d4aef47f604a94fdf784005ed913658c2349bfe3bf4c36148b7f8aec59d94b10"
+      },
+      "polygon_count_ref": 90
+    },
+    {
+      "asset_name": "Bush_Oasis_A",
+      "glb": {
+        "rel_path": "exports/glb/Bush_Oasis_A.glb",
+        "bytes": 5928,
+        "sha256": "741072d5d3dc286748aaa207a9612c5172fc8aaecf360ef82f2207a76de235ce"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Bush_Oasis_A.fbx",
+        "bytes": 16588,
+        "sha256": "34fa6bc3fe08c657e31c971e3ef0f83f9c800d0243066f4a93992a92ae5b8782"
+      },
+      "polygon_count_ref": null
+    },
+    {
+      "asset_name": "Bush_Oasis_B",
+      "glb": {
+        "rel_path": "exports/glb/Bush_Oasis_B.glb",
+        "bytes": 5920,
+        "sha256": "e000e7e63e14fe1ab202e702df77c20b01da94ef4be3ba8ec338cc31834cdf21"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Bush_Oasis_B.fbx",
+        "bytes": 16588,
+        "sha256": "baee3dec3ceab8820ffef943dafb930d82064c48cd39977529b1cf11b73b8279"
+      },
+      "polygon_count_ref": null
+    },
+    {
+      "asset_name": "Bush_ShoreTuft_C",
+      "glb": {
+        "rel_path": "exports/glb/Bush_ShoreTuft_C.glb",
+        "bytes": 3432,
+        "sha256": "76713902c3c8fab8a89d8c748b8b43ecdcbc2b64e28de102f045264a35f74683"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Bush_ShoreTuft_C.fbx",
+        "bytes": 15804,
+        "sha256": "1ec195edc231cb9c0492f6b58bbff0e91a3ccb0adcd17cae51ff15241aafab84"
+      },
+      "polygon_count_ref": null
+    },
+    {
+      "asset_name": "Butte_FarCenter",
+      "glb": {
+        "rel_path": "exports/glb/Butte_FarCenter.glb",
+        "bytes": 81996,
+        "sha256": "6464f761b69c51c69e1aa263b928b66c2ac003311216c9f7ce3665703dc9af7e"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Butte_FarCenter.fbx",
+        "bytes": 56956,
+        "sha256": "c0f3d77330ab8b6bfe960f691eeaee5d87c35860de85830e802074329f6bde19"
+      },
+      "polygon_count_ref": 686
+    },
+    {
+      "asset_name": "Butte_FarLeft",
+      "glb": {
+        "rel_path": "exports/glb/Butte_FarLeft.glb",
+        "bytes": 85964,
+        "sha256": "f00914caeef909bd5da562158b430881e231870605f0a5d936c328700677ae22"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Butte_FarLeft.fbx",
+        "bytes": 60076,
+        "sha256": "aae2502249164dd04c385f83a8bcf219bf9981e516212a5506e2de91c33ba953"
+      },
+      "polygon_count_ref": 736
+    },
+    {
+      "asset_name": "Butte_FarRight",
+      "glb": {
+        "rel_path": "exports/glb/Butte_FarRight.glb",
+        "bytes": 88252,
+        "sha256": "732163097d224806e0462551044ab95f40c223107077267b4242f53f4a705a1a"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Butte_FarRight.fbx",
+        "bytes": 60844,
+        "sha256": "bd2bd56cc34904734dae2dbf27f781fb3935e50de81bd3163c838d3ff25d0b82"
+      },
+      "polygon_count_ref": 750
+    },
+    {
+      "asset_name": "Hill_MidLeft",
+      "glb": {
+        "rel_path": "exports/glb/Hill_MidLeft.glb",
+        "bytes": 14724,
+        "sha256": "7092b7020d05e6406c1a25818e8d685d42283bff4ba918a06df0dd0eb94fa841"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Hill_MidLeft.fbx",
+        "bytes": 23340,
+        "sha256": "db414860d3897b7e674afb58fdb63a9424a91fdff76046079beefaf6a10c84ce"
+      },
+      "polygon_count_ref": 86
+    },
+    {
+      "asset_name": "Hill_MidLeftSmall",
+      "glb": {
+        "rel_path": "exports/glb/Hill_MidLeftSmall.glb",
+        "bytes": 11188,
+        "sha256": "760938f454782eb4b7465c690048fef22c3b8a989494dbbbf9fe40938cc2ae8b"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Hill_MidLeftSmall.fbx",
+        "bytes": 21628,
+        "sha256": "00fb50ecd04fd428d00127642d53d8935231df2c620b7b790c53d2e201b42cb7"
+      },
+      "polygon_count_ref": 58
+    },
+    {
+      "asset_name": "Lake_WaterPlane",
+      "glb": {
+        "rel_path": "exports/glb/Lake_WaterPlane.glb",
+        "bytes": 27724,
+        "sha256": "d7317940895da2a41a02065a54dee178f0e776dab7f8e68e392a17808fdbff0c"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Lake_WaterPlane.fbx",
+        "bytes": 28700,
+        "sha256": "97bc1508c60ea0ebf53725392eb432512cfc84da41d00e9f9845be43edcb9e93"
+      },
+      "polygon_count_ref": 172
+    },
+    {
+      "asset_name": "LookDev_5BallRig",
+      "glb": {
+        "rel_path": "exports/glb/LookDev_5BallRig.glb",
+        "bytes": 112904,
+        "sha256": "4ec43d8df2ec9dbb9ef36f4643043c2a17d841bef526c5a8c777e4f0abfa84e2"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/LookDev_5BallRig.fbx",
+        "bytes": 68732,
+        "sha256": "94b96dd7f2d84f730da2f9554782d8c76a847113e72a83a25626a611fc5345fc"
+      },
+      "polygon_count_ref": 1600
+    },
+    {
+      "asset_name": "LowPoly_Tank",
+      "glb": {
+        "rel_path": "exports/glb/LowPoly_Tank.glb",
+        "bytes": 140428,
+        "sha256": "6579cca23cfa7fbfd7dfe8d5886c4b4513448c1698f9e019381cce21e3fa9828"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/LowPoly_Tank.fbx",
+        "bytes": 65404,
+        "sha256": "dae8b518d6a140732732a0431b0808c604be9c8cc2233e4eb0bf6e766227a238"
+      },
+      "polygon_count_ref": 819
+    },
+    {
+      "asset_name": "Mesa_HorizonEdgeRight",
+      "glb": {
+        "rel_path": "exports/glb/Mesa_HorizonEdgeRight.glb",
+        "bytes": 37096,
+        "sha256": "3df80be6009d09046c62b490575fccd37990c1978afb1e33be76d9a318561572"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Mesa_HorizonEdgeRight.fbx",
+        "bytes": 34732,
+        "sha256": "6d6bbca3c0795238577faed29b9f4243530ede0e8086405282c00f7dd3a95f87"
+      },
+      "polygon_count_ref": 296
+    },
+    {
+      "asset_name": "Mesa_HorizonFarLeft",
+      "glb": {
+        "rel_path": "exports/glb/Mesa_HorizonFarLeft.glb",
+        "bytes": 37116,
+        "sha256": "e8c06e0d155457b3914477cc8b785ce9ae40e4c16a21ec2e0a2db8c0ba38de8c"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Mesa_HorizonFarLeft.fbx",
+        "bytes": 34588,
+        "sha256": "da4b76561abef9ebe4abfc87badaa3bd18a93f8253855fc5293e3a7272f3b541"
+      },
+      "polygon_count_ref": 296
+    },
+    {
+      "asset_name": "Mesa_HorizonFarRight",
+      "glb": {
+        "rel_path": "exports/glb/Mesa_HorizonFarRight.glb",
+        "bytes": 38760,
+        "sha256": "f2797cebb8096f647edfffa46b4de93f8dec7f7acf7f8172dac266d77bccd65d"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Mesa_HorizonFarRight.fbx",
+        "bytes": 35260,
+        "sha256": "8c4bac65daf2708a74ae67d5972af2802d5fc54de80c2a907151c77e33797b3d"
+      },
+      "polygon_count_ref": 310
+    },
+    {
+      "asset_name": "Mesa_HorizonMidRight",
+      "glb": {
+        "rel_path": "exports/glb/Mesa_HorizonMidRight.glb",
+        "bytes": 37112,
+        "sha256": "cfb09d688f01e650609817e665ac4b5027b7f9ef1ad134630e25b31b3d93aa70"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Mesa_HorizonMidRight.fbx",
+        "bytes": 34524,
+        "sha256": "4aa4d385de6ff2df9db065fdd556e38f90f1305e6d04c3f6c32b8c8ab9a6a142"
+      },
+      "polygon_count_ref": 296
+    },
+    {
+      "asset_name": "Mesa_Left",
+      "glb": {
+        "rel_path": "exports/glb/Mesa_Left.glb",
+        "bytes": 55576,
+        "sha256": "1337563d6bb16de7c58d84af823623d809d8f53b6a48c6976ef194a563cca012"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Mesa_Left.fbx",
+        "bytes": 43996,
+        "sha256": "75aaf552b24479ad6dd0f8a6881fb88869abdd6a053c92b3483e720d53537141"
+      },
+      "polygon_count_ref": 460
+    },
+    {
+      "asset_name": "Mesa_MidBack",
+      "glb": {
+        "rel_path": "exports/glb/Mesa_MidBack.glb",
+        "bytes": 47916,
+        "sha256": "e56e63e79b477525775fb4970f72bcfc607218d8ff8882d2e5364a7620089b68"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Mesa_MidBack.fbx",
+        "bytes": 39916,
+        "sha256": "ad19f49f5b82657f116902b868cd91d8e4d0a90d0bf7552c1a14fda43438ed82"
+      },
+      "polygon_count_ref": 380
+    },
+    {
+      "asset_name": "Mesa_Right",
+      "glb": {
+        "rel_path": "exports/glb/Mesa_Right.glb",
+        "bytes": 85088,
+        "sha256": "ad6b3c0b6ac77e1b67879db7bc0c26f3b7c3459980ee42264b3e079be35b6a63"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Mesa_Right.fbx",
+        "bytes": 60668,
+        "sha256": "cf91311389917c955496d2da71aafb65ed00bc1020decd801ae4ec8379698281"
+      },
+      "polygon_count_ref": 744
+    },
+    {
+      "asset_name": "Ridge_MidCenter",
+      "glb": {
+        "rel_path": "exports/glb/Ridge_MidCenter.glb",
+        "bytes": 10276,
+        "sha256": "28baa9e4a464b5dd261f16ddbd4d07dc5dc5b10805da2c86bd5010a34a27f0a9"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Ridge_MidCenter.fbx",
+        "bytes": 21724,
+        "sha256": "daf42bafe341f7caf3b09121e1aea7dcec56d83bd1326ebb489b5860b39d7291"
+      },
+      "polygon_count_ref": 60
+    },
+    {
+      "asset_name": "Ridge_MidFarLeft",
+      "glb": {
+        "rel_path": "exports/glb/Ridge_MidFarLeft.glb",
+        "bytes": 12448,
+        "sha256": "e9554fdf8405fa3b601a58c819c7895ada4ad1a5413a8e8586f94c61a3a089c6"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Ridge_MidFarLeft.fbx",
+        "bytes": 22220,
+        "sha256": "acd7c0f98efd42d67da68cd8d20778158ab0e5e93c7da46929593f3ba214b968"
+      },
+      "polygon_count_ref": 68
+    },
+    {
+      "asset_name": "Road_Network",
+      "glb": {
+        "rel_path": "exports/glb/Road_Network.glb",
+        "bytes": 237132,
+        "sha256": "ad3c832a952c496fd110c9fb3201830f7dc5dd1bf63e3da91ea19149e8ea284c"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Road_Network.fbx",
+        "bytes": 118604,
+        "sha256": "57d5b83773add971e4296c4dd412b90467bd6d4604b1b7afbc46c185cbadea8b"
+      },
+      "polygon_count_ref": 2856
+    },
+    {
+      "asset_name": "Rock_FgLeft",
+      "glb": {
+        "rel_path": "exports/glb/Rock_FgLeft.glb",
+        "bytes": 20868,
+        "sha256": "d27aff44121082a6c304bb1fcf7058d4aacfca6cc332cc2e8a5e41de8d699f00"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Rock_FgLeft.fbx",
+        "bytes": 25500,
+        "sha256": "b90a2260f7acb2099747774ea5ed6bca342d2ea8447ba977b07fa211ce977e69"
+      },
+      "polygon_count_ref": 196
+    },
+    {
+      "asset_name": "Rock_FgRight",
+      "glb": {
+        "rel_path": "exports/glb/Rock_FgRight.glb",
+        "bytes": 13676,
+        "sha256": "af1d5c20adc183a12fc1c11b7f279bb77824cb5443bf431c7f2e35219a067771"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Rock_FgRight.fbx",
+        "bytes": 21676,
+        "sha256": "a00040cdd1ce48f684f95825c307591abc6a7b160564053fc2b7aa20e4c6f6c2"
+      },
+      "polygon_count_ref": 118
+    },
+    {
+      "asset_name": "Scene_8A1F_Full",
+      "glb": {
+        "rel_path": "exports/glb/Scene_8A1F_Full.glb",
+        "bytes": 2446220,
+        "sha256": "a868dc3238fe174de20b36aa1d8efbc43fa2d50093024ddc8e8ee0ba08e611fa"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Scene_8A1F_Full.fbx",
+        "bytes": 1448284,
+        "sha256": "e8e84ef41b25e51dae21adfdf6f40016ccae18d67b89506cd218e4a972e16380"
+      },
+      "polygon_count_ref": null
+    },
+    {
+      "asset_name": "Terrain_DesertChassis",
+      "glb": {
+        "rel_path": "exports/glb/Terrain_DesertChassis.glb",
+        "bytes": 995484,
+        "sha256": "d20a942fc4f0874c00c776b04a74ca8aa375ca64a5211aefefa45b823c5ab3b9"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Terrain_DesertChassis.fbx",
+        "bytes": 500284,
+        "sha256": "79467020a5b34ed4ca3f82e48bcf99ec8e5e6cd2960fc1dd3eefd3462cd06358"
+      },
+      "polygon_count_ref": 6616
+    },
+    {
+      "asset_name": "Tree_AridJuniper_A",
+      "glb": {
+        "rel_path": "exports/glb/Tree_AridJuniper_A.glb",
+        "bytes": 6620,
+        "sha256": "439767ee7303198bfad18114dfabbfdc7208b2a65175ac479367f812f95953ba"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Tree_AridJuniper_A.fbx",
+        "bytes": 18204,
+        "sha256": "f9045bee8ca1de83567a6299821a98fef5237e0d675e935bae009cbb4fc0b9de"
+      },
+      "polygon_count_ref": null
+    },
+    {
+      "asset_name": "Tree_AridJuniper_B",
+      "glb": {
+        "rel_path": "exports/glb/Tree_AridJuniper_B.glb",
+        "bytes": 6548,
+        "sha256": "12c957d68e9d9e95c8a77be44f5a12fe420bc674fe89993602af1473bd36796f"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Tree_AridJuniper_B.fbx",
+        "bytes": 18236,
+        "sha256": "0fc7ad05e93858d3e2d871265c0b876b394e5863ec516d3824b53073d9459556"
+      },
+      "polygon_count_ref": null
+    },
+    {
+      "asset_name": "Tree_DesertAcacia_A",
+      "glb": {
+        "rel_path": "exports/glb/Tree_DesertAcacia_A.glb",
+        "bytes": 25252,
+        "sha256": "e245c8ccb65a3cecb3c254947d223532360d581960dcd066d53d7b14dcf64cde"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Tree_DesertAcacia_A.fbx",
+        "bytes": 24796,
+        "sha256": "61d62b3d5722a798e3d775e7a460a161e442376c1cc77e75d8d6827c245b85fe"
+      },
+      "polygon_count_ref": null
+    },
+    {
+      "asset_name": "Tree_DesertAcacia_B",
+      "glb": {
+        "rel_path": "exports/glb/Tree_DesertAcacia_B.glb",
+        "bytes": 25200,
+        "sha256": "1214733d91ac9d8c2309ee70e5c5b44b091899d7debb72ebed3465e3ca4894d9"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Tree_DesertAcacia_B.fbx",
+        "bytes": 24812,
+        "sha256": "90e6d62c57c63e9023b14ee75609e8c6e377c2f4c610a732cc74965d536fdcd2"
+      },
+      "polygon_count_ref": null
+    },
+    {
+      "asset_name": "Tree_OasisBroad_L_Bright",
+      "glb": {
+        "rel_path": "exports/glb/Tree_OasisBroad_L_Bright.glb",
+        "bytes": 24436,
+        "sha256": "f7b4dbd20898c41558c81f0eee98df4fcbdb4d73913d96f893fa7961d8c497d9"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Tree_OasisBroad_L_Bright.fbx",
+        "bytes": 24524,
+        "sha256": "82744e1e1ced5177b36676a42831708d4c64a4f0ad3209737a94cb09828f0931"
+      },
+      "polygon_count_ref": null
+    },
+    {
+      "asset_name": "Tree_OasisBroad_L_Mid",
+      "glb": {
+        "rel_path": "exports/glb/Tree_OasisBroad_L_Mid.glb",
+        "bytes": 24448,
+        "sha256": "f5ea926559f50b524f8c78888dd0d314801402b35c94cd98a712f03114207e53"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Tree_OasisBroad_L_Mid.fbx",
+        "bytes": 24476,
+        "sha256": "1c50add42f8890ec92b0b8569370470a910cb6a8f12eca15691b6bf8b334960c"
+      },
+      "polygon_count_ref": null
+    },
+    {
+      "asset_name": "Tree_OasisBroad_M_Bright",
+      "glb": {
+        "rel_path": "exports/glb/Tree_OasisBroad_M_Bright.glb",
+        "bytes": 10316,
+        "sha256": "3f1dc7109c5085fa2bef311cde04251eba08662271f10ddc95842e212cd2b859"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Tree_OasisBroad_M_Bright.fbx",
+        "bytes": 19052,
+        "sha256": "5da49d89dd2add11abcb3c1d9ced49a799175fc17c277a91f40b6d604e24897d"
+      },
+      "polygon_count_ref": null
+    },
+    {
+      "asset_name": "Tree_OasisBroad_M_Deep",
+      "glb": {
+        "rel_path": "exports/glb/Tree_OasisBroad_M_Deep.glb",
+        "bytes": 10332,
+        "sha256": "1cad2d29f2061ba1a98867e5206c7d02c66fe164ac05e2b451ee6b478d297dfa"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Tree_OasisBroad_M_Deep.fbx",
+        "bytes": 19020,
+        "sha256": "25430461ef3f5a54e5d5bcf6c432a4305df995ecdcb0c9c34bfd6ad58cdf84b8"
+      },
+      "polygon_count_ref": null
+    },
+    {
+      "asset_name": "Tree_OasisBroad_S_Mid",
+      "glb": {
+        "rel_path": "exports/glb/Tree_OasisBroad_S_Mid.glb",
+        "bytes": 10328,
+        "sha256": "4ed82ac1c97e2de63ad31e30e8e331f467e2459dea2810e72fe6246ca5ced334"
+      },
+      "fbx": {
+        "rel_path": "exports/fbx/Tree_OasisBroad_S_Mid.fbx",
+        "bytes": 19020,
+        "sha256": "bef93fd4515ed1832196adc7d27d44bbcea1089107b4a1dd1b438fe46fa79303"
+      },
+      "polygon_count_ref": null
+    }
+  ]
+}

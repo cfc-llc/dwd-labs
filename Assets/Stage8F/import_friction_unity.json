@@ -1,0 +1,206 @@
+{
+  "unity_version": "6000.6.7f1",
+  "probed_at_utc": "2026-11-23T09:32:37.0296646Z",
+  "gltfast_package": "com.unity.cloud.gltfast@6.20.0",
+  "gltfast_scene_glb": {
+    "loaded": true,
+    "nodes": 327,
+    "mesh_renderers": 324,
+    "unique_meshes": 50,
+    "subasset_meshes": 50,
+    "total_instanced_tris": 50086,
+    "unique_material_names": 30,
+    "subasset_materials": 30,
+    "meshes_with_color0": 28,
+    "meshes_with_uv2_color1": 0
+  },
+  "gltfast_tank_glb": {
+    "loaded": true,
+    "nodes": 5,
+    "mesh_renderers": 4,
+    "unique_meshes": 4,
+    "subasset_meshes": 4,
+    "total_instanced_tris": 1428,
+    "unique_material_names": 4,
+    "subasset_materials": 4,
+    "meshes_with_color0": 4,
+    "meshes_with_uv2_color1": 0
+  },
+  "fbx_scene": {
+    "loaded": true,
+    "nodes": 327,
+    "mesh_renderers": 324,
+    "unique_meshes": 50,
+    "subasset_meshes": 50,
+    "total_instanced_tris": 50086,
+    "unique_material_names": 30,
+    "subasset_materials": 30,
+    "meshes_with_color0": 28,
+    "meshes_with_uv2_color1": 0
+  },
+  "raw_glb_summary": {
+    "nodes": 326,
+    "meshes": 50,
+    "materials": 30,
+    "material_names": [ "Mat_Rock_SandstoneMain", "Mat_Rock_SandstoneDeep", "Mat_Foliage_BushBright", "Mat_Foliage_BushMid", "Mat_Rock_CapLight", "Mat_LakeWater", "Mat_RoadTrack", "Mat_RoadCurb", "Mat_LookDev_Chrome", "Mat_LookDev_DarkGloss", "Mat_LookDev_Emissive", "Mat_LookDev_Glass", "Mat_LookDev_Metal_R15", "Mat_LookDev_Metal_R40", "Mat_LookDev_Metal_R70", "Mat_LookDev_MidGrey18", "Mat_Rig_Frame", "Mat_Tank_ArmorOlive", "Mat_Tank_DarkMetal", "Mat_Tank_Headlight", "Mat_Tank_Tracks", "Mat_DesertSand", "Mat_LakeBed", "Mat_Wood_DryBark", "Mat_Foliage_AridPine", "Mat_Foliage_AcaciaSage", "Mat_Wood_Bark", "Mat_Foliage_Bright", "Mat_Foliage_Mid", "Mat_Foliage_Deep"],
+    "color1_primitives_count": 3,
+    "color1_primitives": [
+      {
+        "mesh": "Lake_WaterPlane_Mesh",
+        "primitive": 0,
+        "material": "Mat_LakeWater",
+        "verts": 516,
+        "tris": 172,
+        "color1_sample0": [ 0.040101, 1, 0, 1]
+      },
+      {
+        "mesh": "Terrain_DesertChassis_Mesh",
+        "primitive": 0,
+        "material": "Mat_DesertSand",
+        "verts": 18768,
+        "tris": 6256,
+        "color1_sample0": [ 0.533501, 0.953521, 0.000061, 1]
+      },
+      {
+        "mesh": "Terrain_DesertChassis_Mesh",
+        "primitive": 1,
+        "material": "Mat_LakeBed",
+        "verts": 1080,
+        "tris": 360,
+        "color1_sample0": [ 0.533501, 0.953521, 0.324483, 1]
+      }
+    ],
+    "tank_nodes": 5,
+    "tank_meshes": 4,
+    "tank_materials": 4
+  },
+  "coordinate_alignment": {
+    "expected_unity_convention": "1 unit = 1m, +X East, +Y Up, +Z North (ux=bx, uy=bz, uz=by)",
+    "gltfast_requires_rotY180": true,
+    "max_gltfast_rotY180_error_mm": 0,
+    "max_raw_glb_error_mm": 0,
+    "samples": [
+      {
+        "name": "Mesa_Left",
+        "gltfast_pos": [ 86, 0.166335, -64],
+        "gltfast_rotY180_pos": [ -86, 0.166335, 64],
+        "layout_expected_pos": [ -86, 0.166335, 64],
+        "gltfast_rotY180_error_m": 0,
+        "fbx_pos": [ 86, 0.166335, -64],
+        "raw_glb_unity_pos": [ -86, 0.166335, 64],
+        "raw_glb_error_m": 0
+      },
+      {
+        "name": "Mesa_Right",
+        "gltfast_pos": [ -101, 0.146455, -48],
+        "gltfast_rotY180_pos": [ 101, 0.146455, 48],
+        "layout_expected_pos": [ 101, 0.146455, 48],
+        "gltfast_rotY180_error_m": 0,
+        "fbx_pos": [ -101, 0.146455, -48],
+        "raw_glb_unity_pos": [ 101, 0.146455, 48],
+        "raw_glb_error_m": 0
+      },
+      {
+        "name": "Butte_FarCenter",
+        "gltfast_pos": [ 85, 4.774137, -620],
+        "gltfast_rotY180_pos": [ -85, 4.774137, 620],
+        "layout_expected_pos": [ -85, 4.774137, 620],
+        "gltfast_rotY180_error_m": 0,
+        "fbx_pos": [ 85, 4.774137, -620],
+        "raw_glb_unity_pos": [ -85, 4.774137, 620],
+        "raw_glb_error_m": 0
+      },
+      {
+        "name": "Boulder_Inst_00",
+        "gltfast_pos": [ 49, 0.098907, 49],
+        "gltfast_rotY180_pos": [ -49, 0.098907, -49],
+        "fbx_pos": [ 49, 0.098907, 49],
+        "raw_glb_unity_pos": [ -49, 0.098907, -49]
+      },
+      {
+        "name": "Terrain_DesertChassis",
+        "gltfast_pos": [ 0, 0, 0],
+        "gltfast_rotY180_pos": [ 0, 0, 0],
+        "fbx_pos": [ 0, 0, 0],
+        "raw_glb_unity_pos": [ 0, 0, 0]
+      },
+      {
+        "name": "Lake_WaterPlane",
+        "gltfast_pos": [ 0, 0, 0],
+        "gltfast_rotY180_pos": [ 0, 0, 0],
+        "fbx_pos": [ 0, 0, 0],
+        "raw_glb_unity_pos": [ 0, 0, 0]
+      }
+    ]
+  },
+  "open_sheet_winding_audit": {
+    "Terrain_DesertChassis_gltfast": {
+      "found": true,
+      "submeshes": 2,
+      "verts": 19848,
+      "tris": 6616,
+      "has_color0": true,
+      "has_uv2": false,
+      "local_euler": [ 0, 0, 0],
+      "stored_normal_negY_count": 19848,
+      "stored_normal_posY_count": 0,
+      "unity_geom_winding_negY_tris": 6616,
+      "unity_geom_winding_posY_tris": 0
+    },
+    "Lake_WaterPlane_gltfast": {
+      "found": true,
+      "submeshes": 1,
+      "verts": 516,
+      "tris": 172,
+      "has_color0": true,
+      "has_uv2": false,
+      "local_euler": [ 0, 0, 0],
+      "stored_normal_negY_count": 516,
+      "stored_normal_posY_count": 0,
+      "unity_geom_winding_negY_tris": 172,
+      "unity_geom_winding_posY_tris": 0
+    },
+    "Terrain_DesertChassis_fbx": {
+      "found": true,
+      "submeshes": 2,
+      "verts": 17916,
+      "tris": 6616,
+      "has_color0": true,
+      "has_uv2": false,
+      "local_euler": [ 0, 0, 0],
+      "stored_normal_negY_count": 17916,
+      "stored_normal_posY_count": 0,
+      "unity_geom_winding_negY_tris": 6616,
+      "unity_geom_winding_posY_tris": 0
+    },
+    "Lake_WaterPlane_fbx": {
+      "found": true,
+      "submeshes": 1,
+      "verts": 502,
+      "tris": 172,
+      "has_color0": true,
+      "has_uv2": false,
+      "local_euler": [ 0, 0, 0],
+      "stored_normal_negY_count": 502,
+      "stored_normal_posY_count": 0,
+      "unity_geom_winding_negY_tris": 172,
+      "unity_geom_winding_posY_tris": 0
+    },
+    "Terrain_DesertChassis_raw_glb": {
+      "found": true,
+      "primitives": 2,
+      "raw_stored_normal_negY": 19848,
+      "raw_stored_normal_posY": 0,
+      "raw_geom_winding_negY_tris": 6616,
+      "raw_geom_winding_posY_tris": 0
+    },
+    "Lake_WaterPlane_raw_glb": {
+      "found": true,
+      "primitives": 1,
+      "raw_stored_normal_negY": 516,
+      "raw_stored_normal_posY": 0,
+      "raw_geom_winding_negY_tris": 172,
+      "raw_geom_winding_posY_tris": 0
+    }
+  }
+}

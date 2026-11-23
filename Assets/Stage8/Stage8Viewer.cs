@@ -1,0 +1,175 @@
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class Stage8Viewer : MonoBehaviour
+{
+    public Stage8Controller controller;
+    public bool hudVisible = true;
+    public bool flythroughActive = false;
+
+    float yaw;
+    float pitch;
+    float flyTime = 0f;
+    float fpsSmooth = 60f;
+
+    void Start()
+    {
+        if (!controller) controller = FindFirstObjectByType<Stage8Controller>();
+        if (controller != null && controller.freeCamera != null && controller.presetCameras != null && controller.presetCameras.Length > 0 && controller.presetCameras[0] != null)
+        {
+            var t0 = controller.presetCameras[0].transform;
+            controller.freeCamera.transform.SetPositionAndRotation(t0.position, t0.rotation);
+            Vector3 e = t0.eulerAngles;
+            yaw = e.y;
+            pitch = e.x > 180f ? e.x - 360f : e.x;
+        }
+    }
+
+    void Update()
+    {
+        if (!controller) return;
+        float dt = Mathf.Max(Time.unscaledDeltaTime, 0.0001f);
+        fpsSmooth = Mathf.Lerp(fpsSmooth, 1f / dt, 0.1f);
+
+        var kb = Keyboard.current;
+        var mouse = Mouse.current;
+
+        if (kb != null)
+        {
+            if (kb.digit1Key.wasPressedThisFrame) { flythroughActive = false; controller.SelectCamera(0); }
+            else if (kb.digit2Key.wasPressedThisFrame) { flythroughActive = false; controller.SelectCamera(1); }
+            else if (kb.digit3Key.wasPressedThisFrame) { flythroughActive = false; controller.SelectCamera(2); }
+            else if (kb.digit4Key.wasPressedThisFrame) { flythroughActive = false; controller.SelectCamera(3); }
+            else if (kb.digit5Key.wasPressedThisFrame) { flythroughActive = false; controller.SelectCamera(4); }
+
+            if (kb.pKey.wasPressedThisFrame || kb.rKey.wasPressedThisFrame)
+            {
+                flythroughActive = !flythroughActive;
+                if (flythroughActive) controller.SelectCamera(-1);
+            }
+
+            if (kb.f1Key.wasPressedThisFrame) controller.SetState("noon");
+            else if (kb.f2Key.wasPressedThisFrame) controller.SetState("rain");
+            else if (kb.f3Key.wasPressedThisFrame) controller.SetState("aurora");
+            else if (kb.lKey.wasPressedThisFrame)
+            {
+                string next = controller.currentState == "noon" ? "rain" : (controller.currentState == "rain" ? "aurora" : "noon");
+                controller.SetState(next);
+            }
+
+            if (kb.kKey.wasPressedThisFrame) controller.ToggleFreezeRain();
+
+            if (kb.tKey.wasPressedThisFrame)
+            {
+                int nextT = controller.stressTankCount == 1 ? 200 : (controller.stressTankCount == 200 ? 500 : 1);
+                controller.SetStressTankCount(nextT);
+            }
+            else if (kb.f5Key.wasPressedThisFrame) controller.SetStressTankCount(1);
+            else if (kb.f6Key.wasPressedThisFrame) controller.SetStressTankCount(200);
+            else if (kb.f7Key.wasPressedThisFrame) controller.SetStressTankCount(500);
+
+            if (kb.gKey.wasPressedThisFrame) controller.SetQualityIndex((controller.qualityIndex + 1) % 3);
+
+            if (kb.zKey.wasPressedThisFrame) { controller.optMicroOptics = !controller.optMicroOptics; controller.ApplyState(controller.currentState, false); }
+            if (kb.xKey.wasPressedThisFrame) { controller.optSeamBevel = !controller.optSeamBevel; controller.ApplyState(controller.currentState, false); }
+            if (kb.cKey.wasPressedThisFrame) { controller.optFilmicPost = !controller.optFilmicPost; controller.ApplyState(controller.currentState, false); }
+            if (kb.vKey.wasPressedThisFrame) { controller.optHeavyAtmos = !controller.optHeavyAtmos; controller.ApplyState(controller.currentState, false); }
+            if (kb.hKey.wasPressedThisFrame) hudVisible = !hudVisible;
+
+            bool wantsMove = kb.wKey.isPressed || kb.aKey.isPressed || kb.sKey.isPressed || kb.dKey.isPressed || kb.qKey.isPressed || kb.eKey.isPressed;
+            if (wantsMove)
+            {
+                flythroughActive = false;
+                if (controller.activeCamIndex != -1 && controller.freeCamera != null)
+                {
+                    var cur = controller.GetActiveCamera();
+                    if (cur != null)
+                    {
+                        controller.freeCamera.transform.SetPositionAndRotation(cur.transform.position, cur.transform.rotation);
+                        controller.freeCamera.fieldOfView = cur.fieldOfView;
+                        Vector3 e = cur.transform.eulerAngles;
+                        yaw = e.y;
+                        pitch = e.x > 180f ? e.x - 360f : e.x;
+                    }
+                    controller.SelectCamera(-1);
+                }
+
+                Transform ft = controller.freeCamera.transform;
+                Vector3 move = Vector3.zero;
+                if (kb.wKey.isPressed) move += ft.forward;
+                if (kb.sKey.isPressed) move -= ft.forward;
+                if (kb.dKey.isPressed) move += ft.right;
+                if (kb.aKey.isPressed) move -= ft.right;
+                if (kb.eKey.isPressed) move += Vector3.up;
+                if (kb.qKey.isPressed) move -= Vector3.up;
+
+                float spd = kb.leftShiftKey.isPressed ? 75f : 26f;
+                ft.position += move.normalized * (spd * dt);
+            }
+        }
+
+        if (mouse != null && mouse.rightButton.isPressed && controller.freeCamera != null)
+        {
+            flythroughActive = false;
+            if (controller.activeCamIndex != -1)
+            {
+                var cur = controller.GetActiveCamera();
+                if (cur != null)
+                {
+                    controller.freeCamera.transform.SetPositionAndRotation(cur.transform.position, cur.transform.rotation);
+                    Vector3 e = cur.transform.eulerAngles;
+                    yaw = e.y;
+                    pitch = e.x > 180f ? e.x - 360f : e.x;
+                }
+                controller.SelectCamera(-1);
+            }
+            Vector2 md = mouse.delta.ReadValue();
+            yaw += md.x * 0.16f;
+            pitch = Mathf.Clamp(pitch - md.y * 0.16f, -85f, 85f);
+            controller.freeCamera.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
+        }
+
+        if (flythroughActive && controller.freeCamera != null && controller.sceneData != null && controller.sceneData.flythroughWaypoints != null && controller.sceneData.flythroughWaypoints.Length >= 3)
+        {
+            flyTime += dt * 0.22f;
+            var wps = controller.sceneData.flythroughWaypoints;
+            int n = wps.Length;
+            float u = Mathf.Repeat(flyTime, n);
+            int i1 = Mathf.FloorToInt(u) % n;
+            int i0 = (i1 - 1 + n) % n;
+            int i2 = (i1 + 1) % n;
+            int i3 = (i1 + 2) % n;
+            float t = u - Mathf.Floor(u);
+            Vector3 pos = CatmullRom(wps[i0], wps[i1], wps[i2], wps[i3], t);
+            controller.freeCamera.transform.position = pos;
+            controller.freeCamera.transform.LookAt(new Vector3(4f, 4f, -18f));
+        }
+    }
+
+    static Vector3 CatmullRom(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, float t)
+    {
+        float t2 = t * t, t3 = t2 * t;
+        return 0.5f * ((2f * p1) + (-p0 + p2) * t + (2f * p0 - 5f * p1 + 4f * p2 - p3) * t2 + (-p0 + 3f * p1 - 3f * p2 + p3) * t3);
+    }
+
+    void OnGUI()
+    {
+        if (!hudVisible || Application.isBatchMode || Stage8Capture.IsCapturing) return;
+        float scale = Mathf.Max(1.0f, Screen.dpi > 10f ? Screen.dpi / 96f : Screen.height / 1080f);
+        GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(scale, scale, 1f));
+        var boxStyle = new GUIStyle(GUI.skin.box) { alignment = TextAnchor.UpperLeft, fontSize = 13 };
+        boxStyle.normal.textColor = new Color(0.94f, 0.96f, 0.98f);
+
+        string camLabel = controller.activeCamIndex >= 0 ? $"V{controller.activeCamIndex + 1}" : (flythroughActive ? "漫游(P/R)" : "自由视角");
+        string qualLabel = controller.qualityIndex == 2 ? "High(4xMSAA)" : (controller.qualityIndex == 1 ? "Mid(2xMSAA)" : "Low");
+        string weatherCn = controller.currentState == "noon" ? "正午" : (controller.currentState == "aurora" ? "极光夜" : (controller.freezeRipples ? "雨停冻结(K)" : "暴雨"));
+
+        string text =
+            $"<b>8A-1F+1M Unity 6 URP 17.6 Forward+</b> | FPS: {fpsSmooth:0.0}\n" +
+            $"视角: {camLabel} [1-5/WASD+RMB/P] | 天气: {weatherCn} [F1-F3/L/K]\n" +
+            $"坦克: {controller.stressTankCount} [T/F5-F7] | 画质: {qualLabel} [G] | 隐藏: [H]\n" +
+            $"微光学[Z]:{(controller.optMicroOptics ? "ON" : "OFF")} 倒角接缝[X]:{(controller.optSeamBevel ? "ON" : "OFF")} 胶片[C]:{(controller.optFilmicPost ? "ON" : "OFF")} 浓雾[V]:{(controller.optHeavyAtmos ? "ON" : "OFF")}";
+
+        GUI.Box(new Rect(14f, 14f, 520f, 94f), text, boxStyle);
+    }
+}

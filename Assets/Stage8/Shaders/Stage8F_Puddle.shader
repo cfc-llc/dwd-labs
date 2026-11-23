@@ -1,0 +1,141 @@
+Shader "Stage8F/Puddle"
+{
+    Properties
+    {
+        _Tint ("Clear Water Attenuation", Color) = (0.14, 0.16, 0.15, 1)
+    }
+    SubShader
+    {
+        Tags { "RenderType"="Transparent" "RenderPipeline"="UniversalPipeline" "Queue"="Transparent-40" }
+
+        Pass
+        {
+            Name "PuddleForward"
+            Tags { "LightMode"="UniversalForward" }
+            Cull Back
+            ZWrite Off
+            Blend SrcAlpha OneMinusSrcAlpha
+
+            HLSLPROGRAM
+            #pragma vertex Vert
+            #pragma fragment Frag
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile_instancing
+
+            #include "Assets/Stage8/Shaders/Stage8FCommon.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
+
+            CBUFFER_START(UnityPerMaterial)
+                float4 _Tint;
+            CBUFFER_END
+
+            TEXTURE2D(_Stage8PlanarReflTex);
+            SAMPLER(sampler_Stage8PlanarReflTex);
+            float4x4 _Stage8PlanarVP;
+            float _Stage8PlanarValid;
+
+            struct Attributes
+            {
+                float4 positionOS : POSITION;
+                float4 uv1 : TEXCOORD1; // x=edgeFactor [0 center..1 outer], y=hollowDepth
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float3 posWS : TEXCOORD0;
+                float4 uv1 : TEXCOORD1;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+                UNITY_VERTEX_OUTPUT_STEREO
+            };
+
+            float2 EvalPuddleRipples(float2 xz, float t, float active)
+            {
+                if (active <= 0.02) return 0.0;
+                float2 p = xz * 3.1;
+                int2 ip = (int2)floor(p);
+                float2 fp = frac(p);
+                float2 g = 0.0;
+                [unroll]
+                for (int j = -1; j <= 1; j++)
+                {
+                    [unroll]
+                    for (int i = -1; i <= 1; i++)
+                    {
+                        int2 nb = ip + int2(i, j);
+                        float2 rnd = Stage8Hash22(nb, 431u);
+                        float life = frac(t * (1.1 + 0.4 * rnd.x) + rnd.y);
+                        float2 dVec = fp - ((float2)int2(i, j) + 0.18 + 0.64 * Stage8Hash22(nb + 5, 503u));
+                        float dist = length(dVec);
+                        float band = dist - life * 0.85;
+                        float env = exp(-band * band * 75.0) * (1.0 - life) * smoothstep(0.0, 0.07, life);
+                        g += (dVec / max(dist, 1e-3)) * sin(band * 42.0) * env * 0.12;
+                    }
+                }
+                return g * active;
+            }
+
+            Varyings Vert(Attributes input)
+            {
+                Varyings o;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_TRANSFER_INSTANCE_ID(input, o);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
+                o.posWS = TransformObjectToWorld(input.positionOS.xyz);
+                o.positionCS = TransformWorldToHClip(o.posWS);
+                o.uv1 = input.uv1;
+                return o;
+            }
+
+            half4 Frag(Varyings input) : SV_Target
+            {
+                UNITY_SETUP_INSTANCE_ID(input);
+                if (_Stage8PuddleLevel <= 0.02) discard;
+
+                float3 posWS = input.posWS;
+                float3 viewVec = GetCameraPositionWS() - posWS;
+                float3 viewDir = normalize(viewVec);
+                float2 screenUV = GetNormalizedScreenSpaceUV(input.positionCS);
+
+                // Concave transparent hollow clip against underlying sculpted terrain depth
+                float rawSceneDepth = SampleSceneDepth(screenUV);
+                float sceneEyeZ = LinearEyeDepth(rawSceneDepth, _ZBufferParams);
+                float waterEyeZ = LinearEyeDepth(input.positionCS.z, _ZBufferParams);
+                float depthM = sceneEyeZ - waterEyeZ;
+                if (depthM <= 0.002) discard;
+
+                // Subtle organic edge wobble & ZERO circular white border ring
+                float rimNoise = Stage8ValueNoise(posWS.xz * 2.4) * 0.14;
+                float rimFade = 1.0 - smoothstep(0.45, 0.94, input.uv1.x + rimNoise - 0.07);
+                float depthAlpha = smoothstep(0.004, 0.045, depthM) * rimFade * _Stage8PuddleLevel;
+                if (depthAlpha <= 0.01) discard;
+
+                float2 rGrad = EvalPuddleRipples(posWS.xz, _Stage8RippleTime, _Stage8RainIntensity * _Stage8RainMotionActive + _Stage8PuddleLevel * 0.38);
+                float3 wn = normalize(float3(-rGrad.x, 1.0, -rGrad.y));
+
+                // Crystal-clear glass transparency: see damp darker wet soil beneath via refracted SceneColor
+                float2 refractUV = saturate(screenUV + float2(wn.x, wn.z) * 0.008 * saturate(depthM * 9.0));
+                float3 groundCol = SampleSceneColor(refractUV);
+                float3 tintedGround = lerp(groundCol, groundCol * float3(0.58, 0.62, 0.60) + _Tint.rgb * 0.06, saturate(depthM * 6.0));
+
+                float3 reflCol = float3(0.22, 0.26, 0.32);
+                if (_Stage8PlanarValid > 0.5)
+                {
+                    float3 pw = posWS + float3(wn.x * 1.4, 0.0, wn.z * 1.4);
+                    float4 rClip = mul(_Stage8PlanarVP, float4(pw, 1.0));
+                    float2 rUV = saturate(rClip.xy / max(rClip.w, 1e-4) * 0.5 + 0.5);
+                    reflCol = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, rUV).rgb;
+                }
+
+                float NoV = saturate(dot(wn, viewDir));
+                float fresnel = saturate(0.16 + 0.84 * pow(1.0 - NoV, 3.2));
+
+                float3 col = lerp(tintedGround, reflCol, fresnel * 0.88);
+                return half4(max(col, 0.0), saturate(depthAlpha * 0.95));
+            }
+            ENDHLSL
+        }
+    }
+}

@@ -1,0 +1,4651 @@
+{
+  "coordinate_system": "1 unit = 1 meter, +X East, +Y North, +Z Up (Tank local -Y forward)",
+  "sun_elevation_deg": 31.5,
+  "sun_azimuth_cw_from_north_deg": 112.0,
+  "sun_to_vector": [
+    0.79055,
+    -0.3194,
+    0.5225
+  ],
+  "cameras": {
+    "V1_Main": {
+      "loc": [
+        2.0,
+        -152.0,
+        44.0
+      ],
+      "target": [
+        2.0,
+        42.0,
+        24.07
+      ],
+      "lens": 28.0
+    },
+    "V2_TopDown": {
+      "loc": [
+        -2.0,
+        -150.0,
+        218.0
+      ],
+      "target": [
+        4.0,
+        32.0,
+        2.0
+      ],
+      "lens": 30.0
+    },
+    "V3_Close_Tank_5Balls": {
+      "loc": [
+        20.876,
+        -91.688,
+        13.075
+      ],
+      "target": [
+        25.876,
+        -42.688,
+        1.575
+      ],
+      "lens": 44.0
+    },
+    "V3b_5Balls_Detail": {
+      "loc": [
+        44.1,
+        -45.8,
+        2.39
+      ],
+      "target": [
+        44.1,
+        -37.6,
+        1.52
+      ],
+      "lens": 52.0
+    },
+    "V4_ReverseOverview": {
+      "loc": [
+        162.0,
+        178.0,
+        86.0
+      ],
+      "target": [
+        -6.0,
+        4.0,
+        8.0
+      ],
+      "lens": 32.0
+    }
+  },
+  "flythrough_waypoints": [
+    [
+      -68.0,
+      -76.0,
+      26.0
+    ],
+    [
+      0.0,
+      -82.0,
+      22.0
+    ],
+    [
+      48.0,
+      -56.0,
+      18.0
+    ],
+    [
+      52.0,
+      18.0,
+      28.0
+    ],
+    [
+      12.0,
+      96.0,
+      44.0
+    ],
+    [
+      -62.0,
+      28.0,
+      34.0
+    ]
+  ],
+  "landmarks": [
+    {
+      "name": "Mesa_Left",
+      "asset": "Mesa_Left",
+      "pos": [
+        -86.0,
+        64.0,
+        0.16633539428197058
+      ],
+      "rot_deg": 0.0
+    },
+    {
+      "name": "Mesa_Right",
+      "asset": "Mesa_Right",
+      "pos": [
+        101.0,
+        48.0,
+        0.14645472418368444
+      ],
+      "rot_deg": 0.0
+    },
+    {
+      "name": "Mesa_MidBack",
+      "asset": "Mesa_MidBack",
+      "pos": [
+        23.0,
+        164.0,
+        0.08176718405845898
+      ],
+      "rot_deg": 0.0
+    },
+    {
+      "name": "Rock_FgLeft",
+      "asset": "Rock_FgLeft",
+      "pos": [
+        -62.5,
+        -36.5,
+        0.02784656985522896
+      ],
+      "rot_deg": -18.0
+    },
+    {
+      "name": "Rock_FgRight",
+      "asset": "Rock_FgRight",
+      "pos": [
+        67.0,
+        -34.0,
+        0.2549472379835474
+      ],
+      "rot_deg": 10.0
+    },
+    {
+      "name": "Boulder_LakeIslet",
+      "asset": "Boulder_LakeIslet",
+      "pos": [
+        12.0,
+        -19.0,
+        -2.25
+      ],
+      "rot_deg": 35.0
+    },
+    {
+      "name": "Hill_MidLeft",
+      "asset": "Hill_MidLeft",
+      "pos": [
+        -54.0,
+        234.0,
+        0.36461944106187694
+      ],
+      "rot_deg": -8.0
+    },
+    {
+      "name": "Hill_MidLeftSmall",
+      "asset": "Hill_MidLeftSmall",
+      "pos": [
+        -56.0,
+        122.0,
+        0.1585687064108029
+      ],
+      "rot_deg": 18.0
+    },
+    {
+      "name": "Ridge_MidFarLeft",
+      "asset": "Ridge_MidFarLeft",
+      "pos": [
+        -110.0,
+        240.0,
+        0.3134337546479118
+      ],
+      "rot_deg": 10.0
+    },
+    {
+      "name": "Ridge_MidCenter",
+      "asset": "Ridge_MidCenter",
+      "pos": [
+        4.0,
+        225.0,
+        0.2807431997997944
+      ],
+      "rot_deg": -22.0
+    },
+    {
+      "name": "Butte_FarLeft",
+      "asset": "Butte_FarLeft",
+      "pos": [
+        -112.5,
+        460.0,
+        2.9877960120323515
+      ],
+      "rot_deg": 0.0
+    },
+    {
+      "name": "Butte_FarCenter",
+      "asset": "Butte_FarCenter",
+      "pos": [
+        -85.0,
+        620.0,
+        4.774137502540643
+      ],
+      "rot_deg": 0.0
+    },
+    {
+      "name": "Butte_FarRight",
+      "asset": "Butte_FarRight",
+      "pos": [
+        4.0,
+        460.0,
+        2.7781612122263875
+      ],
+      "rot_deg": 0.0
+    },
+    {
+      "name": "Mesa_HorizonFarLeft",
+      "asset": "Mesa_HorizonFarLeft",
+      "pos": [
+        -454.0,
+        680.0,
+        6.15651028255931
+      ],
+      "rot_deg": 0.0
+    },
+    {
+      "name": "Mesa_HorizonMidRight",
+      "asset": "Mesa_HorizonMidRight",
+      "pos": [
+        200.0,
+        700.0,
+        5.877640373391203
+      ],
+      "rot_deg": 0.0
+    },
+    {
+      "name": "Mesa_HorizonFarRight",
+      "asset": "Mesa_HorizonFarRight",
+      "pos": [
+        395.0,
+        710.0,
+        5.739694608173643
+      ],
+      "rot_deg": 0.0
+    },
+    {
+      "name": "Mesa_HorizonEdgeRight",
+      "asset": "Mesa_HorizonEdgeRight",
+      "pos": [
+        520.0,
+        660.0,
+        7.096864989154353
+      ],
+      "rot_deg": 0.0
+    }
+  ],
+  "boulder_instances": [
+    {
+      "name": "Boulder_Inst_00",
+      "asset": "Boulder_Proto_A",
+      "pos": [
+        -49.0,
+        -49.0,
+        0.09890724948816115
+      ],
+      "rot_deg": 276.5394256750259,
+      "scale": [
+        1.559,
+        1.194,
+        1.397
+      ]
+    },
+    {
+      "name": "Boulder_Inst_01",
+      "asset": "Boulder_Proto_B",
+      "pos": [
+        -32.0,
+        -56.0,
+        0.1789969037929386
+      ],
+      "rot_deg": 200.57697939066333,
+      "scale": [
+        0.988,
+        0.948,
+        1.029
+      ]
+    },
+    {
+      "name": "Boulder_Inst_03",
+      "asset": "Boulder_Proto_D",
+      "pos": [
+        56.0,
+        -48.0,
+        0.28984298915539547
+      ],
+      "rot_deg": 218.9510081227013,
+      "scale": [
+        1.334,
+        1.05,
+        1.193
+      ]
+    },
+    {
+      "name": "Boulder_Inst_04",
+      "asset": "Boulder_Proto_A",
+      "pos": [
+        84.0,
+        -47.0,
+        0.49091951066823986
+      ],
+      "rot_deg": 158.01605352168326,
+      "scale": [
+        1.309,
+        1.116,
+        1.382
+      ]
+    },
+    {
+      "name": "Boulder_Inst_05",
+      "asset": "Boulder_Proto_B",
+      "pos": [
+        96.0,
+        -42.0,
+        0.5702013930795856
+      ],
+      "rot_deg": 68.35939578286136,
+      "scale": [
+        1.007,
+        0.926,
+        1.063
+      ]
+    },
+    {
+      "name": "Boulder_Inst_06",
+      "asset": "Boulder_Proto_C",
+      "pos": [
+        -62.0,
+        -52.0,
+        -0.05755650949135904
+      ],
+      "rot_deg": 82.40116623485505,
+      "scale": [
+        1.021,
+        1.281,
+        1.074
+      ]
+    },
+    {
+      "name": "Boulder_Inst_07",
+      "asset": "Boulder_Proto_D",
+      "pos": [
+        -82.0,
+        -18.0,
+        0.05804686404827811
+      ],
+      "rot_deg": 70.81867250394205,
+      "scale": [
+        0.78,
+        0.978,
+        0.927
+      ]
+    },
+    {
+      "name": "Boulder_Inst_08",
+      "asset": "Boulder_Proto_A",
+      "pos": [
+        -74.0,
+        -8.0,
+        0.08621587286671806
+      ],
+      "rot_deg": 302.85375222429394,
+      "scale": [
+        0.998,
+        0.996,
+        0.746
+      ]
+    },
+    {
+      "name": "Boulder_Inst_09",
+      "asset": "Boulder_Proto_B",
+      "pos": [
+        -36.0,
+        -35.0,
+        0.3633811127371335
+      ],
+      "rot_deg": 31.289622614618686,
+      "scale": [
+        0.776,
+        1.022,
+        0.885
+      ]
+    },
+    {
+      "name": "Boulder_Inst_10",
+      "asset": "Boulder_Proto_C",
+      "pos": [
+        -23.0,
+        -41.0,
+        0.23346786035387943
+      ],
+      "rot_deg": 99.48602007458975,
+      "scale": [
+        0.791,
+        0.718,
+        0.868
+      ]
+    },
+    {
+      "name": "Boulder_Inst_11",
+      "asset": "Boulder_Proto_D",
+      "pos": [
+        -8.0,
+        -41.5,
+        0.41706732564767723
+      ],
+      "rot_deg": 12.836348488973556,
+      "scale": [
+        1.071,
+        1.027,
+        0.989
+      ]
+    },
+    {
+      "name": "Boulder_Inst_12",
+      "asset": "Boulder_Proto_A",
+      "pos": [
+        6.0,
+        -41.5,
+        0.42101500080659426
+      ],
+      "rot_deg": 157.0014589245809,
+      "scale": [
+        0.964,
+        0.725,
+        0.723
+      ]
+    },
+    {
+      "name": "Boulder_Inst_13",
+      "asset": "Boulder_Proto_B",
+      "pos": [
+        17.0,
+        -37.5,
+        0.3786304514507665
+      ],
+      "rot_deg": 170.75407879740973,
+      "scale": [
+        0.751,
+        0.699,
+        0.699
+      ]
+    },
+    {
+      "name": "Boulder_Inst_14",
+      "asset": "Boulder_Proto_C",
+      "pos": [
+        26.0,
+        -29.0,
+        0.22851964588218154
+      ],
+      "rot_deg": 114.90752092979484,
+      "scale": [
+        0.638,
+        0.685,
+        0.77
+      ]
+    },
+    {
+      "name": "Boulder_Inst_15",
+      "asset": "Boulder_Proto_D",
+      "pos": [
+        28.0,
+        -14.0,
+        0.25003502364398517
+      ],
+      "rot_deg": 106.99887860938917,
+      "scale": [
+        0.806,
+        0.747,
+        0.609
+      ]
+    },
+    {
+      "name": "Boulder_Inst_16",
+      "asset": "Boulder_Proto_A",
+      "pos": [
+        27.5,
+        3.0,
+        0.27728857020209846
+      ],
+      "rot_deg": 351.2479215922676,
+      "scale": [
+        0.767,
+        0.88,
+        0.874
+      ]
+    },
+    {
+      "name": "Boulder_Inst_17",
+      "asset": "Boulder_Proto_B",
+      "pos": [
+        -41.5,
+        -24.0,
+        -2.210130392220842
+      ],
+      "rot_deg": 198.05167997487567,
+      "scale": [
+        0.827,
+        0.81,
+        0.732
+      ]
+    },
+    {
+      "name": "Boulder_Inst_18",
+      "asset": "Boulder_Proto_C",
+      "pos": [
+        -45.5,
+        -14.0,
+        0.30447939609654373
+      ],
+      "rot_deg": 197.80368033201665,
+      "scale": [
+        1.007,
+        0.867,
+        0.838
+      ]
+    },
+    {
+      "name": "Boulder_Inst_19",
+      "asset": "Boulder_Proto_D",
+      "pos": [
+        -44.0,
+        6.0,
+        0.19353609668427021
+      ],
+      "rot_deg": 215.25774755364557,
+      "scale": [
+        0.945,
+        0.702,
+        0.755
+      ]
+    },
+    {
+      "name": "Boulder_Inst_20",
+      "asset": "Boulder_Proto_A",
+      "pos": [
+        -36.0,
+        22.0,
+        0.5445215355687849
+      ],
+      "rot_deg": 237.66700497796393,
+      "scale": [
+        0.826,
+        0.924,
+        0.884
+      ]
+    },
+    {
+      "name": "Boulder_Inst_21",
+      "asset": "Boulder_Proto_B",
+      "pos": [
+        -21.0,
+        27.5,
+        0.6047584469737486
+      ],
+      "rot_deg": 336.1641038807622,
+      "scale": [
+        0.696,
+        0.878,
+        0.8
+      ]
+    },
+    {
+      "name": "Boulder_Inst_22",
+      "asset": "Boulder_Proto_C",
+      "pos": [
+        -5.0,
+        26.5,
+        0.5236248662478222
+      ],
+      "rot_deg": 276.6678717356206,
+      "scale": [
+        0.708,
+        0.636,
+        0.792
+      ]
+    },
+    {
+      "name": "Boulder_Inst_23",
+      "asset": "Boulder_Proto_D",
+      "pos": [
+        9.0,
+        22.0,
+        0.5002900851872296
+      ],
+      "rot_deg": 333.62480137766124,
+      "scale": [
+        0.76,
+        0.688,
+        0.72
+      ]
+    },
+    {
+      "name": "Boulder_Inst_24",
+      "asset": "Boulder_Proto_A",
+      "pos": [
+        -62.0,
+        16.0,
+        0.25079483957023957
+      ],
+      "rot_deg": 93.93156944639765,
+      "scale": [
+        0.926,
+        1.092,
+        0.909
+      ]
+    },
+    {
+      "name": "Boulder_Inst_25",
+      "asset": "Boulder_Proto_B",
+      "pos": [
+        -46.0,
+        64.0,
+        0.14201575429971314
+      ],
+      "rot_deg": 17.322433068029728,
+      "scale": [
+        0.81,
+        0.843,
+        0.934
+      ]
+    },
+    {
+      "name": "Boulder_Inst_26",
+      "asset": "Boulder_Proto_C",
+      "pos": [
+        -12.0,
+        74.0,
+        0.1919987470245678
+      ],
+      "rot_deg": 43.881978315711386,
+      "scale": [
+        0.93,
+        0.951,
+        0.937
+      ]
+    },
+    {
+      "name": "Boulder_Inst_27",
+      "asset": "Boulder_Proto_D",
+      "pos": [
+        46.0,
+        -51.0,
+        0.29900142989946976
+      ],
+      "rot_deg": 3.0752412187902234,
+      "scale": [
+        1.093,
+        0.931,
+        1.065
+      ]
+    },
+    {
+      "name": "Boulder_Inst_28",
+      "asset": "Boulder_Proto_A",
+      "pos": [
+        94.0,
+        -14.0,
+        0.44081310021021286
+      ],
+      "rot_deg": 218.68199882484953,
+      "scale": [
+        1.185,
+        1.111,
+        1.06
+      ]
+    },
+    {
+      "name": "Boulder_Inst_29",
+      "asset": "Boulder_Proto_B",
+      "pos": [
+        -96.0,
+        -25.0,
+        -0.05416278521646051
+      ],
+      "rot_deg": 231.97703307324232,
+      "scale": [
+        1.043,
+        0.909,
+        1.093
+      ]
+    },
+    {
+      "name": "Boulder_Inst_30",
+      "asset": "Boulder_Proto_C",
+      "pos": [
+        -112.0,
+        -45.0,
+        -0.19563742929696148
+      ],
+      "rot_deg": 16.203113855473802,
+      "scale": [
+        1.172,
+        1.415,
+        1.073
+      ]
+    },
+    {
+      "name": "Boulder_Inst_31",
+      "asset": "Boulder_Proto_D",
+      "pos": [
+        108.0,
+        -55.0,
+        0.47464588956311254
+      ],
+      "rot_deg": 232.7622177045838,
+      "scale": [
+        0.979,
+        1.049,
+        1.046
+      ]
+    },
+    {
+      "name": "Boulder_Inst_32",
+      "asset": "Boulder_Proto_A",
+      "pos": [
+        -58.0,
+        90.0,
+        -0.11046741286188266
+      ],
+      "rot_deg": 340.4593958703065,
+      "scale": [
+        1.131,
+        0.825,
+        0.858
+      ]
+    },
+    {
+      "name": "Boulder_Inst_33",
+      "asset": "Boulder_Proto_B",
+      "pos": [
+        58.0,
+        96.0,
+        -0.1026570071452173
+      ],
+      "rot_deg": 230.61915431666802,
+      "scale": [
+        0.916,
+        1.169,
+        0.888
+      ]
+    },
+    {
+      "name": "Boulder_Inst_34",
+      "asset": "Boulder_Proto_C",
+      "pos": [
+        12.0,
+        114.0,
+        -0.03328727455491587
+      ],
+      "rot_deg": 185.51899743885008,
+      "scale": [
+        1.003,
+        0.973,
+        0.761
+      ]
+    },
+    {
+      "name": "Boulder_Inst_35",
+      "asset": "Boulder_Proto_D",
+      "pos": [
+        -32.0,
+        152.0,
+        0.20810519066560434
+      ],
+      "rot_deg": 62.13117110199009,
+      "scale": [
+        1.031,
+        0.956,
+        0.913
+      ]
+    }
+  ],
+  "foliage_instances": [
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_000",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        44.5,
+        -9.0,
+        0.132
+      ],
+      "rot_deg": 152.04,
+      "scale": [
+        1.18,
+        1.18,
+        1.198
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_001",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        51.0,
+        -3.5,
+        0.128
+      ],
+      "rot_deg": 213.85,
+      "scale": [
+        1.14,
+        1.14,
+        1.222
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_002",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        48.0,
+        4.5,
+        0.167
+      ],
+      "rot_deg": 59.62,
+      "scale": [
+        1.12,
+        1.12,
+        1.043
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_003",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        56.5,
+        11.0,
+        0.249
+      ],
+      "rot_deg": 205.16,
+      "scale": [
+        1.08,
+        1.08,
+        1.059
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Bright_Inst_004",
+      "asset": "Tree_OasisBroad_M_Bright",
+      "pos": [
+        41.5,
+        14.0,
+        0.23
+      ],
+      "rot_deg": 215.3,
+      "scale": [
+        1.08,
+        1.08,
+        1.019
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_005",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        36.0,
+        24.0,
+        0.302
+      ],
+      "rot_deg": 202.34,
+      "scale": [
+        1.04,
+        1.04,
+        1.103
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Bright_Inst_006",
+      "asset": "Tree_OasisBroad_M_Bright",
+      "pos": [
+        26.0,
+        34.0,
+        0.339
+      ],
+      "rot_deg": 273.32,
+      "scale": [
+        1.0,
+        1.0,
+        1.064
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Deep_Inst_007",
+      "asset": "Tree_OasisBroad_M_Deep",
+      "pos": [
+        21.0,
+        40.5,
+        0.358
+      ],
+      "rot_deg": 24.98,
+      "scale": [
+        0.98,
+        0.98,
+        1.026
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_008",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        70.641,
+        7.002,
+        0.319
+      ],
+      "rot_deg": 270.43,
+      "scale": [
+        0.911,
+        0.911,
+        0.899
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_009",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        51.748,
+        11.988,
+        0.229
+      ],
+      "rot_deg": 160.83,
+      "scale": [
+        1.107,
+        1.107,
+        1.189
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_010",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        29.334,
+        55.888,
+        0.305
+      ],
+      "rot_deg": 152.56,
+      "scale": [
+        0.896,
+        0.896,
+        0.945
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_011",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        25.263,
+        63.165,
+        0.246
+      ],
+      "rot_deg": 94.62,
+      "scale": [
+        1.15,
+        1.15,
+        1.112
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_012",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        22.612,
+        54.011,
+        0.311
+      ],
+      "rot_deg": 268.99,
+      "scale": [
+        0.841,
+        0.841,
+        0.848
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_013",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        60.084,
+        32.788,
+        0.329
+      ],
+      "rot_deg": 94.73,
+      "scale": [
+        0.956,
+        0.956,
+        0.937
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_014",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        36.993,
+        54.587,
+        0.318
+      ],
+      "rot_deg": 228.85,
+      "scale": [
+        1.052,
+        1.052,
+        1.118
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_015",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        61.625,
+        19.913,
+        0.312
+      ],
+      "rot_deg": 42.91,
+      "scale": [
+        0.866,
+        0.866,
+        0.868
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_016",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        52.655,
+        36.731,
+        0.347
+      ],
+      "rot_deg": 78.68,
+      "scale": [
+        0.853,
+        0.853,
+        0.866
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_017",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        30.25,
+        34.563,
+        0.357
+      ],
+      "rot_deg": 30.54,
+      "scale": [
+        0.91,
+        0.91,
+        0.946
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_018",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        66.065,
+        7.845,
+        0.297
+      ],
+      "rot_deg": 27.96,
+      "scale": [
+        0.836,
+        0.836,
+        0.814
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Bright_Inst_019",
+      "asset": "Tree_OasisBroad_M_Bright",
+      "pos": [
+        44.55,
+        61.066,
+        0.25
+      ],
+      "rot_deg": 98.92,
+      "scale": [
+        0.841,
+        0.841,
+        0.89
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Deep_Inst_020",
+      "asset": "Tree_OasisBroad_M_Deep",
+      "pos": [
+        64.09,
+        -3.737,
+        0.247
+      ],
+      "rot_deg": 295.92,
+      "scale": [
+        1.088,
+        1.088,
+        1.169
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Bright_Inst_021",
+      "asset": "Tree_OasisBroad_M_Bright",
+      "pos": [
+        56.094,
+        -12.782,
+        0.144
+      ],
+      "rot_deg": 20.84,
+      "scale": [
+        1.099,
+        1.099,
+        1.151
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_022",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        27.343,
+        51.492,
+        0.328
+      ],
+      "rot_deg": 245.57,
+      "scale": [
+        1.074,
+        1.074,
+        0.998
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_023",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        42.32,
+        5.305,
+        0.209
+      ],
+      "rot_deg": 18.47,
+      "scale": [
+        0.829,
+        0.829,
+        0.799
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_024",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        16.606,
+        42.68,
+        0.361
+      ],
+      "rot_deg": 224.01,
+      "scale": [
+        0.997,
+        0.997,
+        1.066
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_025",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        47.343,
+        28.191,
+        0.315
+      ],
+      "rot_deg": 277.53,
+      "scale": [
+        1.175,
+        1.175,
+        1.113
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Bright_Inst_026",
+      "asset": "Tree_OasisBroad_M_Bright",
+      "pos": [
+        20.562,
+        35.354,
+        0.303
+      ],
+      "rot_deg": 63.25,
+      "scale": [
+        1.05,
+        1.05,
+        1.085
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Deep_Inst_027",
+      "asset": "Tree_OasisBroad_M_Deep",
+      "pos": [
+        49.693,
+        -11.263,
+        0.09
+      ],
+      "rot_deg": 273.73,
+      "scale": [
+        1.078,
+        1.078,
+        1.052
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Bright_Inst_028",
+      "asset": "Tree_OasisBroad_M_Bright",
+      "pos": [
+        50.806,
+        28.383,
+        0.319
+      ],
+      "rot_deg": 181.98,
+      "scale": [
+        1.085,
+        1.085,
+        1.016
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Bright_Inst_029",
+      "asset": "Tree_OasisBroad_M_Bright",
+      "pos": [
+        72.073,
+        1.397,
+        0.317
+      ],
+      "rot_deg": 319.57,
+      "scale": [
+        1.037,
+        1.037,
+        1.077
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_030",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        20.419,
+        66.628,
+        0.215
+      ],
+      "rot_deg": 294.59,
+      "scale": [
+        0.826,
+        0.826,
+        0.885
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_031",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        47.236,
+        44.492,
+        0.347
+      ],
+      "rot_deg": 330.92,
+      "scale": [
+        0.988,
+        0.988,
+        0.943
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Deep_Inst_032",
+      "asset": "Tree_OasisBroad_M_Deep",
+      "pos": [
+        32.61,
+        56.701,
+        0.303
+      ],
+      "rot_deg": 83.17,
+      "scale": [
+        1.158,
+        1.158,
+        1.245
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Deep_Inst_033",
+      "asset": "Tree_OasisBroad_M_Deep",
+      "pos": [
+        54.738,
+        20.591,
+        0.288
+      ],
+      "rot_deg": 128.32,
+      "scale": [
+        0.855,
+        0.855,
+        0.893
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_034",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        73.607,
+        16.37,
+        0.336
+      ],
+      "rot_deg": 68.07,
+      "scale": [
+        1.031,
+        1.031,
+        0.986
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_035",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        49.37,
+        21.711,
+        0.276
+      ],
+      "rot_deg": 117.78,
+      "scale": [
+        1.015,
+        1.015,
+        0.961
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_036",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        58.186,
+        -0.568,
+        0.201
+      ],
+      "rot_deg": 1.43,
+      "scale": [
+        0.965,
+        0.965,
+        0.951
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_037",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        42.008,
+        25.796,
+        0.301
+      ],
+      "rot_deg": 3.0,
+      "scale": [
+        0.914,
+        0.914,
+        0.885
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_038",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        49.75,
+        39.631,
+        0.352
+      ],
+      "rot_deg": 18.03,
+      "scale": [
+        0.831,
+        0.831,
+        0.853
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Bright_Inst_039",
+      "asset": "Tree_OasisBroad_M_Bright",
+      "pos": [
+        69.928,
+        -1.474,
+        0.301
+      ],
+      "rot_deg": 311.89,
+      "scale": [
+        1.112,
+        1.112,
+        1.193
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_040",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        53.158,
+        51.279,
+        0.301
+      ],
+      "rot_deg": 15.81,
+      "scale": [
+        0.913,
+        0.913,
+        0.886
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_041",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        16.754,
+        66.998,
+        0.229
+      ],
+      "rot_deg": 285.41,
+      "scale": [
+        0.833,
+        0.833,
+        0.86
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Bright_Inst_042",
+      "asset": "Tree_OasisBroad_M_Bright",
+      "pos": [
+        51.739,
+        16.028,
+        0.25
+      ],
+      "rot_deg": 46.66,
+      "scale": [
+        1.129,
+        1.129,
+        1.065
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_043",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        32.452,
+        52.368,
+        0.329
+      ],
+      "rot_deg": 305.5,
+      "scale": [
+        0.933,
+        0.933,
+        0.922
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_044",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        40.78,
+        51.751,
+        0.331
+      ],
+      "rot_deg": 330.46,
+      "scale": [
+        0.99,
+        0.99,
+        0.995
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_045",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        38.587,
+        64.57,
+        0.236
+      ],
+      "rot_deg": 295.27,
+      "scale": [
+        1.017,
+        1.017,
+        1.023
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_046",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        73.538,
+        -1.749,
+        0.323
+      ],
+      "rot_deg": 26.95,
+      "scale": [
+        1.146,
+        1.146,
+        1.202
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Deep_Inst_047",
+      "asset": "Tree_OasisBroad_M_Deep",
+      "pos": [
+        52.535,
+        63.518,
+        0.192
+      ],
+      "rot_deg": 214.78,
+      "scale": [
+        1.063,
+        1.063,
+        1.108
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_048",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        36.707,
+        58.025,
+        0.295
+      ],
+      "rot_deg": 332.44,
+      "scale": [
+        1.113,
+        1.113,
+        1.063
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_049",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        62.607,
+        10.743,
+        0.286
+      ],
+      "rot_deg": 201.24,
+      "scale": [
+        1.135,
+        1.135,
+        1.213
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Deep_Inst_050",
+      "asset": "Tree_OasisBroad_M_Deep",
+      "pos": [
+        66.048,
+        19.844,
+        0.325
+      ],
+      "rot_deg": 238.44,
+      "scale": [
+        1.097,
+        1.097,
+        1.011
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Bright_Inst_051",
+      "asset": "Tree_OasisBroad_M_Bright",
+      "pos": [
+        56.138,
+        25.872,
+        0.315
+      ],
+      "rot_deg": 25.85,
+      "scale": [
+        0.96,
+        0.96,
+        1.021
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_052",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        42.386,
+        -14.834,
+        0.22
+      ],
+      "rot_deg": 294.16,
+      "scale": [
+        1.064,
+        1.064,
+        1.126
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_053",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        51.62,
+        6.353,
+        0.194
+      ],
+      "rot_deg": 341.46,
+      "scale": [
+        1.071,
+        1.071,
+        1.09
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_054",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        27.777,
+        40.419,
+        0.359
+      ],
+      "rot_deg": 337.56,
+      "scale": [
+        0.822,
+        0.822,
+        0.879
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_055",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        50.974,
+        31.95,
+        0.336
+      ],
+      "rot_deg": 177.64,
+      "scale": [
+        1.124,
+        1.124,
+        1.069
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_056",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        66.95,
+        15.062,
+        0.321
+      ],
+      "rot_deg": 334.65,
+      "scale": [
+        1.002,
+        1.002,
+        0.938
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_057",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        38.59,
+        33.085,
+        0.349
+      ],
+      "rot_deg": 116.13,
+      "scale": [
+        0.848,
+        0.848,
+        0.803
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_058",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        73.417,
+        -14.25,
+        0.324
+      ],
+      "rot_deg": 212.54,
+      "scale": [
+        1.17,
+        1.17,
+        1.18
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_059",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        37.613,
+        47.234,
+        0.352
+      ],
+      "rot_deg": 209.57,
+      "scale": [
+        1.136,
+        1.136,
+        1.128
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_060",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        43.056,
+        32.354,
+        0.341
+      ],
+      "rot_deg": 47.8,
+      "scale": [
+        1.065,
+        1.065,
+        1.081
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_061",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        27.544,
+        46.85,
+        0.347
+      ],
+      "rot_deg": 300.8,
+      "scale": [
+        0.891,
+        0.891,
+        0.89
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Deep_Inst_062",
+      "asset": "Tree_OasisBroad_M_Deep",
+      "pos": [
+        30.245,
+        67.417,
+        0.211
+      ],
+      "rot_deg": 47.26,
+      "scale": [
+        0.84,
+        0.84,
+        0.906
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_063",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        57.803,
+        60.952,
+        0.2
+      ],
+      "rot_deg": 145.9,
+      "scale": [
+        1.075,
+        1.075,
+        1.048
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_S_Mid_Inst_064",
+      "asset": "Tree_OasisBroad_S_Mid",
+      "pos": [
+        61.336,
+        -9.972,
+        0.206
+      ],
+      "rot_deg": 22.53,
+      "scale": [
+        0.849,
+        0.849,
+        0.807
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Bright_Inst_065",
+      "asset": "Tree_OasisBroad_M_Bright",
+      "pos": [
+        35.121,
+        64.988,
+        0.236
+      ],
+      "rot_deg": 233.69,
+      "scale": [
+        1.089,
+        1.089,
+        1.116
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_066",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        38.957,
+        41.032,
+        0.364
+      ],
+      "rot_deg": 158.32,
+      "scale": [
+        0.984,
+        0.984,
+        1.007
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_067",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        66.626,
+        -12.445,
+        0.266
+      ],
+      "rot_deg": 47.71,
+      "scale": [
+        1.154,
+        1.154,
+        1.224
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_068",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        41.383,
+        43.348,
+        0.36
+      ],
+      "rot_deg": 311.32,
+      "scale": [
+        0.87,
+        0.87,
+        0.806
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Bright_Inst_069",
+      "asset": "Tree_OasisBroad_M_Bright",
+      "pos": [
+        40.861,
+        57.733,
+        0.292
+      ],
+      "rot_deg": 149.14,
+      "scale": [
+        1.027,
+        1.027,
+        1.081
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Deep_Inst_070",
+      "asset": "Tree_OasisBroad_M_Deep",
+      "pos": [
+        45.882,
+        55.74,
+        0.291
+      ],
+      "rot_deg": 70.09,
+      "scale": [
+        1.179,
+        1.179,
+        1.162
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_071",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        28.635,
+        27.207,
+        0.29
+      ],
+      "rot_deg": 212.19,
+      "scale": [
+        1.148,
+        1.148,
+        1.112
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Deep_Inst_072",
+      "asset": "Tree_OasisBroad_M_Deep",
+      "pos": [
+        30.68,
+        30.359,
+        0.339
+      ],
+      "rot_deg": 39.64,
+      "scale": [
+        1.168,
+        1.168,
+        1.192
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_073",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        47.866,
+        -16.751,
+        0.076
+      ],
+      "rot_deg": 194.28,
+      "scale": [
+        1.151,
+        1.151,
+        1.099
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Deep_Inst_074",
+      "asset": "Tree_OasisBroad_M_Deep",
+      "pos": [
+        44.264,
+        18.383,
+        0.247
+      ],
+      "rot_deg": 338.57,
+      "scale": [
+        1.035,
+        1.035,
+        1.041
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_075",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        59.687,
+        -6.519,
+        0.194
+      ],
+      "rot_deg": 274.12,
+      "scale": [
+        1.053,
+        1.053,
+        1.008
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Deep_Inst_076",
+      "asset": "Tree_OasisBroad_M_Deep",
+      "pos": [
+        70.563,
+        -5.296,
+        0.301
+      ],
+      "rot_deg": 103.49,
+      "scale": [
+        0.887,
+        0.887,
+        0.927
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_M_Deep_Inst_077",
+      "asset": "Tree_OasisBroad_M_Deep",
+      "pos": [
+        50.106,
+        53.07,
+        0.298
+      ],
+      "rot_deg": 173.48,
+      "scale": [
+        0.966,
+        0.966,
+        1.002
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_078",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        26.211,
+        58.201,
+        0.286
+      ],
+      "rot_deg": 210.05,
+      "scale": [
+        1.169,
+        1.169,
+        1.114
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_079",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        40.022,
+        20.746,
+        0.27
+      ],
+      "rot_deg": 256.52,
+      "scale": [
+        1.115,
+        1.115,
+        1.142
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Bright_Inst_080",
+      "asset": "Tree_OasisBroad_L_Bright",
+      "pos": [
+        40.472,
+        -2.234,
+        0.269
+      ],
+      "rot_deg": 325.61,
+      "scale": [
+        1.172,
+        1.172,
+        1.115
+      ]
+    },
+    {
+      "name": "Tree_OasisBroad_L_Mid_Inst_081",
+      "asset": "Tree_OasisBroad_L_Mid",
+      "pos": [
+        34.518,
+        45.759,
+        0.356
+      ],
+      "rot_deg": 170.31,
+      "scale": [
+        0.847,
+        0.847,
+        0.807
+      ]
+    },
+    {
+      "name": "Tree_DesertAcacia_A_Inst_082",
+      "asset": "Tree_DesertAcacia_A",
+      "pos": [
+        14.819,
+        47.03,
+        0.353
+      ],
+      "rot_deg": 154.23,
+      "scale": [
+        0.961,
+        0.961,
+        0.945
+      ]
+    },
+    {
+      "name": "Tree_DesertAcacia_A_Inst_083",
+      "asset": "Tree_DesertAcacia_A",
+      "pos": [
+        29.648,
+        62.566,
+        0.256
+      ],
+      "rot_deg": 240.92,
+      "scale": [
+        1.025,
+        1.025,
+        1.008
+      ]
+    },
+    {
+      "name": "Tree_DesertAcacia_A_Inst_084",
+      "asset": "Tree_DesertAcacia_A",
+      "pos": [
+        51.569,
+        69.795,
+        0.12
+      ],
+      "rot_deg": 120.12,
+      "scale": [
+        1.07,
+        1.07,
+        1.111
+      ]
+    },
+    {
+      "name": "Tree_DesertAcacia_B_Inst_085",
+      "asset": "Tree_DesertAcacia_B",
+      "pos": [
+        11.06,
+        55.311,
+        0.315
+      ],
+      "rot_deg": 76.74,
+      "scale": [
+        0.933,
+        0.933,
+        0.961
+      ]
+    },
+    {
+      "name": "Tree_DesertAcacia_A_Inst_086",
+      "asset": "Tree_DesertAcacia_A",
+      "pos": [
+        2.975,
+        45.792,
+        0.34
+      ],
+      "rot_deg": 300.39,
+      "scale": [
+        1.117,
+        1.117,
+        1.161
+      ]
+    },
+    {
+      "name": "Tree_DesertAcacia_B_Inst_087",
+      "asset": "Tree_DesertAcacia_B",
+      "pos": [
+        32.846,
+        72.124,
+        0.159
+      ],
+      "rot_deg": 179.31,
+      "scale": [
+        1.111,
+        1.111,
+        1.082
+      ]
+    },
+    {
+      "name": "Tree_DesertAcacia_B_Inst_088",
+      "asset": "Tree_DesertAcacia_B",
+      "pos": [
+        45.49,
+        74.764,
+        0.084
+      ],
+      "rot_deg": 96.58,
+      "scale": [
+        1.145,
+        1.145,
+        1.167
+      ]
+    },
+    {
+      "name": "Tree_DesertAcacia_A_Inst_089",
+      "asset": "Tree_DesertAcacia_A",
+      "pos": [
+        15.154,
+        60.056,
+        0.278
+      ],
+      "rot_deg": 221.59,
+      "scale": [
+        1.158,
+        1.158,
+        1.164
+      ]
+    },
+    {
+      "name": "Tree_AridJuniper_B_Inst_090",
+      "asset": "Tree_AridJuniper_B",
+      "pos": [
+        50.344,
+        -22.601,
+        0.094
+      ],
+      "rot_deg": 291.28,
+      "scale": [
+        1.015,
+        1.015,
+        0.947
+      ]
+    },
+    {
+      "name": "Tree_AridJuniper_A_Inst_091",
+      "asset": "Tree_AridJuniper_A",
+      "pos": [
+        44.786,
+        -24.389,
+        0.091
+      ],
+      "rot_deg": 217.77,
+      "scale": [
+        1.171,
+        1.171,
+        1.128
+      ]
+    },
+    {
+      "name": "Tree_AridJuniper_B_Inst_092",
+      "asset": "Tree_AridJuniper_B",
+      "pos": [
+        54.146,
+        57.778,
+        0.246
+      ],
+      "rot_deg": 198.56,
+      "scale": [
+        1.157,
+        1.157,
+        1.157
+      ]
+    },
+    {
+      "name": "Tree_AridJuniper_A_Inst_093",
+      "asset": "Tree_AridJuniper_A",
+      "pos": [
+        54.352,
+        -17.144,
+        0.124
+      ],
+      "rot_deg": 270.74,
+      "scale": [
+        1.013,
+        1.013,
+        1.083
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_000",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        43.363,
+        37.654,
+        0.359
+      ],
+      "rot_deg": 61.76,
+      "scale": [
+        0.983,
+        0.983,
+        1.006
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_001",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        44.509,
+        -22.983,
+        0.101
+      ],
+      "rot_deg": 284.31,
+      "scale": [
+        1.141,
+        1.141,
+        1.171
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_002",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        31.475,
+        61.589,
+        0.266
+      ],
+      "rot_deg": 119.28,
+      "scale": [
+        1.15,
+        1.15,
+        1.263
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_003",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        27.204,
+        51.577,
+        0.328
+      ],
+      "rot_deg": 226.9,
+      "scale": [
+        1.423,
+        1.423,
+        1.268
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_004",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        14.999,
+        69.49,
+        0.257
+      ],
+      "rot_deg": 9.77,
+      "scale": [
+        0.953,
+        0.953,
+        0.843
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_005",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        43.323,
+        -29.918,
+        0.119
+      ],
+      "rot_deg": 248.61,
+      "scale": [
+        0.919,
+        0.919,
+        0.79
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_006",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        39.571,
+        42.594,
+        0.362
+      ],
+      "rot_deg": 109.47,
+      "scale": [
+        1.084,
+        1.084,
+        0.984
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_007",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        33.642,
+        24.745,
+        0.303
+      ],
+      "rot_deg": 92.8,
+      "scale": [
+        1.455,
+        1.455,
+        1.432
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_008",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        68.091,
+        9.389,
+        0.312
+      ],
+      "rot_deg": 127.99,
+      "scale": [
+        0.89,
+        0.89,
+        1.005
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_009",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        58.91,
+        5.737,
+        0.238
+      ],
+      "rot_deg": 324.03,
+      "scale": [
+        0.928,
+        0.928,
+        0.966
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_010",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        48.025,
+        47.938,
+        0.333
+      ],
+      "rot_deg": 138.9,
+      "scale": [
+        1.36,
+        1.36,
+        1.316
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_011",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        64.875,
+        -7.929,
+        0.248
+      ],
+      "rot_deg": 27.1,
+      "scale": [
+        1.302,
+        1.302,
+        1.332
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_012",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        43.976,
+        1.209,
+        0.164
+      ],
+      "rot_deg": 0.57,
+      "scale": [
+        1.449,
+        1.449,
+        1.656
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_013",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        48.292,
+        64.688,
+        0.196
+      ],
+      "rot_deg": 185.11,
+      "scale": [
+        0.796,
+        0.796,
+        0.782
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_014",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        24.338,
+        59.932,
+        0.271
+      ],
+      "rot_deg": 278.71,
+      "scale": [
+        1.02,
+        1.02,
+        1.147
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_015",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        50.006,
+        63.048,
+        0.207
+      ],
+      "rot_deg": 144.95,
+      "scale": [
+        1.198,
+        1.198,
+        1.288
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_016",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        30.339,
+        60.063,
+        0.277
+      ],
+      "rot_deg": 292.99,
+      "scale": [
+        0.885,
+        0.885,
+        1.006
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_017",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        71.757,
+        16.12,
+        0.333
+      ],
+      "rot_deg": 351.32,
+      "scale": [
+        1.411,
+        1.411,
+        1.494
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_018",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        48.37,
+        41.403,
+        0.352
+      ],
+      "rot_deg": 15.86,
+      "scale": [
+        1.169,
+        1.169,
+        1.16
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_019",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        50.973,
+        43.649,
+        0.343
+      ],
+      "rot_deg": 354.85,
+      "scale": [
+        0.846,
+        0.846,
+        0.755
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_020",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        22.812,
+        31.294,
+        0.281
+      ],
+      "rot_deg": 96.25,
+      "scale": [
+        1.237,
+        1.237,
+        1.27
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_021",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        50.07,
+        -10.757,
+        0.093
+      ],
+      "rot_deg": 146.03,
+      "scale": [
+        0.855,
+        0.855,
+        0.748
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_022",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        60.268,
+        26.148,
+        0.322
+      ],
+      "rot_deg": 7.99,
+      "scale": [
+        0.957,
+        0.957,
+        0.918
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_023",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        50.563,
+        17.794,
+        0.256
+      ],
+      "rot_deg": 270.94,
+      "scale": [
+        1.391,
+        1.391,
+        1.261
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_024",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        45.295,
+        48.573,
+        0.336
+      ],
+      "rot_deg": 294.92,
+      "scale": [
+        1.129,
+        1.129,
+        1.044
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_025",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        45.726,
+        -24.544,
+        0.08
+      ],
+      "rot_deg": 328.4,
+      "scale": [
+        0.885,
+        0.885,
+        0.812
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_026",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        26.397,
+        41.263,
+        0.358
+      ],
+      "rot_deg": 179.4,
+      "scale": [
+        1.227,
+        1.227,
+        1.226
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_027",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        40.802,
+        -28.43,
+        0.221
+      ],
+      "rot_deg": 149.12,
+      "scale": [
+        0.931,
+        0.931,
+        0.975
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_028",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        38.651,
+        36.892,
+        0.361
+      ],
+      "rot_deg": 195.64,
+      "scale": [
+        1.416,
+        1.416,
+        1.227
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_029",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        13.133,
+        40.607,
+        0.326
+      ],
+      "rot_deg": 128.77,
+      "scale": [
+        0.896,
+        0.896,
+        0.959
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_030",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        37.288,
+        23.223,
+        0.295
+      ],
+      "rot_deg": 269.63,
+      "scale": [
+        1.295,
+        1.295,
+        1.166
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_031",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        70.987,
+        16.116,
+        0.332
+      ],
+      "rot_deg": 97.33,
+      "scale": [
+        0.966,
+        0.966,
+        0.919
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_032",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        23.606,
+        30.856,
+        0.282
+      ],
+      "rot_deg": 259.45,
+      "scale": [
+        1.122,
+        1.122,
+        1.154
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_033",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        55.989,
+        28.917,
+        0.326
+      ],
+      "rot_deg": 10.22,
+      "scale": [
+        1.203,
+        1.203,
+        1.312
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_034",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        69.702,
+        -4.471,
+        0.295
+      ],
+      "rot_deg": 331.24,
+      "scale": [
+        1.083,
+        1.083,
+        0.965
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_035",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        20.729,
+        34.895,
+        0.299
+      ],
+      "rot_deg": 265.33,
+      "scale": [
+        1.396,
+        1.396,
+        1.563
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_036",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        36.436,
+        32.92,
+        0.349
+      ],
+      "rot_deg": 95.46,
+      "scale": [
+        1.485,
+        1.485,
+        1.481
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_037",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        25.053,
+        69.95,
+        0.183
+      ],
+      "rot_deg": 321.5,
+      "scale": [
+        0.799,
+        0.799,
+        0.749
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_038",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        61.741,
+        -8.479,
+        0.213
+      ],
+      "rot_deg": 77.55,
+      "scale": [
+        0.756,
+        0.756,
+        0.783
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_039",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        39.007,
+        52.5,
+        0.329
+      ],
+      "rot_deg": 52.07,
+      "scale": [
+        0.952,
+        0.952,
+        1.04
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_040",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        65.589,
+        -0.031,
+        0.27
+      ],
+      "rot_deg": 226.47,
+      "scale": [
+        1.144,
+        1.144,
+        1.076
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_041",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        21.659,
+        50.453,
+        0.33
+      ],
+      "rot_deg": 310.58,
+      "scale": [
+        1.378,
+        1.378,
+        1.317
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_042",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        15.299,
+        19.5,
+        0.587
+      ],
+      "rot_deg": 36.65,
+      "scale": [
+        1.482,
+        1.482,
+        1.543
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_043",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        49.705,
+        4.326,
+        0.172
+      ],
+      "rot_deg": 176.55,
+      "scale": [
+        0.927,
+        0.927,
+        0.937
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_044",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        37.411,
+        16.089,
+        0.27
+      ],
+      "rot_deg": 323.17,
+      "scale": [
+        1.133,
+        1.133,
+        1.129
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_045",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        42.839,
+        40.066,
+        0.362
+      ],
+      "rot_deg": 108.35,
+      "scale": [
+        1.394,
+        1.394,
+        1.288
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_046",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        50.967,
+        24.827,
+        0.299
+      ],
+      "rot_deg": 88.95,
+      "scale": [
+        1.295,
+        1.295,
+        1.451
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_047",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        49.371,
+        13.769,
+        0.229
+      ],
+      "rot_deg": 244.26,
+      "scale": [
+        0.792,
+        0.792,
+        0.842
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_048",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        50.983,
+        2.21,
+        0.164
+      ],
+      "rot_deg": 353.83,
+      "scale": [
+        1.276,
+        1.276,
+        1.097
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_049",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        70.173,
+        -3.773,
+        0.299
+      ],
+      "rot_deg": 33.12,
+      "scale": [
+        0.949,
+        0.949,
+        0.978
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_050",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        14.103,
+        66.676,
+        0.263
+      ],
+      "rot_deg": 59.15,
+      "scale": [
+        1.002,
+        1.002,
+        0.974
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_051",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        59.251,
+        59.686,
+        0.208
+      ],
+      "rot_deg": 4.38,
+      "scale": [
+        1.336,
+        1.336,
+        1.226
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_052",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        43.402,
+        49.033,
+        0.339
+      ],
+      "rot_deg": 295.51,
+      "scale": [
+        1.157,
+        1.157,
+        1.218
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_053",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        66.446,
+        71.223,
+        0.069
+      ],
+      "rot_deg": 120.35,
+      "scale": [
+        0.847,
+        0.847,
+        0.745
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_054",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        33.39,
+        31.001,
+        0.345
+      ],
+      "rot_deg": 337.99,
+      "scale": [
+        0.77,
+        0.77,
+        0.769
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_055",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        67.474,
+        6.886,
+        0.303
+      ],
+      "rot_deg": 37.15,
+      "scale": [
+        1.277,
+        1.277,
+        1.268
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_056",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        56.88,
+        57.814,
+        0.235
+      ],
+      "rot_deg": 94.37,
+      "scale": [
+        1.241,
+        1.241,
+        1.176
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_057",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        43.76,
+        30.728,
+        0.331
+      ],
+      "rot_deg": 160.91,
+      "scale": [
+        0.765,
+        0.765,
+        0.809
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_058",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        62.896,
+        -10.284,
+        0.224
+      ],
+      "rot_deg": 51.36,
+      "scale": [
+        1.145,
+        1.145,
+        1.05
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_059",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        59.267,
+        21.569,
+        0.308
+      ],
+      "rot_deg": 88.94,
+      "scale": [
+        1.153,
+        1.153,
+        1.318
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_060",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        15.775,
+        48.58,
+        0.344
+      ],
+      "rot_deg": 49.55,
+      "scale": [
+        1.382,
+        1.382,
+        1.38
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_061",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        19.38,
+        63.772,
+        0.24
+      ],
+      "rot_deg": 348.54,
+      "scale": [
+        1.327,
+        1.327,
+        1.182
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_062",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        44.736,
+        65.337,
+        0.204
+      ],
+      "rot_deg": 345.53,
+      "scale": [
+        1.166,
+        1.166,
+        1.005
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_063",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        71.11,
+        -13.015,
+        0.306
+      ],
+      "rot_deg": 43.47,
+      "scale": [
+        0.915,
+        0.915,
+        0.876
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_064",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        19.547,
+        34.619,
+        0.287
+      ],
+      "rot_deg": 123.84,
+      "scale": [
+        1.328,
+        1.328,
+        1.501
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_065",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        42.311,
+        44.226,
+        0.357
+      ],
+      "rot_deg": 150.58,
+      "scale": [
+        1.362,
+        1.362,
+        1.4
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_066",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        57.074,
+        17.279,
+        0.282
+      ],
+      "rot_deg": 13.52,
+      "scale": [
+        0.782,
+        0.782,
+        0.757
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_067",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        35.282,
+        45.921,
+        0.356
+      ],
+      "rot_deg": 185.05,
+      "scale": [
+        1.119,
+        1.119,
+        1.043
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_068",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        38.483,
+        26.891,
+        0.315
+      ],
+      "rot_deg": 48.3,
+      "scale": [
+        1.168,
+        1.168,
+        1.067
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_069",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        50.333,
+        35.496,
+        0.348
+      ],
+      "rot_deg": 300.36,
+      "scale": [
+        0.984,
+        0.984,
+        0.855
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_070",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        31.242,
+        28.879,
+        0.328
+      ],
+      "rot_deg": 288.28,
+      "scale": [
+        1.424,
+        1.424,
+        1.601
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_071",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        51.336,
+        13.478,
+        0.235
+      ],
+      "rot_deg": 292.13,
+      "scale": [
+        1.285,
+        1.285,
+        1.349
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_072",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        57.272,
+        36.539,
+        0.336
+      ],
+      "rot_deg": 90.8,
+      "scale": [
+        0.801,
+        0.801,
+        0.732
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_073",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        20.423,
+        55.069,
+        0.304
+      ],
+      "rot_deg": 324.55,
+      "scale": [
+        0.785,
+        0.785,
+        0.866
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_074",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        66.169,
+        -7.915,
+        0.262
+      ],
+      "rot_deg": 137.68,
+      "scale": [
+        1.455,
+        1.455,
+        1.48
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_075",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        40.122,
+        13.964,
+        0.244
+      ],
+      "rot_deg": 146.88,
+      "scale": [
+        1.229,
+        1.229,
+        1.121
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_076",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        57.84,
+        62.528,
+        0.182
+      ],
+      "rot_deg": 210.09,
+      "scale": [
+        1.428,
+        1.428,
+        1.344
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_077",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        54.169,
+        67.701,
+        0.135
+      ],
+      "rot_deg": 6.73,
+      "scale": [
+        1.356,
+        1.356,
+        1.555
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_078",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        51.316,
+        -4.898,
+        0.123
+      ],
+      "rot_deg": 125.04,
+      "scale": [
+        1.26,
+        1.26,
+        1.193
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_079",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        54.333,
+        61.028,
+        0.212
+      ],
+      "rot_deg": 130.82,
+      "scale": [
+        1.349,
+        1.349,
+        1.389
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_080",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        16.549,
+        51.458,
+        0.329
+      ],
+      "rot_deg": 229.17,
+      "scale": [
+        1.276,
+        1.276,
+        1.3
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_081",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        58.497,
+        16.948,
+        0.288
+      ],
+      "rot_deg": 216.81,
+      "scale": [
+        1.492,
+        1.492,
+        1.348
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_082",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        37.961,
+        59.018,
+        0.287
+      ],
+      "rot_deg": 171.78,
+      "scale": [
+        0.755,
+        0.755,
+        0.79
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_083",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        17.931,
+        49.5,
+        0.336
+      ],
+      "rot_deg": 358.36,
+      "scale": [
+        1.326,
+        1.326,
+        1.252
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_084",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        42.567,
+        10.213,
+        0.21
+      ],
+      "rot_deg": 283.23,
+      "scale": [
+        0.822,
+        0.822,
+        0.891
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_085",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        67.8,
+        12.327,
+        0.318
+      ],
+      "rot_deg": 262.75,
+      "scale": [
+        1.128,
+        1.128,
+        1.221
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_086",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        47.335,
+        26.898,
+        0.307
+      ],
+      "rot_deg": 27.94,
+      "scale": [
+        1.454,
+        1.454,
+        1.61
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_087",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        49.219,
+        12.147,
+        0.22
+      ],
+      "rot_deg": 28.2,
+      "scale": [
+        1.225,
+        1.225,
+        1.269
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_088",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        69.993,
+        15.196,
+        0.33
+      ],
+      "rot_deg": 277.22,
+      "scale": [
+        0.848,
+        0.848,
+        0.747
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_089",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        22.418,
+        63.233,
+        0.243
+      ],
+      "rot_deg": 153.72,
+      "scale": [
+        1.138,
+        1.138,
+        1.122
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_090",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        42.713,
+        -31.262,
+        0.133
+      ],
+      "rot_deg": 188.88,
+      "scale": [
+        1.455,
+        1.455,
+        1.648
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_091",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        47.616,
+        69.748,
+        0.138
+      ],
+      "rot_deg": 162.08,
+      "scale": [
+        0.89,
+        0.89,
+        0.761
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_092",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        15.673,
+        49.809,
+        0.339
+      ],
+      "rot_deg": 295.56,
+      "scale": [
+        0.81,
+        0.81,
+        0.707
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_093",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        60.673,
+        17.271,
+        0.3
+      ],
+      "rot_deg": 32.21,
+      "scale": [
+        0.974,
+        0.974,
+        0.917
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_094",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        28.292,
+        56.633,
+        0.299
+      ],
+      "rot_deg": 112.15,
+      "scale": [
+        1.399,
+        1.399,
+        1.586
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_095",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        59.307,
+        11.701,
+        0.27
+      ],
+      "rot_deg": 100.86,
+      "scale": [
+        1.279,
+        1.279,
+        1.1
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_096",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        30.475,
+        59.896,
+        0.278
+      ],
+      "rot_deg": 274.05,
+      "scale": [
+        0.838,
+        0.838,
+        0.944
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_097",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        14.923,
+        36.678,
+        0.283
+      ],
+      "rot_deg": 74.67,
+      "scale": [
+        1.267,
+        1.267,
+        1.24
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_098",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        37.637,
+        44.675,
+        0.359
+      ],
+      "rot_deg": 85.6,
+      "scale": [
+        0.894,
+        0.894,
+        0.904
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_099",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        62.234,
+        -4.439,
+        0.227
+      ],
+      "rot_deg": 86.69,
+      "scale": [
+        1.463,
+        1.463,
+        1.392
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_100",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        41.662,
+        -19.662,
+        0.236
+      ],
+      "rot_deg": 3.7,
+      "scale": [
+        1.378,
+        1.378,
+        1.318
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_101",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        20.691,
+        18.524,
+        0.291
+      ],
+      "rot_deg": 2.43,
+      "scale": [
+        1.21,
+        1.21,
+        1.043
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_102",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        52.649,
+        51.171,
+        0.303
+      ],
+      "rot_deg": 281.18,
+      "scale": [
+        1.01,
+        1.01,
+        0.864
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_103",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        45.798,
+        64.892,
+        0.204
+      ],
+      "rot_deg": 281.71,
+      "scale": [
+        1.349,
+        1.349,
+        1.268
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_104",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        56.812,
+        -1.38,
+        0.184
+      ],
+      "rot_deg": 72.24,
+      "scale": [
+        0.837,
+        0.837,
+        0.722
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_105",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        44.519,
+        31.558,
+        0.335
+      ],
+      "rot_deg": 162.08,
+      "scale": [
+        0.926,
+        0.926,
+        0.819
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_106",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        67.559,
+        -4.106,
+        0.279
+      ],
+      "rot_deg": 80.03,
+      "scale": [
+        1.151,
+        1.151,
+        1.062
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_107",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        32.126,
+        19.78,
+        0.28
+      ],
+      "rot_deg": 171.71,
+      "scale": [
+        0.915,
+        0.915,
+        0.995
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_108",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        21.049,
+        63.928,
+        0.238
+      ],
+      "rot_deg": 5.58,
+      "scale": [
+        1.411,
+        1.411,
+        1.412
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_109",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        58.288,
+        8.363,
+        0.247
+      ],
+      "rot_deg": 114.03,
+      "scale": [
+        1.23,
+        1.23,
+        1.372
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_110",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        54.154,
+        8.67,
+        0.222
+      ],
+      "rot_deg": 3.84,
+      "scale": [
+        1.123,
+        1.123,
+        0.968
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_111",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        12.404,
+        48.795,
+        0.351
+      ],
+      "rot_deg": 268.07,
+      "scale": [
+        1.223,
+        1.223,
+        1.078
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_112",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        43.243,
+        12.625,
+        0.216
+      ],
+      "rot_deg": 231.21,
+      "scale": [
+        0.855,
+        0.855,
+        0.938
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_113",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        14.358,
+        24.262,
+        0.299
+      ],
+      "rot_deg": 76.5,
+      "scale": [
+        1.1,
+        1.1,
+        1.156
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_114",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        27.217,
+        65.804,
+        0.224
+      ],
+      "rot_deg": 260.73,
+      "scale": [
+        1.244,
+        1.244,
+        1.117
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_115",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        38.535,
+        64.522,
+        0.237
+      ],
+      "rot_deg": 66.84,
+      "scale": [
+        1.007,
+        1.007,
+        0.912
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_116",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        58.38,
+        -4.326,
+        0.187
+      ],
+      "rot_deg": 356.01,
+      "scale": [
+        1.071,
+        1.071,
+        1.065
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_117",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        32.517,
+        64.239,
+        0.243
+      ],
+      "rot_deg": 104.37,
+      "scale": [
+        0.93,
+        0.93,
+        0.881
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_118",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        22.37,
+        18.219,
+        0.281
+      ],
+      "rot_deg": 191.14,
+      "scale": [
+        1.402,
+        1.402,
+        1.291
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_119",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        59.008,
+        1.281,
+        0.217
+      ],
+      "rot_deg": 302.19,
+      "scale": [
+        1.102,
+        1.102,
+        1.136
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_120",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        20.688,
+        65.933,
+        0.221
+      ],
+      "rot_deg": 122.08,
+      "scale": [
+        1.279,
+        1.279,
+        1.353
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_121",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        16.614,
+        19.431,
+        0.509
+      ],
+      "rot_deg": 114.75,
+      "scale": [
+        0.815,
+        0.815,
+        0.896
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_122",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        51.918,
+        58.807,
+        0.244
+      ],
+      "rot_deg": 214.82,
+      "scale": [
+        1.281,
+        1.281,
+        1.434
+      ]
+    },
+    {
+      "name": "Bush_Oasis_A_Inst_123",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        34.748,
+        34.138,
+        0.355
+      ],
+      "rot_deg": 174.0,
+      "scale": [
+        1.32,
+        1.32,
+        1.267
+      ]
+    },
+    {
+      "name": "Bush_Oasis_B_Inst_124",
+      "asset": "Bush_Oasis_B",
+      "pos": [
+        30.595,
+        61.718,
+        0.264
+      ],
+      "rot_deg": 258.98,
+      "scale": [
+        1.407,
+        1.407,
+        1.278
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_00",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        -4.913,
+        -41.506,
+        0.348
+      ],
+      "rot_deg": 90.17,
+      "scale": [
+        0.937,
+        0.937,
+        0.937
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_01",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        -27.072,
+        -39.331,
+        0.441
+      ],
+      "rot_deg": 286.68,
+      "scale": [
+        0.977,
+        0.977,
+        0.977
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_02",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        -50.885,
+        -10.228,
+        0.342
+      ],
+      "rot_deg": 350.61,
+      "scale": [
+        0.801,
+        0.801,
+        0.801
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_03",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        -41.087,
+        12.565,
+        0.484
+      ],
+      "rot_deg": 11.84,
+      "scale": [
+        1.273,
+        1.273,
+        1.273
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_04",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        19.94,
+        -34.835,
+        0.362
+      ],
+      "rot_deg": 227.7,
+      "scale": [
+        1.177,
+        1.177,
+        1.177
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_05",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        -36.72,
+        22.356,
+        0.518
+      ],
+      "rot_deg": 262.11,
+      "scale": [
+        0.969,
+        0.969,
+        0.969
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_06",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        -47.271,
+        5.48,
+        0.492
+      ],
+      "rot_deg": 316.36,
+      "scale": [
+        1.289,
+        1.289,
+        1.289
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_07",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        -40.797,
+        -29.6,
+        0.464
+      ],
+      "rot_deg": 10.52,
+      "scale": [
+        0.855,
+        0.855,
+        0.855
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_08",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        -46.362,
+        -4.664,
+        0.481
+      ],
+      "rot_deg": 269.81,
+      "scale": [
+        0.92,
+        0.92,
+        0.92
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_09",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        -10.651,
+        28.316,
+        0.618
+      ],
+      "rot_deg": 337.57,
+      "scale": [
+        1.167,
+        1.167,
+        1.167
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_10",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        18.589,
+        -36.213,
+        0.39
+      ],
+      "rot_deg": 81.87,
+      "scale": [
+        1.04,
+        1.04,
+        1.04
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_11",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        -6.058,
+        -42.0,
+        0.306
+      ],
+      "rot_deg": 44.62,
+      "scale": [
+        0.938,
+        0.938,
+        0.938
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_12",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        4.324,
+        -42.264,
+        0.443
+      ],
+      "rot_deg": 53.42,
+      "scale": [
+        0.869,
+        0.869,
+        0.869
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_13",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        -38.204,
+        -33.78,
+        0.467
+      ],
+      "rot_deg": 341.04,
+      "scale": [
+        0.886,
+        0.886,
+        0.886
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_14",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        -40.454,
+        -30.144,
+        0.471
+      ],
+      "rot_deg": 255.76,
+      "scale": [
+        1.007,
+        1.007,
+        1.007
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_15",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        -41.878,
+        -30.316,
+        0.402
+      ],
+      "rot_deg": 263.97,
+      "scale": [
+        0.911,
+        0.911,
+        0.911
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_16",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        7.36,
+        -39.761,
+        0.281
+      ],
+      "rot_deg": 338.94,
+      "scale": [
+        0.916,
+        0.916,
+        0.916
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_17",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        -19.701,
+        28.23,
+        0.583
+      ],
+      "rot_deg": 320.28,
+      "scale": [
+        1.021,
+        1.021,
+        1.021
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_18",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        10.501,
+        22.725,
+        0.5
+      ],
+      "rot_deg": 225.23,
+      "scale": [
+        1.032,
+        1.032,
+        1.032
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_19",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        25.397,
+        -7.325,
+        0.285
+      ],
+      "rot_deg": 80.11,
+      "scale": [
+        1.28,
+        1.28,
+        1.28
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_20",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        28.207,
+        -5.18,
+        0.457
+      ],
+      "rot_deg": 148.74,
+      "scale": [
+        0.887,
+        0.887,
+        0.887
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_21",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        25.714,
+        -24.214,
+        0.433
+      ],
+      "rot_deg": 65.63,
+      "scale": [
+        1.203,
+        1.203,
+        1.203
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_22",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        -11.132,
+        28.45,
+        0.619
+      ],
+      "rot_deg": 191.46,
+      "scale": [
+        1.136,
+        1.136,
+        1.136
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_23",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        -48.04,
+        1.352,
+        0.44
+      ],
+      "rot_deg": 41.73,
+      "scale": [
+        0.971,
+        0.971,
+        0.971
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_24",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        -44.184,
+        -26.295,
+        0.315
+      ],
+      "rot_deg": 134.58,
+      "scale": [
+        1.157,
+        1.157,
+        1.157
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_25",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        -20.686,
+        -39.387,
+        0.379
+      ],
+      "rot_deg": 318.4,
+      "scale": [
+        1.191,
+        1.191,
+        1.191
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_26",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        -24.48,
+        27.328,
+        0.53
+      ],
+      "rot_deg": 223.46,
+      "scale": [
+        1.121,
+        1.121,
+        1.121
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_27",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        19.69,
+        -32.245,
+        0.191
+      ],
+      "rot_deg": 162.86,
+      "scale": [
+        0.84,
+        0.84,
+        0.84
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_28",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        17.193,
+        15.982,
+        0.411
+      ],
+      "rot_deg": 180.22,
+      "scale": [
+        1.138,
+        1.138,
+        1.138
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_29",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        7.234,
+        -39.352,
+        0.199
+      ],
+      "rot_deg": 253.72,
+      "scale": [
+        1.039,
+        1.039,
+        1.039
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_30",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        22.55,
+        -33.005,
+        0.298
+      ],
+      "rot_deg": 205.97,
+      "scale": [
+        1.018,
+        1.018,
+        1.018
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_31",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        1.124,
+        22.636,
+        0.613
+      ],
+      "rot_deg": 73.27,
+      "scale": [
+        1.043,
+        1.043,
+        1.043
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_32",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        15.45,
+        -38.254,
+        0.37
+      ],
+      "rot_deg": 207.3,
+      "scale": [
+        0.962,
+        0.962,
+        0.962
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_33",
+      "asset": "Bush_Oasis_A",
+      "pos": [
+        -47.57,
+        -23.098,
+        0.452
+      ],
+      "rot_deg": 122.94,
+      "scale": [
+        1.034,
+        1.034,
+        1.034
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_34",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        26.894,
+        -25.333,
+        0.336
+      ],
+      "rot_deg": 61.29,
+      "scale": [
+        0.821,
+        0.821,
+        0.821
+      ]
+    },
+    {
+      "name": "ShoreTuft_Inst_35",
+      "asset": "Bush_ShoreTuft_C",
+      "pos": [
+        -22.238,
+        28.279,
+        0.471
+      ],
+      "rot_deg": 36.32,
+      "scale": [
+        1.2,
+        1.2,
+        1.2
+      ]
+    }
+  ],
+  "hero_tank": {
+    "pos": [
+      8.5,
+      -49.8,
+      0.39
+    ],
+    "yaw_deg": 100.85
+  },
+  "lookdev_rig": {
+    "pos": [
+      44.1,
+      -37.6,
+      0.14
+    ],
+    "yaw_deg": 0.0
+  }
+}

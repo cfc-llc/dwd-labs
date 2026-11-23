@@ -1,12 +1,521 @@
+using System;
 using UnityEngine;
-public class Stage8Controller : MonoBehaviour {
-    public Light sun;
-    public void SetState(string state) {
-        sun.intensity = state == "aurora" ? 0.08f : state == "rain" ? 0.35f : 1f;
-        RenderSettings.skybox = null;
-        RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
-        RenderSettings.ambientLight = state == "aurora" ? new Color(.12f,.18f,.30f) : new Color(.65f,.70f,.80f);
-        Color sky = state == "aurora" ? new Color(.015f,.025f,.07f) : state == "rain" ? new Color(.25f,.30f,.35f) : new Color(.40f,.60f,.80f);
-        foreach(var camera in GetComponentsInChildren<Camera>(true)) { camera.clearFlags = CameraClearFlags.SolidColor; camera.backgroundColor = sky; }
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+
+[ExecuteAlways]
+public class Stage8Controller : MonoBehaviour
+{
+    [Header("Scene Core References")]
+    public Stage8FSceneData sceneData;
+    public Light sunLight;
+    public Volume postVolume;
+    public Material skyboxMaterial;
+    public Material fogMaterial;
+    public Material lakeWaterMaterial;
+    public Material puddleMaterial;
+    public Mesh grassMesh;
+    public Material grassMaterial;
+    public Mesh talusMesh;
+    public Material talusMaterial;
+    public Mesh microPebbleMesh;
+    public Material microPebbleMaterial;
+    public Mesh stressTankMesh;
+    public Material[] stressTankMaterials;
+
+    [Header("Actors, Lights & Probes")]
+    public GameObject tankRoot;
+    public Light headlightLeft;
+    public Light headlightRight;
+    public Material tankHeadlightMaterial;
+    public Light lookdevEmissiveLight;
+    public Material lookdevEmissiveMaterial;
+    public ReflectionProbe lookdevReflectionProbe;
+    public Camera planarReflCam;
+    public Texture2D staticRainOcclusionTex;
+    public GameObject cloudShadowCanopy;
+    public GameObject rainParticlesGo;
+    public GameObject rainSplashesGo;
+    public GameObject rainCurtainsGo;
+
+    [Header("Cameras")]
+    public Camera[] presetCameras; // 0..4 => V1..V5
+    public Camera freeCamera;
+
+    [Header("Runtime State")]
+    public string currentState = "noon";
+    public bool freezeRipples = false;
+    public int stressTankCount = 1; // 1, 200, 500
+    public int qualityIndex = 2; // 0=Low, 1=Mid, 2=High
+    public int activeCamIndex = 0; // 0..4 preset, -1 free
+
+    [Header("Micro-Optics A/B Toggles [Z/X/C/V]")]
+    public bool optMicroOptics = true;
+    public bool optSeamBevel = true;
+    public bool optFilmicPost = true;
+    public bool optHeavyAtmos = true;
+
+    RenderTexture planarReflRT;
+    float rainFlowTime = 0f;
+    float rippleTime = 0f;
+    float currentWetness = 0f;
+    float currentPuddleLevel = 0f;
+    float currentRainIntensity = 0f;
+    float currentMesopic = 0f;
+    bool prevPlaying = false;
+
+    static readonly Vector3 NoonSunDir = new Vector3(0.79055f, 0.5225f, -0.3194f).normalized;
+    static readonly Vector3 RainSunDir = new Vector3(0.42f, 0.56f, 0.71f).normalized;   // Godot (0.42,0.56,-0.71) -> Unity Z flipped
+    static readonly Vector3 AuroraSunDir = new Vector3(-0.74f, 0.54f, -0.40f).normalized; // Godot (-0.74,0.54,0.40) -> Unity Z flipped
+
+    static readonly Matrix4x4[] BatchBuf = new Matrix4x4[500];
+
+    void OnEnable()
+    {
+        EnsurePlanarRT();
+        ApplyState(currentState, forceProbeUpdate: Application.isPlaying);
+    }
+
+    void OnDisable()
+    {
+        if (planarReflRT != null)
+        {
+            if (planarReflCam) planarReflCam.targetTexture = null;
+            DestroyImmediate(planarReflRT);
+            planarReflRT = null;
+        }
+        Shader.SetGlobalFloat("_Stage8PlanarValid", 0f);
+        Shader.SetGlobalFloat("_Stage8ClipEnabled", 0f);
+    }
+
+    void EnsurePlanarRT()
+    {
+        int rw = 960, rh = 540;
+        if (planarReflRT == null || planarReflRT.width != rw || planarReflRT.height != rh)
+        {
+            if (planarReflRT != null) DestroyImmediate(planarReflRT);
+            planarReflRT = new RenderTexture(rw, rh, 16, RenderTextureFormat.DefaultHDR)
+            {
+                name = "Stage8F_PlanarRefl",
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp,
+                useMipMap = false
+            };
+            planarReflRT.Create();
+        }
+        if (planarReflCam != null)
+        {
+            planarReflCam.enabled = false;
+            planarReflCam.targetTexture = planarReflRT;
+        }
+    }
+
+    public Camera GetActiveCamera()
+    {
+        if (activeCamIndex == -1 && freeCamera != null) return freeCamera;
+        if (presetCameras != null && presetCameras.Length > 0)
+        {
+            int idx = Mathf.Clamp(activeCamIndex < 0 ? 0 : activeCamIndex, 0, presetCameras.Length - 1);
+            if (presetCameras[idx] != null) return presetCameras[idx];
+        }
+        return Camera.main;
+    }
+
+    public void SelectCamera(int idx)
+    {
+        activeCamIndex = idx;
+        if (presetCameras != null)
+        {
+            for (int i = 0; i < presetCameras.Length; i++)
+                if (presetCameras[i] != null)
+                    presetCameras[i].enabled = (i == idx);
+        }
+        if (freeCamera != null)
+            freeCamera.enabled = (idx == -1);
+    }
+
+    public void SetState(string state)
+    {
+        string s = string.IsNullOrEmpty(state) ? "noon" : state.ToLowerInvariant();
+        if (s == "target" || s == "initial") s = "noon";
+        if (s == "rain_after")
+        {
+            currentState = "rain";
+            freezeRipples = true;
+        }
+        else
+        {
+            currentState = (s == "rain" || s == "aurora") ? s : "noon";
+            freezeRipples = false;
+        }
+        ApplyState(currentState, forceProbeUpdate: true);
+    }
+
+    public void ToggleFreezeRain()
+    {
+        freezeRipples = !freezeRipples;
+        ApplyState(currentState, forceProbeUpdate: false);
+    }
+
+    public void SetStressTankCount(int count)
+    {
+        stressTankCount = Mathf.Clamp(count, 1, 500);
+    }
+
+    public void SetQualityIndex(int idx)
+    {
+        qualityIndex = Mathf.Clamp(idx, 0, 2);
+        var urp = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+        if (urp != null)
+        {
+            urp.msaaSampleCount = qualityIndex >= 2 ? 4 : (qualityIndex == 1 ? 2 : 1);
+            urp.shadowDistance = qualityIndex >= 2 ? 1100f : (qualityIndex == 1 ? 820f : 520f);
+            urp.renderScale = 1.0f;
+        }
+        ApplyState(currentState, forceProbeUpdate: false);
+    }
+
+    public void ApplyState(string state, bool forceProbeUpdate)
+    {
+        if (skyboxMaterial != null)
+            RenderSettings.skybox = skyboxMaterial;
+        if (postVolume != null && postVolume.sharedProfile != null)
+        {
+            // Keep volume active
+            postVolume.enabled = true;
+        }
+
+        bool isRain = state == "rain";
+        bool isAurora = state == "aurora";
+        bool rainMotion = isRain && !freezeRipples;
+
+        currentRainIntensity = rainMotion ? 1.0f : (isRain ? 0.0f : 0.0f);
+        currentWetness = isRain ? 1.0f : 0.0f;
+        currentPuddleLevel = isRain ? 1.0f : 0.0f;
+        currentMesopic = isRain ? 0.14f : (isAurora ? 0.62f : 0.0f);
+
+        if (rainFlowTime < 0.01f && isRain) rainFlowTime = 2.4f;
+        if (rippleTime < 0.01f && isRain) rippleTime = 2.4f;
+
+        Vector3 sunDir = isRain ? RainSunDir : (isAurora ? AuroraSunDir : NoonSunDir);
+        Color sunCol = isRain ? new Color(0.86f, 0.91f, 0.98f) : (isAurora ? new Color(0.52f, 0.74f, 0.98f) : new Color(1.0f, 0.94f, 0.84f));
+        float sunEnergy = isRain ? (freezeRipples ? 1.08f : 0.90f) : (isAurora ? 0.24f : 3.35f);
+
+        if (sunLight != null)
+        {
+            sunLight.transform.rotation = Quaternion.LookRotation(-sunDir, Vector3.up);
+            sunLight.color = sunCol;
+            sunLight.intensity = sunEnergy;
+            sunLight.shadowBias = 0.025f;
+            sunLight.shadowNormalBias = 0.0f;
+            sunLight.shadowStrength = isRain ? 0.55f : (isAurora ? 0.70f : 1.0f);
+        }
+
+        // Environment Ambient SH gradient matched to sky mood
+        RenderSettings.ambientMode = AmbientMode.Trilight;
+        if (isRain)
+        {
+            RenderSettings.ambientSkyColor = new Color(0.32f, 0.37f, 0.44f) * 1.18f;
+            RenderSettings.ambientEquatorColor = new Color(0.27f, 0.30f, 0.35f) * 1.05f;
+            RenderSettings.ambientGroundColor = new Color(0.18f, 0.17f, 0.16f);
+        }
+        else if (isAurora)
+        {
+            RenderSettings.ambientSkyColor = new Color(0.06f, 0.16f, 0.24f) * 1.68f;
+            RenderSettings.ambientEquatorColor = new Color(0.045f, 0.11f, 0.19f) * 1.55f;
+            RenderSettings.ambientGroundColor = new Color(0.055f, 0.045f, 0.065f) * 1.25f;
+        }
+        else
+        {
+            RenderSettings.ambientSkyColor = new Color(0.36f, 0.56f, 0.88f) * 0.88f;
+            RenderSettings.ambientEquatorColor = new Color(0.68f, 0.58f, 0.48f) * 0.82f;
+            RenderSettings.ambientGroundColor = new Color(0.50f, 0.30f, 0.19f) * 0.75f;
+        }
+
+        if (skyboxMaterial != null)
+        {
+            if (isRain)
+            {
+                skyboxMaterial.SetColor("_SkyZenith", new Color(0.036f, 0.048f, 0.068f));
+                skyboxMaterial.SetColor("_SkyMid", new Color(0.125f, 0.155f, 0.195f));
+                skyboxMaterial.SetColor("_SkyHorizon", new Color(0.29f, 0.34f, 0.40f));
+                skyboxMaterial.SetColor("_SkyGround", new Color(0.18f, 0.21f, 0.26f));
+                skyboxMaterial.SetFloat("_CloudCoverage", 0.88f);
+                skyboxMaterial.SetFloat("_AuroraIntensity", 0.0f);
+                skyboxMaterial.SetFloat("_SunDiscStrength", 0.0f); // No sun disc in rain reflection
+                skyboxMaterial.SetFloat("_SkyExposure", 1.05f);
+            }
+            else if (isAurora)
+            {
+                skyboxMaterial.SetColor("_SkyZenith", new Color(0.005f, 0.012f, 0.038f));
+                skyboxMaterial.SetColor("_SkyMid", new Color(0.014f, 0.035f, 0.088f));
+                skyboxMaterial.SetColor("_SkyHorizon", new Color(0.028f, 0.066f, 0.138f));
+                skyboxMaterial.SetColor("_SkyGround", new Color(0.04f, 0.05f, 0.09f));
+                skyboxMaterial.SetFloat("_CloudCoverage", 0.0f);
+                skyboxMaterial.SetFloat("_AuroraIntensity", 1.35f);
+                skyboxMaterial.SetFloat("_SunDiscStrength", 0.0f);
+                skyboxMaterial.SetFloat("_SkyExposure", 1.0f);
+            }
+            else
+            {
+                skyboxMaterial.SetColor("_SkyZenith", new Color(0.06f, 0.25f, 0.68f));
+                skyboxMaterial.SetColor("_SkyMid", new Color(0.16f, 0.44f, 0.86f));
+                skyboxMaterial.SetColor("_SkyHorizon", new Color(0.58f, 0.78f, 0.96f));
+                skyboxMaterial.SetColor("_SkyGround", new Color(0.48f, 0.38f, 0.29f));
+                skyboxMaterial.SetFloat("_CloudCoverage", 0.34f);
+                skyboxMaterial.SetFloat("_AuroraIntensity", 0.0f);
+                skyboxMaterial.SetFloat("_SunDiscStrength", 1.0f);
+                skyboxMaterial.SetFloat("_SkyExposure", 1.05f);
+            }
+        }
+
+        // Volume Post Processing (Neutral vs ACES Film Toggle [C] & Exposure)
+        if (postVolume != null && postVolume.sharedProfile != null)
+        {
+            if (postVolume.sharedProfile.TryGet<Tonemapping>(out var tm))
+            {
+                tm.active = optFilmicPost;
+                tm.mode.Override(TonemappingMode.Neutral);
+            }
+            if (postVolume.sharedProfile.TryGet<ColorAdjustments>(out var ca))
+            {
+                ca.active = true;
+                ca.postExposure.Override(isAurora ? 0.08f : (isRain ? 0.12f : 0.06f));
+                ca.contrast.Override(optFilmicPost ? 8f : 0f);
+                ca.saturation.Override(optFilmicPost ? 6f : 0f);
+            }
+            if (postVolume.sharedProfile.TryGet<Bloom>(out var bloom))
+            {
+                bloom.active = optFilmicPost;
+                bloom.threshold.Override(isAurora ? 0.85f : (isRain ? 1.15f : 1.16f));
+                bloom.intensity.Override(isAurora ? 0.22f : (isRain ? 0.10f : 0.12f));
+                bloom.scatter.Override(0.58f);
+            }
+        }
+
+        // Night Lights (Aurora Tank SpotLights & LookDev Emissive)
+        float nightStrength = isAurora ? 1.45f : 0.0f;
+        if (headlightLeft != null)
+        {
+            headlightLeft.enabled = isAurora;
+            headlightLeft.range = 88f;
+            headlightLeft.intensity = isAurora ? 82f : 0f;
+        }
+        if (headlightRight != null)
+        {
+            headlightRight.enabled = isAurora;
+            headlightRight.range = 88f;
+            headlightRight.intensity = isAurora ? 82f : 0f;
+        }
+        if (tankHeadlightMaterial != null)
+            tankHeadlightMaterial.SetFloat("_EmissiveStrength", isAurora ? 12.0f : 1.1f);
+        if (lookdevEmissiveMaterial != null)
+            lookdevEmissiveMaterial.SetFloat("_EmissionEnergy", isAurora ? 9.5f : (isRain ? 1.2f : 4.2f));
+        if (lookdevEmissiveLight != null)
+        {
+            lookdevEmissiveLight.enabled = true;
+            lookdevEmissiveLight.intensity = isAurora ? 6.5f : (isRain ? 0.9f : 1.8f);
+        }
+
+        // Weather Particles / Canopies
+        if (cloudShadowCanopy != null)
+            cloudShadowCanopy.SetActive(state == "noon");
+        if (rainParticlesGo != null)
+            rainParticlesGo.SetActive(rainMotion);
+        if (rainSplashesGo != null)
+            rainSplashesGo.SetActive(rainMotion);
+        if (rainCurtainsGo != null)
+            rainCurtainsGo.SetActive(rainMotion);
+
+        // Volumetric Fog Shader Globals (RenderGraph Half-Res Raymarch)
+        float heavy = optHeavyAtmos ? 1.0f : 0.42f;
+        int steps = qualityIndex >= 2 ? 22 : (qualityIndex == 1 ? 16 : 10);
+        Shader.SetGlobalFloat("_Stage8VolFogEnabled", 1f);
+        if (isRain)
+        {
+            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00068f * heavy, 480f, 0.48f, steps));
+            Shader.SetGlobalVector("_Stage8VolFogColor", new Vector4(0.32f, 0.38f, 0.45f, 1.35f * heavy));
+            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00080f * heavy, 10.0f, -1.65f, 145f));
+            Shader.SetGlobalVector("_Stage8GroundFogColor", new Vector4(0.28f, 0.34f, 0.41f, 0.40f));
+        }
+        else if (isAurora)
+        {
+            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00032f * heavy, 520f, 0.42f, steps));
+            Shader.SetGlobalVector("_Stage8VolFogColor", new Vector4(0.055f, 0.14f, 0.24f, 0.55f));
+            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00046f * heavy, 14.0f, -1.65f, 195f));
+            Shader.SetGlobalVector("_Stage8GroundFogColor", new Vector4(0.10f, 0.22f, 0.32f, 0.24f));
+        }
+        else
+        {
+            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00014f * heavy, 700f, 0.45f, steps));
+            Shader.SetGlobalVector("_Stage8VolFogColor", new Vector4(0.58f, 0.74f, 0.94f, 1.15f * heavy));
+            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00028f * heavy, 5.0f, -1.65f, 260f));
+            Shader.SetGlobalVector("_Stage8GroundFogColor", new Vector4(0.84f, 0.76f, 0.66f, 0.18f));
+        }
+
+        Vector3 hlL = headlightLeft ? headlightLeft.transform.position : new Vector3(8.5f, 1.2f, -49.8f);
+        Vector3 hlR = headlightRight ? headlightRight.transform.position : new Vector3(8.5f, 1.2f, -49.8f);
+        Vector3 hlD = headlightLeft ? headlightLeft.transform.forward : Vector3.right;
+        Vector3 emP = lookdevEmissiveLight ? lookdevEmissiveLight.transform.position : new Vector3(45.57f, 1.02f, -37.6f);
+        Shader.SetGlobalVector("_Stage8FogHeadlightPosL", hlL);
+        Shader.SetGlobalVector("_Stage8FogHeadlightPosR", hlR);
+        Shader.SetGlobalVector("_Stage8FogHeadlightDir", hlD);
+        Shader.SetGlobalVector("_Stage8FogEmissivePos", new Vector4(emP.x, emP.y, emP.z, nightStrength));
+
+        PushShaderGlobals();
+
+        if (forceProbeUpdate && lookdevReflectionProbe != null)
+        {
+            DynamicGI.UpdateEnvironment();
+            lookdevReflectionProbe.RenderProbe();
+        }
+    }
+
+    void PushShaderGlobals()
+    {
+        float modeF = currentState == "rain" ? 1f : (currentState == "aurora" ? 2f : 0f);
+        bool rainMoving = currentState == "rain" && !freezeRipples;
+
+        Shader.SetGlobalFloat("_Stage8WeatherMode", modeF);
+        Shader.SetGlobalFloat("_Stage8RainIntensity", currentRainIntensity);
+        Shader.SetGlobalFloat("_Stage8Wetness", currentWetness);
+        Shader.SetGlobalFloat("_Stage8PuddleLevel", currentPuddleLevel);
+        Shader.SetGlobalFloat("_Stage8RainFlowTime", rainFlowTime);
+        Shader.SetGlobalFloat("_Stage8RippleTime", rippleTime);
+        Shader.SetGlobalFloat("_Stage8RainMotionActive", rainMoving ? 1f : 0f);
+        Shader.SetGlobalFloat("_Stage8MesopicFactor", currentMesopic);
+        Shader.SetGlobalFloat("_Stage8OptMicroOptics", optMicroOptics ? 1f : 0f);
+        Shader.SetGlobalFloat("_Stage8OptSeamBevel", optSeamBevel ? 1f : 0f);
+        Shader.SetGlobalFloat("_Stage8OptHeavyAtmos", optHeavyAtmos ? 1f : 0f);
+
+        if (staticRainOcclusionTex != null)
+        {
+            Shader.SetGlobalTexture("_Stage8RainOccTex", staticRainOcclusionTex);
+            Shader.SetGlobalVector("_Stage8RainOccRect", new Vector4(-110f, -110f, 1f / 220f, 1f / 220f));
+            Shader.SetGlobalVector("_Stage8RainOccYRange", new Vector4(120f, 140f, 1f, 0.18f));
+        }
+        else
+        {
+            Shader.SetGlobalVector("_Stage8RainOccYRange", Vector4.zero);
+        }
+
+        if (sceneData != null)
+        {
+            if (grassMaterial != null) grassMaterial.enableInstancing = true;
+            if (talusMaterial != null) talusMaterial.enableInstancing = true;
+            if (microPebbleMaterial != null) microPebbleMaterial.enableInstancing = true;
+        }
+    }
+
+    void Update()
+    {
+        if (Application.isPlaying && currentState == "rain" && !freezeRipples)
+        {
+            rainFlowTime += Time.deltaTime;
+            rippleTime += Time.deltaTime;
+        }
+        PushShaderGlobals();
+        RenderInstancedDetailsAndTanks();
+    }
+
+    void LateUpdate()
+    {
+        var cam = GetActiveCamera();
+        if (cam != null)
+        {
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", cam.transform.position);
+            RenderPlanarReflectionForCamera(cam);
+        }
+    }
+
+    public void RenderPlanarReflectionNow(Camera srcCam)
+    {
+        EnsurePlanarRT();
+        RenderPlanarReflectionForCamera(srcCam);
+    }
+
+    public void RenderInstancedNow()
+    {
+        RenderInstancedDetailsAndTanks();
+    }
+
+    void RenderPlanarReflectionForCamera(Camera srcCam)
+    {
+        if (planarReflCam == null || srcCam == null) return;
+        EnsurePlanarRT();
+
+        const float waterY = -1.65f;
+        Transform st = srcCam.transform;
+        Vector3 p = st.position;
+        Vector3 f = st.forward;
+        Vector3 u = st.up;
+
+        // Rigid mirror transform across y = waterY preserving det = +1 (no negative scale / GL.invertCulling needed)
+        Vector3 rp = new Vector3(p.x, 2f * waterY - p.y, p.z);
+        Vector3 rf = new Vector3(f.x, -f.y, f.z);
+        Vector3 ru = new Vector3(-u.x, u.y, -u.z);
+
+        planarReflCam.transform.position = rp;
+        planarReflCam.transform.rotation = Quaternion.LookRotation(rf, ru);
+        planarReflCam.fieldOfView = srcCam.fieldOfView;
+        planarReflCam.aspect = srcCam.aspect;
+        planarReflCam.nearClipPlane = srcCam.nearClipPlane;
+        planarReflCam.farClipPlane = srcCam.farClipPlane;
+
+        Shader.SetGlobalFloat("_Stage8ClipEnabled", 1f);
+        Shader.SetGlobalFloat("_Stage8ClipY", waterY - 0.04f);
+
+        planarReflCam.Render();
+
+        Shader.SetGlobalFloat("_Stage8ClipEnabled", 0f);
+        Matrix4x4 proj = planarReflCam.projectionMatrix;
+        Matrix4x4 vp = proj * planarReflCam.worldToCameraMatrix;
+        Shader.SetGlobalMatrix("_Stage8PlanarVP", vp);
+        Shader.SetGlobalTexture("_Stage8PlanarReflTex", planarReflRT);
+        Shader.SetGlobalFloat("_Stage8PlanarValid", 1f);
+    }
+
+    void RenderInstancedDetailsAndTanks()
+    {
+        if (sceneData == null) return;
+
+        DrawInstancedBatch(grassMesh, grassMaterial, sceneData.grassMatrices, ShadowCastingMode.Off, true);
+        DrawInstancedBatch(talusMesh, talusMaterial, sceneData.talusMatrices, ShadowCastingMode.On, true);
+        DrawInstancedBatch(microPebbleMesh, microPebbleMaterial, sceneData.microPebbleMatrices, ShadowCastingMode.Off, true);
+
+        int extraTanks = Mathf.Clamp(stressTankCount - 1, 0, sceneData.stressTankMatrices != null ? sceneData.stressTankMatrices.Length : 0);
+        if (extraTanks > 0 && stressTankMesh != null && stressTankMaterials != null)
+        {
+            int count = Mathf.Min(extraTanks, sceneData.stressTankMatrices.Length);
+            Array.Copy(sceneData.stressTankMatrices, 0, BatchBuf, 0, count);
+            for (int sm = 0; sm < Mathf.Min(stressTankMesh.subMeshCount, stressTankMaterials.Length); sm++)
+            {
+                if (stressTankMaterials[sm] == null) continue;
+                var rp = new RenderParams(stressTankMaterials[sm])
+                {
+                    shadowCastingMode = ShadowCastingMode.On,
+                    receiveShadows = true
+                };
+                Graphics.RenderMeshInstanced(rp, stressTankMesh, sm, BatchBuf, count);
+            }
+        }
+    }
+
+    void DrawInstancedBatch(Mesh mesh, Material mat, Matrix4x4[] matrices, ShadowCastingMode cast, bool recv)
+    {
+        if (mesh == null || mat == null || matrices == null || matrices.Length == 0) return;
+        var rp = new RenderParams(mat)
+        {
+            shadowCastingMode = cast,
+            receiveShadows = recv
+        };
+        int offset = 0;
+        while (offset < matrices.Length)
+        {
+            int n = Mathf.Min(matrices.Length - offset, BatchBuf.Length);
+            Array.Copy(matrices, offset, BatchBuf, 0, n);
+            Graphics.RenderMeshInstanced(rp, mesh, 0, BatchBuf, n);
+            offset += n;
+        }
     }
 }
