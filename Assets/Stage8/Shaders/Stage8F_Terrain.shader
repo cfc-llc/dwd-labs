@@ -143,11 +143,12 @@ Shader "Stage8F/Terrain"
             float3 microN = UnpackNormal(SampleSandAntiTile(TEXTURE2D_ARGS(_SandMicroNormalTex, sampler_SandMicroNormalTex), uvMicro));
             float4 microHr = SampleSandAntiTile(TEXTURE2D_ARGS(_SandMicroHrTex, sampler_SandMicroHrTex), uvMicro);
 
-            // Subtle non-periodic Voronoi desert grit speckles + aperiodic multi-scale organic sand color variation (decorrelates V2 sand)
+            // Subtle Low-Poly irregular Voronoi weathering polygons (zero photo feel & zero V2 grid repetition)
             float f1, f2;
             float2 cellRnd;
-            Stage8Voronoi(posWS.xz * 0.24 + uvWarp * 0.85, 19u, f1, f2, cellRnd);
-            float gritSpot = smoothstep(0.30, 0.04, f1) * step(0.72, cellRnd.x) * closeDetail;
+            Stage8Voronoi(posWS.xz * 0.36 + uvWarp * 0.95, 19u, f1, f2, cellRnd);
+            float polyTint = lerp(0.93, 1.07, cellRnd.x);
+            float gritSpot = smoothstep(0.28, 0.04, f1) * step(0.76, cellRnd.y) * closeDetail;
 
             float macroVar = Stage8Fbm3(posWS.xz * 0.017 + float2(4.2, -1.7));
             float midVar = Stage8Fbm3(posWS.xz * 0.135 + float2(-6.3, 9.1));
@@ -160,10 +161,11 @@ Shader "Stage8F/Terrain"
             float duneFine = Stage8ValueNoise(rotP3 * 2.35 + uvWarp * 0.9);
             float duneMix = duneMicro * 0.58 + duneFine * 0.42;
             float duneContrast = smoothstep(0.20, 0.80, duneMix);
-            float3 baseAlbedo = lerp(_BaseColor.rgb, _DeepSandColor.rgb, saturate(macroVar * 0.58 + (1.0 - wn.y) * 1.35));
-            baseAlbedo *= lerp(0.89, 1.11, pat.r * 0.08 + midVar * 0.48 + fineVar * 0.44);
+            float3 baseAlbedo = lerp(_BaseColor.rgb, _DeepSandColor.rgb, saturate(macroVar * 0.54 + (1.0 - wn.y) * 1.15));
+            baseAlbedo *= lerp(0.91, 1.09, pat.r * 0.08 + midVar * 0.48 + fineVar * 0.44);
+            baseAlbedo *= lerp(1.0, polyTint, saturate(nearDetail * 0.75 + 0.25));
             baseAlbedo *= lerp(1.0, lerp(0.83, 1.17, duneContrast), midDist);
-            baseAlbedo = lerp(baseAlbedo, baseAlbedo * 0.85, gritSpot * 0.20);
+            baseAlbedo = lerp(baseAlbedo, baseAlbedo * 0.86, gritSpot * 0.18);
 
             // Oasis Biome Map (World XZ -> [0..1])
             float2 biomeUV = (posWS.xz - _OasisBiomeRect.xy) / max(_OasisBiomeRect.zw - _OasisBiomeRect.xy, 1.0);
@@ -175,9 +177,9 @@ Shader "Stage8F/Terrain"
             float shoreDamp = max(biome.b, input.extraMask.w * biomeIn);
             float rockDust = biome.a * _Stage8OptSeamBevel;
 
-            baseAlbedo = lerp(baseAlbedo, _MossColor.rgb, mossHalo * 0.44 * saturate(pat.g * 0.7 + 0.35));
-            baseAlbedo = lerp(baseAlbedo, _LitterColor.rgb, canopyLitter * 0.38);
-            baseAlbedo = lerp(baseAlbedo, float3(0.62, 0.31, 0.17), rockDust * 0.26);
+            baseAlbedo = lerp(baseAlbedo, _MossColor.rgb, mossHalo * 0.18 * saturate(pat.g * 0.7 + 0.35));
+            baseAlbedo = lerp(baseAlbedo, _LitterColor.rgb, canopyLitter * 0.42);
+            baseAlbedo = lerp(baseAlbedo, float3(0.64, 0.31, 0.17), rockDust * 0.22);
 
             // Lake basin localization so distant horizon skirt NEVER turns into wet lakebed mirror
             float lakeBasinZone = saturate(max(_IsLakeBed, biomeIn * smoothstep(52.0, 26.0, length(posWS.xz - float2(-11.0, 6.7)))));
@@ -187,39 +189,35 @@ Shader "Stage8F/Terrain"
                 baseAlbedo = lerp(baseAlbedo, _LakeBedColor.rgb, saturate(subDepth * 0.85 + _IsLakeBed * 0.6));
             }
 
-            // Rain & shore wetness darkening + damp hollow soil under transparent puddles
+            // Rain & shore wetness darkening (deep saturated wet mud, zero white salt/frost specular glare on open sand!)
             float shelter = Stage8SampleRainShelter(posWS);
             float exposed = 1.0 - shelter * 0.85;
             float hollowWet = saturate(input.extraMask.x * 1.55) * _Stage8PuddleLevel;
             float lakeBankWet = smoothstep(_LakeWaterY + 1.15, _LakeWaterY - 0.15, posWS.y) * 0.82 * lakeBasinZone;
-            float localWet = max(lakeBankWet, max(_Stage8Wetness * exposed * (0.65 + 0.35 * pat.b), hollowWet));
+            float openRainWet = _Stage8Wetness * exposed * (0.65 + 0.35 * pat.b);
+            float localWet = max(lakeBankWet, max(openRainWet, hollowWet));
             localWet = saturate(max(localWet, shoreDamp * 0.45 * (0.4 + 0.6 * _Stage8Wetness)));
 
-            baseAlbedo *= lerp(1.0, 0.58, localWet * 0.86);
+            baseAlbedo *= lerp(float3(1.0, 1.0, 1.0), float3(0.46, 0.36, 0.31), localWet * 0.90);
 
-            // Perturb world normal gently while adding aperiodic mid-far normal grain (V2_sand_west <= 0.16) without periodic ripples
-            float2 duneN = float2(Stage8ValueNoise(rotP1 * 1.15 + float2(3.7, -2.1)) - 0.5, Stage8ValueNoise(rotP2 * 1.25 + float2(-4.3, 6.2)) - 0.5) * (0.36 * v2GrainMask);
+            // Suppress mid-far normal perturbation in Rain so wet porous desert doesn't catch white frost glints
+            float2 duneN = float2(Stage8ValueNoise(rotP1 * 1.15 + float2(3.7, -2.1)) - 0.5, Stage8ValueNoise(rotP2 * 1.25 + float2(-4.3, 6.2)) - 0.5) * (0.36 * v2GrainMask * (1.0 - _Stage8Wetness * 0.88));
             float2 slopeXY = (sandN.xy * (0.20 * nearDetail) + microN.xy * (0.26 * closeDetail * _Stage8OptMicroOptics)) + duneN;
             float3 litNormal = Stage8PerturbNormalWS(wn, slopeXY);
 
+            float glossZones = saturate(max(hollowWet, lakeBankWet * 0.90));
+            baseAlbedo *= lerp(float3(1.0, 1.0, 1.0), float3(0.66, 0.60, 0.56), glossZones * 0.65);
             float roughness = lerp(0.84, 0.94, rao.r) * lerp(1.0, 0.88, microHr.g * closeDetail * _Stage8OptMicroOptics);
-            roughness = lerp(roughness, 0.24, localWet * 0.82);
+            roughness = lerp(roughness, 0.56, localWet * 0.85);
+            roughness = lerp(roughness, 0.40, glossZones * 0.58);
             float ao = lerp(0.82, 1.0, rao.g) * lerp(1.0, 0.86, input.extraMask.y * 0.45);
 
-            // Subtle camera-rotation-aware quartz desert micro-glints under Noon sunlight ([Z] MicroOptics)
-            float3 emission = 0.0;
-            if (_Stage8OptMicroOptics > 0.5 && _Stage8WeatherMode < 0.5 && closeDetail > 0.05)
-            {
-                Light sun = GetMainLight();
-                float2 qCell = floor(posWS.xz * 26.0);
-                float2 qRnd = Stage8Hash22((int2)qCell, 311u);
-                float3 facetN = normalize(wn + float3(qRnd.x - 0.5, 0.35, qRnd.y - 0.5) * 0.55);
-                float3 hVec = normalize(sun.direction + viewDir);
-                float glint = pow(saturate(dot(facetN, hVec)), 96.0) * step(0.88, Stage8Hash21((int2)qCell, 409u));
-                emission += sun.color * (glint * closeDetail * (1.0 - localWet) * 0.38);
-            }
+            // Unified camera-rotation-aware delicate quartz micro-glints (Noon & Rain)
+            Light sun = GetMainLight();
+            float3 emission = (float3)Stage8EvalQuartzMicroGlints(
+                posWS, litNormal, viewDir, sun.direction, sun.color, closeDetail * (1.0 - glossZones), localWet, _Stage8WeatherMode);
 
-            half clearCoat = (half)(localWet * 0.45 * _Stage8OptMicroOptics);
+            half clearCoat = (half)(saturate(openRainWet * 0.08 + glossZones * 0.12) * _Stage8OptMicroOptics);
             return half4(Stage8EvaluateLitPBR(
                 posWS, litNormal, viewDir, shadowCoord, screenUV,
                 (half3)baseAlbedo, 0.0h, (half)roughness, (half)ao,

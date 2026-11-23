@@ -20,6 +20,7 @@ Shader "Stage8F/RainStreak"
             #pragma multi_compile_instancing
 
             #include "Assets/Stage8/Shaders/Stage8FCommon.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl"
 
             CBUFFER_START(UnityPerMaterial)
                 float4 _Tint;
@@ -64,15 +65,24 @@ Shader "Stage8F/RainStreak"
                 float shelter = Stage8SampleRainShelter(i.posWS);
                 if (shelter > 0.65) discard;
 
-                // Soft AA Gaussian pill silhouette avoiding hard white line aliasing
+                // Wide, soft, anti-aliased optical refractive 3D rain streaks (ZERO jagged white lines or sticks!)
                 float x = abs(i.uv.x - 0.5) * 2.0;
                 float y = abs(i.uv.y - 0.5) * 2.0;
-                float radial = exp(-x * x * 5.2) * (1.0 - smoothstep(0.55, 1.0, y));
-                float groundFade = smoothstep(-2.1, -1.5, i.posWS.y);
+                float radial = exp(-x * x * 3.8) * (1.0 - smoothstep(0.45, 1.0, y));
+                float groundFade = smoothstep(-2.1, -1.45, i.posWS.y);
 
-                float alpha = radial * i.col.a * _Tint.a * _Stage8RainIntensity * (1.0 - shelter) * groundFade;
-                if (alpha < 0.005) discard;
-                return half4(_Tint.rgb * i.col.rgb, alpha);
+                float camDist = length(GetCameraPositionWS() - i.posWS);
+                float nearCamFade = smoothstep(2.6, 8.2, camDist);
+                float farCamFade = 1.0 - smoothstep(42.0, 95.0, camDist);
+
+                float2 screenUV = GetNormalizedScreenSpaceUV(i.posCS);
+                float2 refractOffset = float2((i.uv.x - 0.5) * 0.0042, -0.0052) * radial;
+                float3 refractBg = SampleSceneColor(saturate(screenUV + refractOffset));
+                float3 streakCol = lerp(refractBg * 1.15 + _Tint.rgb * 0.07, _Tint.rgb * i.col.rgb, 0.24);
+
+                float alpha = radial * i.col.a * _Tint.a * _Stage8RainIntensity * (1.0 - shelter) * groundFade * nearCamFade * farCamFade * 0.33;
+                if (alpha < 0.002) discard;
+                return half4(max(streakCol, 0.0), alpha);
             }
             ENDHLSL
         }

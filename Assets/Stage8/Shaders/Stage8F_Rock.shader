@@ -84,8 +84,9 @@ Shader "Stage8F/Rock"
             float2 screenUV = GetNormalizedScreenSpaceUV(input.positionCS);
             float4 shadowCoord = TransformWorldToShadowCoord(posWS);
 
-            float nearDetail = 1.0 - smoothstep(32.0, 130.0, viewDist);
-            float closeDetail = 1.0 - smoothstep(10.0, 58.0, viewDist);
+            float nearDetail = 1.0 - smoothstep(45.0, 260.0, viewDist);
+            float midDetail = 1.0 - smoothstep(140.0, 380.0, viewDist);
+            float closeDetail = 1.0 - smoothstep(6.0, 24.0, viewDist);
 
             // Aperiodic domain-warped triplanar coords so cliff walls never show repeating texture grids or FFT peaks
             float3 triWarp = float3(
@@ -110,12 +111,16 @@ Shader "Stage8F/Rock"
                 TEXTURE2D_ARGS(_WaterStainMaskRoughTex, sampler_WaterStainMaskRoughTex),
                 wPos, wn, 0.075, stainSlope, stainMask);
 
-            // Aperiodic warped geological bedding (eliminates periodic vertical FFT stripes on V1_right_mesa!)
+            // Low-Poly Voronoi irregular mineral patina polygons + aperiodic warped geological bedding
+            float vf1, vf2;
+            float2 vCell;
+            Stage8Voronoi(posWS.xz * 0.32 + posWS.xy * 0.14 + float2(input.rockMeta.w, 1.9), 79u, vf1, vf2, vCell);
             float patinaN = Stage8Fbm3(posWS.xz * 0.034 + float2(input.rockMeta.w * 2.7, 1.3));
             float yWarp = posWS.y * 0.36 + patinaN * 2.9 + Stage8ValueNoise(posWS.xz * 0.11 + input.rockMeta.w) * 1.4;
             float strataA = Stage8Fbm3(float2(yWarp, posWS.x * 0.021 - posWS.z * 0.017));
             float strataB = Stage8ValueNoise(float2(yWarp * 2.35 + 4.1, posWS.z * 0.031 + posWS.x * 0.019));
             float3 albedo = lerp(_BaseColor.rgb, _CreviceColor.rgb, saturate((1.0 - strataA) * 0.44 + (1.0 - strataB) * 0.18));
+            albedo *= lerp(0.93, 1.07, vCell.x);
 
             // Vertex color subtly modulates strata hues where encoded
             float3 colMix = lerp(float3(1, 1, 1), saturate(input.color0.rgb * 1.15), 0.35);
@@ -130,37 +135,43 @@ Shader "Stage8F/Rock"
 
             // Base talus sand-dust collar smoothly blending mesa base into surrounding desert sand ([X])
             float talusBlend = smoothstep(0.14, 0.0, hNorm) * smoothstep(-0.2, 0.7, wn.y) * _Stage8OptSeamBevel * (1.0 - _IsPebble);
-            albedo = lerp(albedo, float3(0.76, 0.47, 0.28), talusBlend * 0.52);
+            albedo = lerp(albedo, float3(0.73, 0.37, 0.21), talusBlend * 0.56);
 
-            // Rain vertical streak darkening + dynamic/frozen Option B water beads on upward ledges
+            // Deep saturated wet terracotta cliffs + upward orientation-gated horizontal micro-puddle gloss (no aluminum V2 top glare!)
             float shelter = Stage8SampleRainShelter(posWS);
             float exposed = 1.0 - shelter * 0.85;
             float vertWall = 1.0 - abs(wn.y);
             float rainStreak = saturate(stainMask.r * (0.45 + 0.55 * vertWall) * _Stage8Wetness * exposed);
+            float upPuddle = smoothstep(0.76, 0.94, wn.y) * smoothstep(0.46, 0.76, patinaN) * _Stage8Wetness * exposed;
             float totalWet = saturate(max(_Stage8Wetness * exposed * (0.55 + 0.45 * wn.y), rainStreak));
-            albedo *= lerp(1.0, 0.68, totalWet * 0.82);
+            albedo *= lerp(1.0, 0.54, totalWet * 0.85);
 
-            float3 litNormal = normalize(wn + (macroSlope * 0.20 * nearDetail + microSlope * 0.22 * closeDetail * _Stage8OptMicroOptics + stainSlope * (0.24 * rainStreak)));
+            float3 litNormal = normalize(wn + (macroSlope * 0.22 * midDetail + microSlope * 0.16 * closeDetail * _Stage8OptMicroOptics + stainSlope * (0.24 * rainStreak)));
             float roughness = lerp(0.80, 0.94, rao.r) * lerp(1.0, 0.88, microHr.g * closeDetail * _Stage8OptMicroOptics);
-            roughness = lerp(roughness, 0.22, totalWet * 0.78);
+            roughness = lerp(roughness, 0.52, totalWet * 0.82);
+            roughness = lerp(roughness, 0.44, upPuddle * 0.60);
 
             float beadMask = 0.0;
-            float clearCoat = totalWet * 0.35;
+            float clearCoat = saturate(totalWet * 0.06 + upPuddle * 0.10);
             if (closeDetail > 0.05 && _Stage8Wetness > 0.05)
             {
                 float3 beadN;
                 float beadCoat;
-                Stage8EvalRainBeads(posWS, litNormal, _Stage8Wetness * exposed * closeDetail, _Stage8RainFlowTime, 0.85, beadMask, beadN, beadCoat);
-                litNormal = lerp(litNormal, beadN, beadMask);
-                clearCoat = max(clearCoat, beadCoat);
-                roughness = lerp(roughness, 0.06, beadMask * 0.9);
+                Stage8EvalRainBeads(posWS, litNormal, _Stage8Wetness * exposed * closeDetail, _Stage8RainFlowTime, 0.75, beadMask, beadN, beadCoat);
+                litNormal = lerp(litNormal, beadN, beadMask * closeDetail);
+                clearCoat = max(clearCoat, beadCoat * 0.42 * closeDetail);
+                roughness = lerp(roughness, 0.18, beadMask * 0.65 * closeDetail);
             }
+
+            Light sun = GetMainLight();
+            half3 glintEm = Stage8EvalQuartzMicroGlints(
+                posWS, litNormal, viewDir, sun.direction, sun.color, closeDetail * (1.0 - beadMask), totalWet, _Stage8WeatherMode);
 
             float ao = lerp(0.78, 1.0, rao.g) * (1.0 - creviceAO * 0.35);
             return half4(Stage8EvaluateLitPBR(
                 posWS, litNormal, viewDir, shadowCoord, screenUV,
                 (half3)albedo, 0.0h, (half)roughness, (half)ao,
-                (half)(clearCoat * _Stage8OptMicroOptics), 0.88h, 0.0h, 0.0h), 1.0h);
+                (half)(clearCoat * _Stage8OptMicroOptics), 0.88h, glintEm, 0.0h), 1.0h);
         }
         ENDHLSL
 

@@ -107,33 +107,35 @@ Shader "Stage8F/Puddle"
                 if (depthM <= 0.002) discard;
 
                 // Subtle organic edge wobble & ZERO circular white border ring
-                float rimNoise = Stage8ValueNoise(posWS.xz * 2.4) * 0.14;
-                float rimFade = 1.0 - smoothstep(0.45, 0.94, input.uv1.x + rimNoise - 0.07);
-                float depthAlpha = smoothstep(0.004, 0.045, depthM) * rimFade * _Stage8PuddleLevel;
+                float rimNoise = Stage8ValueNoise(posWS.xz * 2.4) * 0.12;
+                float rimFade = 1.0 - smoothstep(0.52, 0.94, input.uv1.x + rimNoise - 0.05);
+                float depthAlpha = smoothstep(0.004, 0.030, depthM) * rimFade * _Stage8PuddleLevel;
                 if (depthAlpha <= 0.01) discard;
 
-                float2 rGrad = EvalPuddleRipples(posWS.xz, _Stage8RippleTime, _Stage8RainIntensity * _Stage8RainMotionActive + _Stage8PuddleLevel * 0.38);
+                // Live concentric ripples while raining; settle mirror-calm when rain stops (rain_after)
+                float2 rGrad = EvalPuddleRipples(posWS.xz, _Stage8RippleTime, _Stage8RainIntensity * _Stage8RainMotionActive * 1.45 + _Stage8PuddleLevel * 0.04);
                 float3 wn = normalize(float3(-rGrad.x, 1.0, -rGrad.y));
 
-                // Crystal-clear glass transparency: see damp darker wet soil beneath via refracted SceneColor
-                float2 refractUV = saturate(screenUV + float2(wn.x, wn.z) * 0.008 * saturate(depthM * 9.0));
+                // Crystal-clear transparent glass attenuation revealing refracted wet red soil beneath + crisp sky reflection
+                float2 refractUV = saturate(screenUV + float2(wn.x, wn.z) * 0.012 * saturate(depthM * 8.0));
                 float3 groundCol = SampleSceneColor(refractUV);
-                float3 tintedGround = lerp(groundCol, groundCol * float3(0.58, 0.62, 0.60) + _Tint.rgb * 0.06, saturate(depthM * 6.0));
+                float3 tintedGround = groundCol * exp(-depthM * float3(2.8, 2.0, 1.8));
 
-                float3 reflCol = float3(0.22, 0.26, 0.32);
+                float3 reflCol = float3(0.22, 0.26, 0.31);
                 if (_Stage8PlanarValid > 0.5)
                 {
-                    float3 pw = posWS + float3(wn.x * 1.4, 0.0, wn.z * 1.4);
+                    float3 pw = posWS + float3(wn.x * 1.1, 0.0, wn.z * 1.1);
                     float4 rClip = mul(_Stage8PlanarVP, float4(pw, 1.0));
                     float2 rUV = saturate(rClip.xy / max(rClip.w, 1e-4) * 0.5 + 0.5);
                     reflCol = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, rUV).rgb;
                 }
 
                 float NoV = saturate(dot(wn, viewDir));
-                float fresnel = saturate(0.16 + 0.84 * pow(1.0 - NoV, 3.2));
+                float fresnel = saturate(0.07 + 0.88 * pow(1.0 - NoV, 3.3));
+                float depthReflScale = smoothstep(0.004, 0.024, depthM);
 
-                float3 col = lerp(tintedGround, reflCol, fresnel * 0.88);
-                return half4(max(col, 0.0), saturate(depthAlpha * 0.95));
+                float3 col = lerp(tintedGround, reflCol * 0.94, fresnel * depthReflScale);
+                return half4(max(col, 0.0), saturate(depthAlpha * 0.97));
             }
             ENDHLSL
         }

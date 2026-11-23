@@ -69,25 +69,25 @@ Shader "Stage8F/RainCurtain"
                 if (_Stage8RainIntensity <= 0.01 || _Stage8RainMotionActive < 0.5) discard;
 
                 float dist = length(GetCameraPositionWS() - i.posWS);
-                float nearFade = smoothstep(22.0, 58.0, dist);
-                float farFade = 1.0 - smoothstep(320.0, 640.0, dist);
+                float nearFade = smoothstep(4.5, 13.5, dist);
+                float farFade = 1.0 - smoothstep(140.0, 280.0, dist);
+                float shelter = Stage8SampleRainShelter(i.posWS);
 
                 float2 screenUV = GetNormalizedScreenSpaceUV(i.posCS);
                 float sceneEye = LinearEyeDepth(SampleSceneDepth(screenUV), _ZBufferParams);
                 float curEye = LinearEyeDepth(i.posCS.z, _ZBufferParams);
                 float depthSoft = saturate((sceneEye - curEye) * 0.14);
 
-                float2 suv1 = i.uv * float2(3.5, 1.4) + float2(0.05 * _Time.y, _Time.y * _ScrollSpeed);
-                float2 suv2 = i.uv * float2(6.2, 2.2) + float2(-0.04 * _Time.y, _Time.y * _ScrollSpeed * 1.28);
+                float2 suv1 = i.uv * float2(6.0, 1.4) + float2(0.0, _Time.y * _ScrollSpeed);
+                float2 suv2 = i.uv * float2(10.0, 2.2) + float2(0.0, _Time.y * _ScrollSpeed * 1.28);
                 float s1 = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, suv1).r;
                 float s2 = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, suv2).r;
                 float streak = saturate(s1 * 0.62 + s2 * 0.38);
 
-                float edgeFade = smoothstep(0.0, 0.15, i.uv.x) * smoothstep(1.0, 0.85, i.uv.x)
-                               * smoothstep(0.0, 0.12, i.uv.y) * smoothstep(1.0, 0.80, i.uv.y);
+                float edgeFade = smoothstep(0.0, 0.10, i.uv.y) * smoothstep(1.0, 0.72, i.uv.y);
 
-                float alpha = streak * edgeFade * nearFade * farFade * depthSoft * _Tint.a * _Stage8RainIntensity * i.col.a;
-                if (alpha < 0.004) discard;
+                float alpha = streak * edgeFade * nearFade * farFade * depthSoft * _Tint.a * _Stage8RainIntensity * i.col.a * (1.0 - shelter * 0.85) * 0.72;
+                if (alpha < 0.003) discard;
                 return half4(_Tint.rgb * i.col.rgb, alpha);
             }
             ENDHLSL

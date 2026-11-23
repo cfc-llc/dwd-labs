@@ -23,11 +23,19 @@ public class Stage8Capture : MonoBehaviour
         string outDir = GetArg(args, "-stage8Out", "");
         if (string.IsNullOrEmpty(outDir)) return;
 
+        int width = int.TryParse(GetArg(args, "-stage8Width", "1920"), out int w) ? w : 1920;
+        int height = int.TryParse(GetArg(args, "-stage8Height", "1080"), out int h) ? h : 1080;
+
+        if (HasArg(args, "-stage8Walkaround"))
+        {
+            Debug.Log($"[Stage8Capture] Starting walkaround close-up captures -> out={outDir}, {width}x{height}");
+            StartCoroutine(RunWalkaround(outDir, width, height));
+            return;
+        }
+
         string shotsRaw = GetArg(args, "-stage8Shots", "V1,V2,V3,V4");
         string statesRaw = GetArg(args, "-stage8States", "noon,rain,aurora");
         bool measureFps = GetArg(args, "-stage8Fps", "0") == "1";
-        int width = int.TryParse(GetArg(args, "-stage8Width", "1920"), out int w) ? w : 1920;
-        int height = int.TryParse(GetArg(args, "-stage8Height", "1080"), out int h) ? h : 1080;
 
         Debug.Log($"[Stage8Capture] Starting capture -> out={outDir}, shots={shotsRaw}, states={statesRaw}, fps={measureFps}, {width}x{height}");
         StartCoroutine(RunCapture(outDir, shotsRaw.Split(','), statesRaw.Split(','), measureFps, width, height));
@@ -157,6 +165,167 @@ public class Stage8Capture : MonoBehaviour
             UnityEditor.EditorApplication.Exit(missing.Count == 0 && capturedFiles.Count > 0 ? 0 : 2);
 #else
             Application.Quit(missing.Count == 0 && capturedFiles.Count > 0 ? 0 : 2);
+#endif
+        }
+    }
+
+    IEnumerator RunWalkaround(string outDir, int width, int height)
+    {
+        IsCapturing = true;
+        Directory.CreateDirectory(outDir);
+        if (QualitySettings.names.Length > 1) QualitySettings.SetQualityLevel(1, true);
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = -1;
+        Application.runInBackground = true;
+        Screen.SetResolution(width, height, FullScreenMode.Windowed);
+
+        var ctrl = FindFirstObjectByType<Stage8Controller>();
+        var viewer = FindFirstObjectByType<Stage8Viewer>();
+        if (viewer) viewer.hudVisible = false;
+
+        yield return null;
+        yield return null;
+
+        Camera freeCam = ctrl != null ? ctrl.freeCamera : null;
+        if (ctrl == null || freeCam == null)
+        {
+            Debug.LogError("[Stage8Capture] Walkaround missing Stage8Controller or freeCamera");
+            if (Application.isBatchMode)
+            {
+#if UNITY_EDITOR
+                UnityEditor.EditorApplication.Exit(2);
+#else
+                Application.Quit(2);
+#endif
+            }
+            yield break;
+        }
+
+        // Dynamically resolve landmark & detail bounds in current scene
+        Vector3 tankPos = ctrl.tankRoot ? ctrl.tankRoot.transform.position : new Vector3(11.0f, -1.1f, -51.5f);
+        Vector3 hlMid = (ctrl.headlightLeft && ctrl.headlightRight)
+            ? 0.5f * (ctrl.headlightLeft.transform.position + ctrl.headlightRight.transform.position)
+            : tankPos + Vector3.up * 1.4f;
+        Vector3 hlFwd = ctrl.headlightLeft ? ctrl.headlightLeft.transform.forward : Vector3.right;
+        Vector3 rigPos = ctrl.lookdevEmissiveLight ? ctrl.lookdevEmissiveLight.transform.position : new Vector3(45.57f, 1.0f, -37.6f);
+
+        Bounds? lakeBounds = GameObject.Find("Lake_WaterPlane")?.GetComponent<Renderer>()?.bounds;
+        Vector3 lakeCtr = lakeBounds.HasValue ? lakeBounds.Value.center : new Vector3(0f, -1.65f, 0f);
+        Vector3 lakeExt = lakeBounds.HasValue ? lakeBounds.Value.extents : new Vector3(35f, 0.5f, 30f);
+
+        // Closest foreground tree root collar near Hero Tank / V3
+        Vector3 treeBase = new Vector3(-6.0f, -1.3f, -38.0f);
+        float bestTreeDist = float.MaxValue;
+        Bounds? puddle0Bounds = null;
+        Vector3 rockFocus = tankPos + new Vector3(-7f, 0.8f, 6f);
+        float bestRockDist = float.MaxValue;
+
+        foreach (var mr in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
+        {
+            string nm = mr.gameObject.name;
+            if (nm.StartsWith("Tree_"))
+            {
+                float d = Vector3.Distance(mr.bounds.center, tankPos);
+                if (d < bestTreeDist)
+                {
+                    bestTreeDist = d;
+                    treeBase = new Vector3(mr.bounds.center.x, mr.bounds.min.y, mr.bounds.center.z);
+                }
+            }
+            else if (nm.IndexOf("Puddle", StringComparison.OrdinalIgnoreCase) >= 0 && !puddle0Bounds.HasValue)
+            {
+                puddle0Bounds = mr.bounds;
+            }
+            else if (nm.StartsWith("Boulder_Inst_") || nm == "Rock_ForeRight")
+            {
+                float d = Vector3.Distance(mr.bounds.center, tankPos);
+                if (d < bestRockDist && d > 3.5f)
+                {
+                    bestRockDist = d;
+                    rockFocus = mr.bounds.center;
+                }
+            }
+        }
+
+        Vector3 puddleCtr = puddle0Bounds.HasValue ? new Vector3(21.6f, puddle0Bounds.Value.min.y, -58.6f) : new Vector3(21.6f, -1.52f, -58.6f);
+        Vector3 noonSunDir = new Vector3(0.79055f, 0.5225f, -0.3194f).normalized;
+        Vector3 sunHoriz = new Vector3(noonSunDir.x, 0f, noonSunDir.z).normalized;
+        Vector3 w1Pos = lakeCtr - sunHoriz * Mathf.Max(14f, Mathf.Min(lakeExt.x, lakeExt.z) * 0.72f) + Vector3.up * 3.1f;
+        Vector3 w1Look = w1Pos + sunHoriz * 55f + Vector3.up * 9.5f;
+
+        Vector3 hlSide = Vector3.Cross(Vector3.up, hlFwd).normalized;
+        Vector3 w2Pos = hlMid + hlFwd * 13.5f + hlSide * 7.2f + Vector3.up * 2.1f;
+        Vector3 w2Look = hlMid + hlFwd * 3.8f + Vector3.down * 0.35f;
+
+        Vector3 rigBase = rigPos - Vector3.up * 1.4f;
+        Vector3 w3Pos = rigBase + new Vector3(-3.8f, 2.3f, -4.4f);
+        Vector3 w3Look = rigBase + new Vector3(0.0f, 1.15f, 0.0f);
+
+        Vector3 w4Pos = lakeCtr + new Vector3(lakeExt.x * 0.62f, 2.5f, -lakeExt.z * 0.72f);
+        Vector3 w4Look = lakeCtr + new Vector3(lakeExt.x * 0.22f, -0.25f, -lakeExt.z * 0.28f);
+
+        Vector3 w5Pos = puddleCtr + new Vector3(-3.6f, 1.35f, -4.1f);
+        Vector3 w5Look = puddleCtr + new Vector3(0.15f, -0.04f, 0.15f);
+
+        Vector3 w6Pos = treeBase + new Vector3(-3.3f, 1.45f, -3.5f);
+        Vector3 w6Look = treeBase + new Vector3(0f, 0.85f, 0f);
+
+        Vector3 w7Pos = puddleCtr + new Vector3(-8.5f, 3.4f, -3.5f);
+        Vector3 w7Look = 0.5f * (puddleCtr + tankPos) + Vector3.up * 0.2f;
+
+        Vector3 tankSideDir = (rockFocus - tankPos);
+        tankSideDir.y = 0f;
+        if (tankSideDir.sqrMagnitude < 0.01f) tankSideDir = Vector3.left;
+        tankSideDir.Normalize();
+        Vector3 w8Mid = 0.5f * (tankPos + rockFocus);
+        Vector3 w8Pos = w8Mid + Vector3.Cross(Vector3.up, tankSideDir).normalized * 7.8f + Vector3.up * 2.8f;
+        Vector3 w8Look = w8Mid + Vector3.up * 0.85f;
+
+        var shots = new (string name, string state, Vector3 pos, Vector3 look, float fov)[]
+        {
+            ("W1_SunLake", "noon", w1Pos, w1Look, 52f),
+            ("W2_Headlight", "aurora", w2Pos, w2Look, 48f),
+            ("W3_RigBase", "noon", w3Pos, w3Look, 46f),
+            ("W3_RigBase", "rain", w3Pos, w3Look, 46f),
+            ("W4_LakeShore", "noon", w4Pos, w4Look, 48f),
+            ("W4_LakeShore", "rain", w4Pos, w4Look, 48f),
+            ("W5_Puddle", "rain", w5Pos, w5Look, 44f),
+            ("W5_Puddle", "rain_after", w5Pos, w5Look, 44f),
+            ("W6_TreeRoot", "noon", w6Pos, w6Look, 46f),
+            ("W6_TreeRoot", "rain", w6Pos, w6Look, 46f),
+            ("W7_RoadShoulder", "noon", w7Pos, w7Look, 46f),
+            ("W7_RoadShoulder", "rain", w7Pos, w7Look, 46f),
+            ("W7_RoadShoulder", "rain_after", w7Pos, w7Look, 46f),
+            ("W8_TankRock", "noon", w8Pos, w8Look, 46f),
+            ("W8_TankRock", "rain", w8Pos, w8Look, 46f),
+        };
+
+        var capturedFiles = new List<string>();
+        foreach (var s in shots)
+        {
+            ctrl.SetState(s.state);
+            ctrl.SelectCamera(-1);
+            freeCam.fieldOfView = s.fov;
+            freeCam.transform.SetPositionAndRotation(s.pos, Quaternion.LookRotation((s.look - s.pos).normalized, Vector3.up));
+            for (int i = 0; i < 6; i++)
+                yield return null;
+
+            var img = CaptureCameraOrScreen(freeCam, width, height, ctrl);
+            string fn = $"{s.name}_{s.state}.png";
+            File.WriteAllBytes(Path.Combine(outDir, fn), img.EncodeToPNG());
+            capturedFiles.Add(fn);
+            Debug.Log($"[Stage8Capture] Walkaround saved {fn}");
+            DestroyImmediate(img);
+        }
+
+        WriteCaptureJson(Path.Combine(outDir, "walkaround.json"), capturedFiles, new List<string>(), width, height);
+        IsCapturing = false;
+        if (Application.isBatchMode)
+        {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.Exit(0);
+#else
+            Application.Quit(0);
 #endif
         }
     }

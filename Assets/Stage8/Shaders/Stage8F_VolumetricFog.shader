@@ -14,6 +14,8 @@ Shader "Stage8F/VolumetricFog"
         #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
         float _Stage8VolFogEnabled;
+        float _Stage8RainIntensity;
+        float _Stage8RainMotionActive;
         float4 _Stage8VolFogParams;    // x=density, y=maxDist, z=anisotropy, w=steps
         float4 _Stage8VolFogColor;     // rgb=scatter tint, a=sunScatterEnergy
         float4 _Stage8GroundFogParams; // x=groundDensity, y=heightFalloffY, z=baseHeightY, w=horizonHaze
@@ -67,27 +69,31 @@ Shader "Stage8F/VolumetricFog"
 
             float3 sunDir = normalize(_Stage8FogSunDir);
             float sunCos = dot(rayDir, sunDir);
-            float sunPhase = HgPhase(sunCos, _Stage8VolFogParams.z);
+            float sunPhase = min(HgPhase(sunCos, _Stage8VolFogParams.z), 0.82);
 
-            float skyElevationClear = isSky ? (1.0 - smoothstep(0.01, 0.14, max(0.0, rayDir.y))) : 1.0;
-            float volDens = _Stage8VolFogParams.x * (isSky ? lerp(0.15, 1.0, skyElevationClear) : 1.0);
+            float skyElevationClear = isSky ? exp(-max(0.0, rayDir.y) * 9.5) : 1.0;
+            float volDens = _Stage8VolFogParams.x * (isSky ? lerp(0.10, 1.0, skyElevationClear) : 1.0);
             float groundDens = _Stage8GroundFogParams.x;
             float hScale = max(1.0, _Stage8GroundFogParams.y);
             float hBase = _Stage8GroundFogParams.z;
             float nightStrength = _Stage8FogEmissivePos.w;
+            float rainMistActive = saturate(_Stage8RainIntensity) * _Stage8RainMotionActive;
 
             float3 accumScatter = 0.0;
             float transmittance = 1.0;
 
             for (int i = 0; i < steps; i++)
             {
-                float t = (i + jitter) * dt;
+                float stepOffset = isSky ? (0.5 + (jitter - 0.5) * 0.28) : jitter;
+                float t = (i + stepOffset) * dt;
                 if (t > maxDist) break;
+                if (!isSky && t >= sceneDist - 0.15) break;
                 float3 p = _Stage8FogCamPos + rayDir * t;
 
                 float hRel = max(0.0, p.y - hBase);
                 float groundFactor = exp(-hRel / hScale);
-                float localDensity = volDens + groundDens * groundFactor;
+                float rainMistFactor = exp(-hRel / 2.35) * rainMistActive * smoothstep(2.5, 16.0, t) * (1.0 - smoothstep(140.0, 320.0, t));
+                float localDensity = volDens + groundDens * groundFactor + 0.0042 * rainMistFactor;
                 if (localDensity <= 1e-6) continue;
 
                 // Real shadow cascade lookup for authentic sun volumetric shafts (Zero fake beam meshes)
@@ -100,9 +106,12 @@ Shader "Stage8F/VolumetricFog"
                 }
                 #endif
 
+                float nearSunFade = smoothstep(18.0, 95.0, t);
+                float3 rainMistScatter = _Stage8GroundFogColor.rgb * (rainMistFactor * 0.42);
                 float3 stepLight = _Stage8VolFogColor.rgb * 0.42
                     + _Stage8GroundFogColor.rgb * groundFactor * 0.58
-                    + _Stage8FogSunColor * (_Stage8VolFogColor.a * sunPhase * shadow * 0.65);
+                    + rainMistScatter
+                    + _Stage8FogSunColor * (_Stage8VolFogColor.a * sunPhase * shadow * 0.65 * nearSunFade);
 
                 // Nighttime forward-scattered volumetric pool from Hero Tank headlights & Look-Dev Emissive ball
                 if (nightStrength > 0.05 && t < 160.0)
@@ -113,9 +122,9 @@ Shader "Stage8F/VolumetricFog"
                     {
                         float3 hlDir = normalize(_Stage8FogHeadlightDir.xyz);
                         float coneL = smoothstep(0.62, 0.94, dot(toHeadL / max(dL, 1e-3), hlDir));
-                        float attL = coneL / (1.0 + dL * dL * 0.045);
-                        float phL = HgPhase(dot(rayDir, -toHeadL / max(dL, 1e-3)), 0.58);
-                        stepLight += float3(1.0, 0.92, 0.72) * (attL * phL * nightStrength * 28.0);
+                        float attL = coneL * smoothstep(0.45, 1.85, dL) / (1.0 + dL * dL * 0.045);
+                        float phL = min(HgPhase(dot(rayDir, -toHeadL / max(dL, 1e-3)), 0.58), 0.82);
+                        stepLight += float3(1.0, 0.92, 0.72) * min(attL * phL * nightStrength * 22.0, 1.1);
                     }
                     float3 toHeadR = p - _Stage8FogHeadlightPosR.xyz;
                     float dR = length(toHeadR);
@@ -123,16 +132,16 @@ Shader "Stage8F/VolumetricFog"
                     {
                         float3 hlDir = normalize(_Stage8FogHeadlightDir.xyz);
                         float coneR = smoothstep(0.62, 0.94, dot(toHeadR / max(dR, 1e-3), hlDir));
-                        float attR = coneR / (1.0 + dR * dR * 0.045);
-                        float phR = HgPhase(dot(rayDir, -toHeadR / max(dR, 1e-3)), 0.58);
-                        stepLight += float3(1.0, 0.92, 0.72) * (attR * phR * nightStrength * 28.0);
+                        float attR = coneR * smoothstep(0.45, 1.85, dR) / (1.0 + dR * dR * 0.045);
+                        float phR = min(HgPhase(dot(rayDir, -toHeadR / max(dR, 1e-3)), 0.58), 0.82);
+                        stepLight += float3(1.0, 0.92, 0.72) * min(attR * phR * nightStrength * 22.0, 1.1);
                     }
                     float3 toEm = p - _Stage8FogEmissivePos.xyz;
                     float dEm = length(toEm);
                     if (dEm < 24.0)
                     {
-                        float attEm = 1.0 / (1.0 + dEm * dEm * 0.14);
-                        stepLight += float3(0.45, 0.85, 1.0) * (attEm * nightStrength * 6.5);
+                        float attEm = smoothstep(0.35, 1.2, dEm) / (1.0 + dEm * dEm * 0.14);
+                        stepLight += float3(0.45, 0.85, 1.0) * min(attEm * nightStrength * 5.2, 0.9);
                     }
                 }
 
@@ -149,8 +158,8 @@ Shader "Stage8F/VolumetricFog"
             if (sceneDist > startHaze && skyElevationClear > 0.01)
             {
                 float hazeSpan = max(0.0, sceneDist - startHaze);
-                float skyScale = isSky ? (_Stage8GroundFogColor.a * skyElevationClear) : 1.0;
-                float hazeAlpha = saturate(1.0 - exp(-hazeSpan * _Stage8VolFogParams.x * 1.15)) * skyScale * 0.68;
+                float skyScale = isSky ? (_Stage8GroundFogColor.a * skyElevationClear * (nightStrength > 0.05 ? 0.25 : 1.0)) : 1.0;
+                float hazeAlpha = saturate(1.0 - exp(-hazeSpan * _Stage8VolFogParams.x * 1.15)) * skyScale * 0.62;
                 float3 hazeCol = lerp(_Stage8VolFogColor.rgb, _Stage8FogSunColor * 0.45 + _Stage8VolFogColor.rgb * 0.65, saturate(sunCos * 0.5 + 0.5) * 0.35);
                 accumScatter = lerp(accumScatter, hazeCol * (1.0 - transmittance * (1.0 - hazeAlpha)), hazeAlpha);
                 transmittance *= (1.0 - hazeAlpha);

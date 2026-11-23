@@ -67,7 +67,7 @@ Shader "Stage8F/LookDev"
             float3 viewDir = viewVec / max(viewDist, 1e-4);
             float2 screenUV = GetNormalizedScreenSpaceUV(input.positionCS);
             float4 shadowCoord = TransformWorldToShadowCoord(posWS);
-            float closeDetail = 1.0 - smoothstep(14.0, 75.0, viewDist);
+            float closeDetail = 1.0 - smoothstep(6.0, 22.0, viewDist);
 
             float3 litN = wn;
             float rough = _Roughness;
@@ -79,10 +79,10 @@ Shader "Stage8F/LookDev"
                 float beadMask;
                 float3 beadN;
                 float beadCoat;
-                Stage8EvalRainBeads(posWS * 1.45, wn, _Stage8Wetness * closeDetail, _Stage8RainFlowTime, 1.05, beadMask, beadN, beadCoat);
-                litN = lerp(wn, beadN, beadMask);
-                rough = lerp(rough, 0.03, beadMask * 0.94);
-                clearCoat = max(beadCoat, _Stage8Wetness * 0.25);
+                Stage8EvalRainBeads(posWS * 1.45, wn, _Stage8Wetness * closeDetail, _Stage8RainFlowTime, 0.95, beadMask, beadN, beadCoat);
+                litN = lerp(wn, beadN, beadMask * closeDetail);
+                rough = lerp(rough, 0.12, beadMask * 0.85 * closeDetail);
+                clearCoat = max(beadCoat * 0.58 * closeDetail, _Stage8Wetness * 0.25);
             }
 
             // Neutral MidGrey18 balls keep achromatic diffuse & skip Purkinje blue shift for V3b shadow color-cast check

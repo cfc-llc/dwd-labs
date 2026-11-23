@@ -107,9 +107,13 @@ Shader "Stage8F/Water"
                 UNITY_TRANSFER_INSTANCE_ID(input, o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 float3 wp = TransformObjectToWorld(input.positionOS.xyz);
+                float isRainV = step(0.5, _Stage8WeatherMode) * step(_Stage8WeatherMode, 1.5);
+                float swellAmp = lerp(0.025, 0.065, isRainV) * _WaveScale;
                 float t = _Time.y;
-                float2 vh = Stage8Hash22((int2)floor(wp.xz * 2.0 + 0.5), 701u);
-                float w = ((vh.x - 0.5) * 0.16 + sin(dot(wp.xz, float2(1.35, 0.92)) + t * 0.9 + vh.y * 6.2831) * 0.045) * _WaveScale;
+                float w1 = sin(dot(wp.xz, float2(0.42, 0.28)) + t * 1.15);
+                float w2 = sin(dot(wp.xz, float2(-0.31, 0.49)) - t * 0.92);
+                float w3 = sin(dot(wp.xz, float2(0.67, -0.37)) + t * 1.48);
+                float w = (w1 * 0.50 + w2 * 0.32 + w3 * 0.18) * swellAmp;
                 wp.y += w * saturate(1.0 - input.uv1.z);
                 o.posWS = wp;
                 o.normalWS = TransformObjectToWorldNormal(input.normalOS);
@@ -133,14 +137,19 @@ Shader "Stage8F/Water"
                 float waterEyeZ = LinearEyeDepth(input.positionCS.z, _ZBufferParams);
                 float waterDepthM = max(0.0, sceneEyeZ - waterEyeZ);
 
-                // Multi-directional rotated Low-Poly wave normals (ZERO horizontal periodic stripe pattern!)
-                float t = _Time.y * 0.55;
-                float2 d1 = float2(0.47, 0.31), d2 = float2(-0.38, 0.52), d3 = float2(0.68, -0.44);
+                // Coherent Low-Poly multi-directional wave normals (zero aluminum-foil facet contrast)
+                float isNoon = step(_Stage8WeatherMode, 0.5);
+                float isAurora = step(1.5, _Stage8WeatherMode);
+                float isRain = saturate(1.0 - isNoon - isAurora);
+                float chopScale = lerp(0.85, 2.25, isRain) * _WaveScale;
+                float t = _Time.y * lerp(0.55, 0.95, isRain);
+                float2 d1 = float2(0.42, 0.28), d2 = float2(-0.31, 0.49), d3 = float2(0.67, -0.37), d4 = float2(-0.54, -0.46);
                 float2 wGrad = (
-                    d1 * cos(dot(posWS.xz, d1) * 1.4 + t) * 0.008 +
-                    d2 * cos(dot(posWS.xz, d2) * 1.9 - t * 1.1) * 0.006 +
-                    d3 * cos(dot(posWS.xz, d3) * 2.6 + t * 0.8) * 0.004
-                ) * _WaveScale * (1.0 - smoothstep(25.0, 145.0, viewDist) * 0.5);
+                    d1 * cos(dot(posWS.xz, d1) * 1.1 + t * 1.15) * 0.012 +
+                    d2 * cos(dot(posWS.xz, d2) * 1.6 - t * 0.92) * 0.009 +
+                    d3 * cos(dot(posWS.xz, d3) * 2.3 + t * 1.48) * 0.006 +
+                    d4 * cos(dot(posWS.xz, d4) * 3.4 - t * 1.85) * 0.0045 * isRain
+                ) * chopScale * (1.0 - smoothstep(30.0, 160.0, viewDist) * 0.45);
 
                 float shelter = Stage8SampleRainShelter(posWS);
                 float rippleVis = max(saturate(_Stage8RainIntensity) * _Stage8RainMotionActive, _Stage8PuddleLevel * 0.34) * (1.0 - shelter * 0.9);
@@ -150,56 +159,63 @@ Shader "Stage8F/Water"
                 float3 flatN = dot(rawCross, rawCross) > 1e-10 ? normalize(rawCross) : float3(0.0, 1.0, 0.0);
                 if (flatN.y < 0.0) flatN = -flatN;
                 float3 wn = normalize(float3(-(wGrad.x + rGrad.x), 1.0, -(wGrad.y + rGrad.y)));
-                wn = normalize(lerp(wn, flatN, 0.82));
+                wn = normalize(lerp(wn, flatN, 0.10));
 
                 // Refracted lakebed from SceneColor with depth-scaled distortion
                 float refractStrength = saturate(waterDepthM * 0.45) * 0.014;
                 float2 refractUV = saturate(screenUV + float2(wn.x, wn.z) * refractStrength);
                 float3 bedCol = SampleSceneColor(refractUV);
 
-                // Optical Beer-Lambert oasis turquoise depth volume scattering using true vertical depth
+                // Physical shallow-water refractive wave caustics in sunlit Noon
                 float vertDepthM = waterDepthM * max(0.25, abs(viewDir.y));
-                float absorbT = 1.0 - exp(-vertDepthM / max(2.4, _AbsorptionDist));
+                float2 cP = posWS.xz * 0.55 + float2(t * 0.18, -t * 0.14);
+                float cWave1 = sin(dot(cP, float2(1.4, 0.9)) + sin(cP.y * 1.7));
+                float cWave2 = cos(dot(cP, float2(-1.1, 1.5)) + cos(cP.x * 1.6));
+                float caustic = pow(saturate(1.0 - abs(cWave1 + cWave2) * 0.5), 4.0);
+                float shallowFade = smoothstep(0.05, 0.35, vertDepthM) * exp(-vertDepthM * 0.72);
                 Light sun = GetMainLight(TransformWorldToShadowCoord(posWS));
-                float lightScale = saturate(dot(float3(0, 1, 0), normalize(sun.direction)) * 0.55 + 0.45) * lerp(0.55, 1.0, sun.shadowAttenuation);
-                float isNoon = step(_Stage8WeatherMode, 0.5);
-                float isAurora = step(1.5, _Stage8WeatherMode);
-                float facetTint = saturate(0.78 + 0.44 * (flatN.x * 2.6 - flatN.z * 2.0));
-                float3 shallowGem = lerp(float3(0.025, 0.20, 0.24), float3(0.015, 0.44, 0.48), isNoon);
-                float3 deepGem = lerp(float3(0.005, 0.06, 0.12), float3(0.004, 0.12, 0.25), isNoon);
-                float3 scatterCol = lerp(shallowGem, deepGem, absorbT) * facetTint * (sun.color * lightScale * lerp(0.45, 0.90, isNoon) + 0.07 * isNoon + 0.035);
-                float3 refracted = lerp(bedCol * float3(0.82, 0.96, 0.98), scatterCol, saturate(absorbT * 0.80));
+                bedCol *= 1.0 + caustic * shallowFade * isNoon * sun.shadowAttenuation * 0.48;
 
-                // Real Sky + Terrain + Mesas + Aurora planar reflection (ZERO fake painted sun disc!)
-                float3 reflCol = _ShallowAbsorption.rgb * 0.25;
+                // Pure physical Beer-Lambert bed absorption + real irradiance water-volume scattering (zero hardcoded blue)
+                float3 transmittance = exp(-vertDepthM * float3(0.68, 0.24, 0.17));
+                float lightScale = saturate(dot(float3(0, 1, 0), normalize(sun.direction)) * 0.55 + 0.45) * lerp(0.55, 1.0, sun.shadowAttenuation);
+                float3 skyAmb = SampleSH(float3(0.0, 1.0, 0.0));
+                float3 waterIrradiance = max(sun.color * lightScale * 0.85 + skyAmb * 0.90, float3(0.015, 0.015, 0.015));
+                float3 waterVolCoeff = lerp(float3(0.018, 0.054, 0.068), float3(0.022, 0.026, 0.030), isRain);
+                float3 scatterCol = waterVolCoeff * waterIrradiance * (1.0 - transmittance);
+                float3 refracted = bedCol * transmittance + scatterCol;
+
+                // Real Sky + Terrain + Mesas + Aurora planar reflection (depth-damped perturbation eliminates clipped shore sky leak!)
+                float3 reflCol = skyAmb * 0.45;
                 if (_Stage8PlanarValid > 0.5)
                 {
-                    float3 perturbedWS = posWS + float3(wn.x * 2.4, 0.0, wn.z * 2.4);
+                    float reflPerturb = lerp(0.12, 1.15, saturate(vertDepthM * 0.55));
+                    float3 perturbedWS = posWS + float3(wn.x * reflPerturb, 0.0, wn.z * reflPerturb);
                     float4 rClip = mul(_Stage8PlanarVP, float4(perturbedWS, 1.0));
                     float2 rUV = saturate(rClip.xy / max(rClip.w, 1e-4) * 0.5 + 0.5);
                     reflCol = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, rUV).rgb * _ReflBoost;
                 }
 
-                // Schlick Fresnel F0 = 0.03 (clear optical turquoise depth + crisp low-poly sky/aurora reflections)
+                // Schlick Fresnel F0 = 0.025 damped cleanly across very shallow shoreline rim
                 float NoV = saturate(dot(wn, viewDir));
-                float fresnel = 0.03 + 0.78 * pow(1.0 - NoV, 4.6);
-                float isRain = step(0.5, _Stage8WeatherMode) * (1.0 - isAurora);
-                fresnel = lerp(fresnel, saturate(max(fresnel, 0.22)), isRain);
-                fresnel = lerp(fresnel, saturate(max(fresnel, 0.36) * 1.25), isAurora);
-                reflCol *= lerp(1.0, 1.75, isAurora);
+                float shoreReflFade = smoothstep(0.025, 0.34, vertDepthM);
+                float fresnel = (0.025 + 0.82 * pow(1.0 - NoV, 4.8)) * shoreReflFade;
+                fresnel = lerp(fresnel, saturate(max(fresnel, 0.22) * shoreReflFade), isRain);
+                fresnel = lerp(fresnel, saturate(max(fresnel, 0.34) * 1.22 * shoreReflFade), isAurora);
+                reflCol *= lerp(1.0, 1.38, isAurora);
 
-                // Tight physical sunlight glints ONLY in sunny Noon (zero specular solar disc in rain!)
+                // Tight physical sunlight glints ONLY in sunny Noon / subtle Aurora glint (STRICTLY ZERO solar disc in Rain!)
                 float sunSpec = 0.0;
                 if (_Stage8WeatherMode < 0.5 || _Stage8WeatherMode > 1.5)
                 {
                     float3 hVec = normalize(sun.direction + viewDir);
-                    float glintPow = _Stage8WeatherMode < 0.5 ? 240.0 : 90.0;
-                    float glintAmp = _Stage8WeatherMode < 0.5 ? 1.10 : 0.10;
+                    float glintPow = _Stage8WeatherMode < 0.5 ? 260.0 : 120.0;
+                    float glintAmp = _Stage8WeatherMode < 0.5 ? 0.95 : 0.04;
                     sunSpec = pow(saturate(dot(wn, hVec)), glintPow) * sun.shadowAttenuation * glintAmp;
                 }
 
-                // Subtle shore fade eliminating any hard water-to-sand brick wall seam
-                float shoreAlpha = smoothstep(0.015, 0.16, vertDepthM) * smoothstep(0.0, 0.18, input.maskB.y);
+                // Smooth shore fade eliminating any hard water-to-sand brick wall seam
+                float shoreAlpha = smoothstep(0.012, 0.14, vertDepthM) * smoothstep(0.0, 0.16, input.maskB.y);
                 float3 finalCol = lerp(refracted, reflCol, fresnel) + sun.color * sunSpec;
 
                 return half4(max(finalCol, 0.0), saturate(shoreAlpha));

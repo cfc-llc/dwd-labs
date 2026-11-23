@@ -174,12 +174,11 @@ public static class Stage8FGeometryTools
     }
 
     /// <summary>
-    /// Watertight rock bevel / edge-wear / crevice AO + optional mesa top low-poly relief.
-    /// Encodes TEXCOORD1 = (edgeWear, creviceAO, heightNorm, seed).
+    /// Watertight 1-segment geometric rock chamfer + apex corner truncation + non-radial conforming mesa top relief.
+    /// Encodes TEXCOORD1 = (edgeWear, creviceAO, heightNorm, rockSeed).
     /// </summary>
     public static Mesh BuildChamferedRockMesh(Stage8FGlbData.MeshData rawMesh, string unityName, bool applyTopRelief, float rockSeed)
     {
-        // Merge welded vertices across all primitives so bevel + adjacency crosses material seams cleanly without cracking.
         var wPos = new List<Vector3>();
         var wMap = new Dictionary<WeldKey, int>();
         var triList = new List<(int w0, int w1, int w2, int sub, Color c0, Color c1, Color c2, Vector2 uv0, Vector2 uv1, Vector2 uv2)>();
@@ -221,12 +220,110 @@ public static class Stage8FGeometryTools
         }
 
         if (triList.Count == 0) return BuildRawGlbMesh(rawMesh, unityName, false, true);
-
         float heightSpan = Mathf.Max(0.25f, maxY - minY);
+
+        // Conforming top subdivision + restrained non-radial undulations / shallow drainage grooves
+        if (applyTopRelief)
+        {
+            var splitEdgeMid = new Dictionary<ulong, int>();
+            var needTopSplit = new bool[triList.Count];
+            var splitEdgeSet = new HashSet<ulong>();
+            for (int ti = 0; ti < triList.Count; ti++)
+            {
+                var tr = triList[ti];
+                Vector3 p0 = wPos[tr.w0], p1 = wPos[tr.w1], p2 = wPos[tr.w2];
+                Vector3 fn = Vector3.Cross(p1 - p0, p2 - p0).normalized;
+                float avgH = ((p0.y + p1.y + p2.y) / 3f - minY) / heightSpan;
+                float area = Vector3.Cross(p1 - p0, p2 - p0).magnitude * 0.5f;
+                if (fn.y > 0.68f && avgH > 0.72f && area > 12f)
+                {
+                    needTopSplit[ti] = true;
+                    splitEdgeSet.Add(WeldEdgeKey(tr.w0, tr.w1));
+                    splitEdgeSet.Add(WeldEdgeKey(tr.w1, tr.w2));
+                    splitEdgeSet.Add(WeldEdgeKey(tr.w2, tr.w0));
+                }
+            }
+
+            if (splitEdgeSet.Count > 0)
+            {
+                int GetOrAddMid(int a, int b)
+                {
+                    ulong ek = WeldEdgeKey(a, b);
+                    if (splitEdgeMid.TryGetValue(ek, out int id)) return id;
+                    id = wPos.Count;
+                    wPos.Add(0.5f * (wPos[a] + wPos[b]));
+                    splitEdgeMid[ek] = id;
+                    return id;
+                }
+
+                var subTris = new List<(int w0, int w1, int w2, int sub, Color c0, Color c1, Color c2, Vector2 uv0, Vector2 uv1, Vector2 uv2)>(triList.Count * 2);
+                for (int ti = 0; ti < triList.Count; ti++)
+                {
+                    var tr = triList[ti];
+                    bool e01 = splitEdgeSet.Contains(WeldEdgeKey(tr.w0, tr.w1));
+                    bool e12 = splitEdgeSet.Contains(WeldEdgeKey(tr.w1, tr.w2));
+                    bool e20 = splitEdgeSet.Contains(WeldEdgeKey(tr.w2, tr.w0));
+                    int sc = (e01 ? 1 : 0) + (e12 ? 1 : 0) + (e20 ? 1 : 0);
+                    if (sc == 0) { subTris.Add(tr); continue; }
+
+                    int m01 = e01 ? GetOrAddMid(tr.w0, tr.w1) : -1;
+                    int m12 = e12 ? GetOrAddMid(tr.w1, tr.w2) : -1;
+                    int m20 = e20 ? GetOrAddMid(tr.w2, tr.w0) : -1;
+                    Color c01 = Color.Lerp(tr.c0, tr.c1, 0.5f), c12 = Color.Lerp(tr.c1, tr.c2, 0.5f), c20 = Color.Lerp(tr.c2, tr.c0, 0.5f);
+                    Vector2 u01 = Vector2.Lerp(tr.uv0, tr.uv1, 0.5f), u12 = Vector2.Lerp(tr.uv1, tr.uv2, 0.5f), u20 = Vector2.Lerp(tr.uv2, tr.uv0, 0.5f);
+
+                    if (needTopSplit[ti] || sc >= 3)
+                    {
+                        m01 = GetOrAddMid(tr.w0, tr.w1); m12 = GetOrAddMid(tr.w1, tr.w2); m20 = GetOrAddMid(tr.w2, tr.w0);
+                        subTris.Add((tr.w0, m01, m20, tr.sub, tr.c0, c01, c20, tr.uv0, u01, u20));
+                        subTris.Add((m01, tr.w1, m12, tr.sub, c01, tr.c1, c12, u01, tr.uv1, u12));
+                        subTris.Add((m20, m12, tr.w2, tr.sub, c20, c12, tr.c2, u20, u12, tr.uv2));
+                        subTris.Add((m01, m12, m20, tr.sub, c01, c12, c20, u01, u12, u20));
+                    }
+                    else if (sc == 1)
+                    {
+                        if (e01) { subTris.Add((tr.w0, m01, tr.w2, tr.sub, tr.c0, c01, tr.c2, tr.uv0, u01, tr.uv2)); subTris.Add((m01, tr.w1, tr.w2, tr.sub, c01, tr.c1, tr.c2, u01, tr.uv1, tr.uv2)); }
+                        else if (e12) { subTris.Add((tr.w0, tr.w1, m12, tr.sub, tr.c0, tr.c1, c12, tr.uv0, tr.uv1, u12)); subTris.Add((tr.w0, m12, tr.w2, tr.sub, tr.c0, c12, tr.c2, tr.uv0, u12, tr.uv2)); }
+                        else { subTris.Add((tr.w0, tr.w1, m20, tr.sub, tr.c0, tr.c1, c20, tr.uv0, tr.uv1, u20)); subTris.Add((m20, tr.w1, tr.w2, tr.sub, c20, tr.c1, tr.c2, u20, tr.uv1, tr.uv2)); }
+                    }
+                    else
+                    {
+                        if (!e12) { subTris.Add((tr.w0, m01, m20, tr.sub, tr.c0, c01, c20, tr.uv0, u01, u20)); subTris.Add((m01, tr.w1, tr.w2, tr.sub, c01, tr.c1, tr.c2, u01, tr.uv1, tr.uv2)); subTris.Add((m01, tr.w2, m20, tr.sub, c01, tr.c2, c20, u01, tr.uv2, u20)); }
+                        else if (!e20) { subTris.Add((tr.w1, m12, m01, tr.sub, tr.c1, c12, c01, tr.uv1, u12, u01)); subTris.Add((m12, tr.w2, tr.w0, tr.sub, c12, tr.c2, tr.c0, u12, tr.uv2, tr.uv0)); subTris.Add((m12, tr.w0, m01, tr.sub, c12, tr.c0, c01, u12, tr.uv0, u01)); }
+                        else { subTris.Add((tr.w2, m20, m12, tr.sub, tr.c2, c20, c12, tr.uv2, u20, u12)); subTris.Add((m20, tr.w0, tr.w1, tr.sub, c20, tr.c0, tr.c1, u20, tr.uv0, tr.uv1)); subTris.Add((m20, tr.w1, m12, tr.sub, c20, tr.c1, c12, u20, tr.uv1, u12)); }
+                    }
+                }
+                triList = subTris;
+
+                // Displace strictly interior flat-top vertices with gentle non-radial undulating gullies
+                var vertMinNy = new float[wPos.Count];
+                for (int i = 0; i < vertMinNy.Length; i++) vertMinNy[i] = 1f;
+                foreach (var tr in triList)
+                {
+                    Vector3 fn = Vector3.Cross(wPos[tr.w1] - wPos[tr.w0], wPos[tr.w2] - wPos[tr.w0]).normalized;
+                    if (fn.y < vertMinNy[tr.w0]) vertMinNy[tr.w0] = fn.y;
+                    if (fn.y < vertMinNy[tr.w1]) vertMinNy[tr.w1] = fn.y;
+                    if (fn.y < vertMinNy[tr.w2]) vertMinNy[tr.w2] = fn.y;
+                }
+                for (int wi = 0; wi < wPos.Count; wi++)
+                {
+                    float hn = (wPos[wi].y - minY) / heightSpan;
+                    if (vertMinNy[wi] > 0.62f && hn > 0.72f)
+                    {
+                        Vector3 p = wPos[wi];
+                        float f1 = RockMicroRelief(p * 0.45f, rockSeed);
+                        float gully = -Mathf.Abs(Mathf.Sin(p.x * 0.085f + p.z * 0.062f + rockSeed * 1.4f)) * 0.25f;
+                        p.y += (f1 * 0.34f + gully) * Mathf.Clamp(heightSpan * 0.025f, 0.22f, 1.0f);
+                        wPos[wi] = p;
+                    }
+                }
+            }
+        }
+
+        // Compute normals and watertight edge adjacency across final triList
         var triNormals = new Vector3[triList.Count];
         var vertNormals = new Vector3[wPos.Count];
-        var adjEdgeNorms = new Dictionary<ulong, List<Vector3>>();
-
+        var edgeAdj = new Dictionary<ulong, List<(int ti, int sub, int va, int vb)>>();
         for (int ti = 0; ti < triList.Count; ti++)
         {
             var tr = triList[ti];
@@ -234,49 +331,48 @@ public static class Stage8FGeometryTools
             Vector3 fn = Vector3.Cross(p1 - p0, p2 - p0).normalized;
             if (fn.sqrMagnitude < 1e-6f) fn = Vector3.up;
             triNormals[ti] = fn;
-            vertNormals[tr.w0] += fn;
-            vertNormals[tr.w1] += fn;
-            vertNormals[tr.w2] += fn;
+            vertNormals[tr.w0] += fn; vertNormals[tr.w1] += fn; vertNormals[tr.w2] += fn;
 
-            AddEdgeNormal(adjEdgeNorms, tr.w0, tr.w1, fn);
-            AddEdgeNormal(adjEdgeNorms, tr.w1, tr.w2, fn);
-            AddEdgeNormal(adjEdgeNorms, tr.w2, tr.w0, fn);
+            AddHalfEdge(edgeAdj, tr.w0, tr.w1, ti, tr.sub);
+            AddHalfEdge(edgeAdj, tr.w1, tr.w2, ti, tr.sub);
+            AddHalfEdge(edgeAdj, tr.w2, tr.w0, ti, tr.sub);
         }
 
-        var vertEdgeWear = new float[wPos.Count];
-        var vertCreviceAo = new float[wPos.Count];
         for (int wi = 0; wi < wPos.Count; wi++)
             vertNormals[wi] = vertNormals[wi].sqrMagnitude > 1e-6f ? vertNormals[wi].normalized : Vector3.up;
 
-        // Measure local sharpness / convexity for corner truncation + edge wear
+        var vertManifold = new bool[wPos.Count];
+        for (int wi = 0; wi < wPos.Count; wi++) vertManifold[wi] = true;
         var sumSharp = new float[wPos.Count];
         var sumConcave = new float[wPos.Count];
         var edgeCount = new int[wPos.Count];
 
-        foreach (var kv in adjEdgeNorms)
+        foreach (var kv in edgeAdj)
         {
-            if (kv.Value.Count < 2) continue;
-            int a = (int)(kv.Key >> 32);
-            int b = (int)(kv.Key & 0xffffffff);
-            Vector3 n0 = kv.Value[0];
-            Vector3 n1 = kv.Value[1];
+            int a = (int)(kv.Key >> 32), b = (int)(kv.Key & 0xffffffff);
+            if (kv.Value.Count != 2)
+            {
+                vertManifold[a] = false;
+                vertManifold[b] = false;
+                continue;
+            }
+            Vector3 n0 = triNormals[kv.Value[0].ti];
+            Vector3 n1 = triNormals[kv.Value[1].ti];
             float d = Mathf.Clamp(Vector3.Dot(n0, n1), -1f, 1f);
-            float sharp = Mathf.Clamp01((0.82f - d) / 0.95f);
-            Vector3 midPos = 0.5f * (wPos[a] + wPos[b]);
+            float sharp = Mathf.Clamp01((0.86f - d) / 0.92f);
             Vector3 avgN = (n0 + n1).normalized;
-            // Concave vs convex check against neighbor edge direction
-            Vector3 edgeVec = (wPos[b] - wPos[a]).normalized;
-            float convexIndicator = Vector3.Dot(wPos[b] - wPos[a], avgN);
             sumSharp[a] += sharp; sumSharp[b] += sharp;
             edgeCount[a]++; edgeCount[b]++;
-
-            // Crevice when dihedral sharp & protected from sun (side/underneath or inner corner)
             float inner = sharp * Mathf.Clamp01(0.65f - avgN.y * 0.5f);
             sumConcave[a] += inner; sumConcave[b] += inner;
         }
 
-        // Subtle watertight chamfer displacement along smoothed inward/upward normal + low-poly mesa cap relief
-        var displacedPos = new Vector3[wPos.Count];
+        var vertEdgeWear = new float[wPos.Count];
+        var vertCreviceAo = new float[wPos.Count];
+        var vertBevelAmt = new float[wPos.Count];
+        float groundTol = minY + Mathf.Min(0.28f, heightSpan * 0.08f);
+        float maxBevelWorld = Mathf.Clamp(heightSpan * 0.055f, 0.18f, 1.15f);
+
         for (int wi = 0; wi < wPos.Count; wi++)
         {
             float hn = Mathf.Clamp01((wPos[wi].y - minY) / heightSpan);
@@ -284,22 +380,38 @@ public static class Stage8FGeometryTools
             float concave = edgeCount[wi] > 0 ? Mathf.Clamp01(sumConcave[wi] / edgeCount[wi] * 1.1f) : 0f;
             vertEdgeWear[wi] = Mathf.Clamp01(sharp * 0.85f + (hn > 0.72f ? 0.18f : 0f));
             vertCreviceAo[wi] = Mathf.Clamp01(concave * 0.65f + (1f - hn) * 0.25f);
-
-            Vector3 p = wPos[wi];
-            // Very gentle corner truncation (strictly <= 0.18m scaled by object size so silhouettes stay faithful to Blender Part A)
-            float bevelMag = Mathf.Min(0.16f, heightSpan * 0.012f) * sharp;
-            if (p.y > minY + 0.15f)
-                p -= vertNormals[wi] * bevelMag;
-
-            if (applyTopRelief && hn > 0.76f)
-            {
-                float ridge = Mathf.Sin(p.x * 0.11f + rockSeed * 2.1f) * Mathf.Cos(p.z * 0.09f - rockSeed);
-                p.y += ridge * Mathf.Clamp(heightSpan * 0.025f, 0.2f, 0.85f) * Mathf.Clamp01((hn - 0.76f) / 0.24f);
-            }
-            displacedPos[wi] = p;
+            vertBevelAmt[wi] = (vertManifold[wi] && wPos[wi].y > groundTol && sharp > 0.14f) ? sharp : 0f;
         }
 
-        // Subdivide large horizontal mesa top triangles slightly when applyTopRelief is active
+        // Compute per-face inset vertex positions & emit inset faces, 2-tri edge bevel strips, and CCW vertex truncation fans
+        var triInsetPos = new Vector3[triList.Count, 3];
+        var vertRings = new Dictionary<int, List<(Vector3 pos, float wear, float ao, float h, int sub)>>();
+        for (int ti = 0; ti < triList.Count; ti++)
+        {
+            var tr = triList[ti];
+            int[] ws = { tr.w0, tr.w1, tr.w2 };
+            Vector3 cen = (wPos[tr.w0] + wPos[tr.w1] + wPos[tr.w2]) / 3f;
+            for (int k = 0; k < 3; k++)
+            {
+                int wId = ws[k];
+                Vector3 p = wPos[wId];
+                float sh = vertBevelAmt[wId];
+                if (sh > 0f)
+                {
+                    Vector3 dCen = cen - p;
+                    float dist = dCen.magnitude;
+                    float step = Mathf.Min(maxBevelWorld * sh, dist * 0.32f);
+                    p += (dist > 1e-5f ? dCen / dist : Vector3.zero) * step;
+                }
+                triInsetPos[ti, k] = p;
+                if (sh > 0f)
+                {
+                    if (!vertRings.TryGetValue(wId, out var rList)) { rList = new List<(Vector3, float, float, float, int)>(); vertRings[wId] = rList; }
+                    rList.Add((p, vertEdgeWear[wId], vertCreviceAo[wId], Mathf.Clamp01((p.y - minY) / heightSpan), tr.sub));
+                }
+            }
+        }
+
         var finalTrisPerSub = new List<int>[subIdx];
         for (int s = 0; s < subIdx; s++) finalTrisPerSub[s] = new List<int>();
         var outPos = new List<Vector3>();
@@ -308,55 +420,124 @@ public static class Stage8FGeometryTools
         var outUv0 = new List<Vector2>();
         var outUv1 = new List<Vector4>();
 
-        foreach (var tr in triList)
+        // 1) Original inset faces
+        for (int ti = 0; ti < triList.Count; ti++)
         {
-            Vector3 p0 = displacedPos[tr.w0], p1 = displacedPos[tr.w1], p2 = displacedPos[tr.w2];
-            Vector3 fn = Vector3.Cross(p1 - p0, p2 - p0).normalized;
-            if (fn.sqrMagnitude < 1e-6f) fn = Vector3.up;
+            var tr = triList[ti];
+            Vector3 p0 = triInsetPos[ti, 0], p1 = triInsetPos[ti, 1], p2 = triInsetPos[ti, 2];
+            float h0 = Mathf.Clamp01((p0.y - minY) / heightSpan);
+            float h1 = Mathf.Clamp01((p1.y - minY) / heightSpan);
+            float h2 = Mathf.Clamp01((p2.y - minY) / heightSpan);
+            EmitFlatTri(p0, p1, p2, tr.c0, tr.c1, tr.c2, tr.uv0, tr.uv1, tr.uv2,
+                new Vector4(vertEdgeWear[tr.w0], vertCreviceAo[tr.w0], h0, rockSeed),
+                new Vector4(vertEdgeWear[tr.w1], vertCreviceAo[tr.w1], h1, rockSeed),
+                new Vector4(vertEdgeWear[tr.w2], vertCreviceAo[tr.w2], h2, rockSeed),
+                outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[tr.sub]);
+        }
 
-            float h0 = (p0.y - minY) / heightSpan, h1 = (p1.y - minY) / heightSpan, h2 = (p2.y - minY) / heightSpan;
-            float avgH = (h0 + h1 + h2) / 3f;
-            float area = Vector3.Cross(p1 - p0, p2 - p0).magnitude * 0.5f;
+        // Helper to fetch inset vertex in triangle ti corresponding to welded vertex wId
+        Vector3 GetInsetAt(int ti, int wId)
+        {
+            var tr = triList[ti];
+            if (tr.w0 == wId) return triInsetPos[ti, 0];
+            if (tr.w1 == wId) return triInsetPos[ti, 1];
+            return triInsetPos[ti, 2];
+        }
 
-            if (applyTopRelief && fn.y > 0.72f && avgH > 0.78f && area > 28f)
+        // 2) Manifold 2-triangle bevel strips across sharp interior edges
+        foreach (var kv in edgeAdj)
+        {
+            if (kv.Value.Count != 2) continue;
+            var he0 = kv.Value[0];
+            var he1 = kv.Value[1];
+            int u = he0.va, v = he0.vb;
+            if (vertBevelAmt[u] <= 0f && vertBevelAmt[v] <= 0f) continue;
+
+            // Ensure he1 goes opposite (v -> u); if not, swap order logically
+            if (he1.va == u && he1.vb == v) { var tmp = he0; he0 = he1; he1 = tmp; }
+            Vector3 A0 = GetInsetAt(he0.ti, u);
+            Vector3 B0 = GetInsetAt(he0.ti, v);
+            Vector3 A1 = GetInsetAt(he1.ti, u);
+            Vector3 B1 = GetInsetAt(he1.ti, v);
+            if ((A1 - A0).sqrMagnitude < 1e-8f && (B1 - B0).sqrMagnitude < 1e-8f) continue;
+
+            Vector3 expectedN = (triNormals[he0.ti] + triNormals[he1.ti]).normalized;
+            int sm = (triNormals[he0.ti].y >= triNormals[he1.ti].y) ? he0.sub : he1.sub;
+            Vector4 mU = new Vector4(vertEdgeWear[u], vertCreviceAo[u], Mathf.Clamp01((wPos[u].y - minY) / heightSpan), rockSeed);
+            Vector4 mV = new Vector4(vertEdgeWear[v], vertCreviceAo[v], Mathf.Clamp01((wPos[v].y - minY) / heightSpan), rockSeed);
+
+            void EmitOrientedBevelTri(Vector3 q0, Vector3 q1, Vector3 q2, Vector4 v0, Vector4 v1, Vector4 v2)
             {
-                Vector3 m01 = 0.5f * (p0 + p1);
-                Vector3 m12 = 0.5f * (p1 + p2);
-                Vector3 m20 = 0.5f * (p2 + p0);
-                m01.y += RockMicroRelief(m01, rockSeed) * 0.45f;
-                m12.y += RockMicroRelief(m12, rockSeed) * 0.45f;
-                m20.y += RockMicroRelief(m20, rockSeed) * 0.45f;
-
-                Color c01 = Color.Lerp(tr.c0, tr.c1, 0.5f);
-                Color c12 = Color.Lerp(tr.c1, tr.c2, 0.5f);
-                Color c20 = Color.Lerp(tr.c2, tr.c0, 0.5f);
-                Vector2 u01 = Vector2.Lerp(tr.uv0, tr.uv1, 0.5f);
-                Vector2 u12 = Vector2.Lerp(tr.uv1, tr.uv2, 0.5f);
-                Vector2 u20 = Vector2.Lerp(tr.uv2, tr.uv0, 0.5f);
-
-                float e0 = vertEdgeWear[tr.w0], e1 = vertEdgeWear[tr.w1], e2 = vertEdgeWear[tr.w2];
-                float a0 = vertCreviceAo[tr.w0], a1 = vertCreviceAo[tr.w1], a2 = vertCreviceAo[tr.w2];
-
-                EmitFlatTri(p0, m01, m20, tr.c0, c01, c20, tr.uv0, u01, u20,
-                    new Vector4(e0, a0, h0, rockSeed), new Vector4(0.5f*(e0+e1), 0.5f*(a0+a1), 0.5f*(h0+h1), rockSeed), new Vector4(0.5f*(e2+e0), 0.5f*(a2+a0), 0.5f*(h2+h0), rockSeed),
-                    outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[tr.sub]);
-                EmitFlatTri(m01, p1, m12, c01, tr.c1, c12, u01, tr.uv1, u12,
-                    new Vector4(0.5f*(e0+e1), 0.5f*(a0+a1), 0.5f*(h0+h1), rockSeed), new Vector4(e1, a1, h1, rockSeed), new Vector4(0.5f*(e1+e2), 0.5f*(a1+a2), 0.5f*(h1+h2), rockSeed),
-                    outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[tr.sub]);
-                EmitFlatTri(m20, m12, p2, c20, c12, tr.c2, u20, u12, tr.uv2,
-                    new Vector4(0.5f*(e2+e0), 0.5f*(a2+a0), 0.5f*(h2+h0), rockSeed), new Vector4(0.5f*(e1+e2), 0.5f*(a1+a2), 0.5f*(h1+h2), rockSeed), new Vector4(e2, a2, h2, rockSeed),
-                    outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[tr.sub]);
-                EmitFlatTri(m01, m12, m20, c01, c12, c20, u01, u12, u20,
-                    new Vector4(0.5f*(e0+e1), 0.5f*(a0+a1), 0.5f*(h0+h1), rockSeed), new Vector4(0.5f*(e1+e2), 0.5f*(a1+a2), 0.5f*(h1+h2), rockSeed), new Vector4(0.5f*(e2+e0), 0.5f*(a2+a0), 0.5f*(h2+h0), rockSeed),
-                    outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[tr.sub]);
+                Vector3 c = Vector3.Cross(q1 - q0, q2 - q0);
+                if (c.sqrMagnitude < 1e-9f) return;
+                if (Vector3.Dot(c, expectedN) < 0f)
+                {
+                    EmitFlatTri(q0, q2, q1, Color.white, Color.white, Color.white, Vector2.zero, Vector2.zero, Vector2.zero, v0, v2, v1,
+                        outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[sm]);
+                }
+                else
+                {
+                    EmitFlatTri(q0, q1, q2, Color.white, Color.white, Color.white, Vector2.zero, Vector2.zero, Vector2.zero, v0, v1, v2,
+                        outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[sm]);
+                }
             }
-            else
+
+            if ((A1 - A0).sqrMagnitude > 1e-8f)
+                EmitOrientedBevelTri(A0, A1, B1, mU, mU, mV);
+            if ((B1 - B0).sqrMagnitude > 1e-8f)
+                EmitOrientedBevelTri(A0, B1, B0, mU, mV, mV);
+        }
+
+        // 3) Corner truncation flat caps around every chamfered vertex
+        foreach (var kv in vertRings)
+        {
+            int wId = kv.Key;
+            var ring = kv.Value;
+            if (ring.Count < 3) continue;
+            Vector3 nw = vertNormals[wId];
+            Vector3 refAxis = Mathf.Abs(nw.y) < 0.9f ? Vector3.up : Vector3.right;
+            Vector3 B = Vector3.Cross(refAxis, nw).normalized;
+            Vector3 T = Vector3.Cross(nw, B).normalized; // Cross(B, T) == +nw -> increasing atan2(T, B) is CW facing +nw
+
+            Vector3 cen = Vector3.zero;
+            foreach (var r in ring) cen += r.pos;
+            cen /= ring.Count;
+            // Truncate apex subtly inward along vertex normal so sharp pyramids get flat chiselled tips
+            cen -= nw * Mathf.Min(0.08f, maxBevelWorld * 0.25f * vertBevelAmt[wId]);
+
+            ring.Sort((x, y) =>
             {
-                EmitFlatTri(p0, p1, p2, tr.c0, tr.c1, tr.c2, tr.uv0, tr.uv1, tr.uv2,
-                    new Vector4(vertEdgeWear[tr.w0], vertCreviceAo[tr.w0], h0, rockSeed),
-                    new Vector4(vertEdgeWear[tr.w1], vertCreviceAo[tr.w1], h1, rockSeed),
-                    new Vector4(vertEdgeWear[tr.w2], vertCreviceAo[tr.w2], h2, rockSeed),
-                    outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[tr.sub]);
+                float ax = Mathf.Atan2(Vector3.Dot(x.pos - cen, T), Vector3.Dot(x.pos - cen, B));
+                float ay = Mathf.Atan2(Vector3.Dot(y.pos - cen, T), Vector3.Dot(y.pos - cen, B));
+                return ax.CompareTo(ay);
+            });
+
+            var dedup = new List<(Vector3 pos, float wear, float ao, float h, int sub)>(ring.Count);
+            foreach (var r in ring)
+            {
+                if (dedup.Count == 0 || (dedup[dedup.Count - 1].pos - r.pos).sqrMagnitude > 1e-7f)
+                    dedup.Add(r);
+            }
+            if (dedup.Count > 2 && (dedup[0].pos - dedup[dedup.Count - 1].pos).sqrMagnitude <= 1e-7f)
+                dedup.RemoveAt(dedup.Count - 1);
+            if (dedup.Count < 3) continue;
+
+            float ch = Mathf.Clamp01((cen.y - minY) / heightSpan);
+            Vector4 mCen = new Vector4(vertEdgeWear[wId], vertCreviceAo[wId], ch, rockSeed);
+            for (int i = 0; i < dedup.Count; i++)
+            {
+                var pA = dedup[i];
+                var pB = dedup[(i + 1) % dedup.Count];
+                Vector3 cross = Vector3.Cross(pA.pos - cen, pB.pos - cen);
+                if (cross.sqrMagnitude < 1e-9f) continue;
+                Vector4 mA = new Vector4(pA.wear, pA.ao, pA.h, rockSeed);
+                Vector4 mB = new Vector4(pB.wear, pB.ao, pB.h, rockSeed);
+                if (Vector3.Dot(cross, nw) < 0f)
+                    EmitFlatTri(cen, pB.pos, pA.pos, Color.white, Color.white, Color.white, Vector2.zero, Vector2.zero, Vector2.zero, mCen, mB, mA,
+                        outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[pA.sub]);
+                else
+                    EmitFlatTri(cen, pA.pos, pB.pos, Color.white, Color.white, Color.white, Vector2.zero, Vector2.zero, Vector2.zero, mCen, mA, mB,
+                        outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[pA.sub]);
             }
         }
 
@@ -371,6 +552,23 @@ public static class Stage8FGeometryTools
         for (int s = 0; s < subIdx; s++) mesh.SetTriangles(finalTrisPerSub[s], s);
         mesh.RecalculateBounds();
         return mesh;
+    }
+
+    static ulong WeldEdgeKey(int a, int b)
+    {
+        int lo = Mathf.Min(a, b), hi = Mathf.Max(a, b);
+        return ((ulong)(uint)lo << 32) | (uint)hi;
+    }
+
+    static void AddHalfEdge(Dictionary<ulong, List<(int ti, int sub, int va, int vb)>> map, int a, int b, int ti, int sub)
+    {
+        ulong k = WeldEdgeKey(a, b);
+        if (!map.TryGetValue(k, out var list))
+        {
+            list = new List<(int, int, int, int)>(2);
+            map[k] = list;
+        }
+        list.Add((ti, sub, a, b));
     }
 
     static float RockMicroRelief(Vector3 p, float seed)
@@ -451,14 +649,16 @@ public static class Stage8FGeometryTools
             {
                 Vector3 p = prim.positions[i];
                 float hn = Mathf.Clamp01((p.y - minY) / hSpan);
-                if (isBark && p.y < minY + 1.05f)
+                if (isBark && p.y < minY + 1.15f)
                 {
-                    float tRoot = Mathf.Clamp01(1f - (p.y - minY) / 1.05f);
+                    float tRoot = Mathf.Clamp01(1f - (p.y - minY) / 1.15f);
                     float ang = Mathf.Atan2(p.z, p.x);
-                    float lobe = 1.0f + 0.20f * Mathf.Sin(ang * 4.0f + 0.7f);
-                    float flare = 1.0f + 0.34f * Mathf.Pow(tRoot, 1.75f) * lobe;
+                    float lobe = 1.0f + 0.24f * Mathf.Sin(ang * 5.0f + 0.7f);
+                    float flare = 1.0f + 0.56f * Mathf.Pow(tRoot, 1.55f) * lobe;
                     p.x *= flare;
                     p.z *= flare;
+                    if (p.y <= minY + 0.08f)
+                        p.y -= 0.35f; // Root skirt anchors deep below ground mounds even on slopes
                 }
                 Vector3 n = (prim.normals != null && i < prim.normals.Length) ? prim.normals[i] : Vector3.up;
                 Vector3 rel = p - center;
@@ -570,7 +770,49 @@ public static class Stage8FGeometryTools
         mesh.SetUVs(0, uv0);
         mesh.SetUVs(1, uv1);
         mesh.subMeshCount = matOrder.Length;
-        for (int s = 0; s < matOrder.Length; s++) mesh.SetTriangles(subTris[s], s);
+        for (int s = 0; s < matOrder.Length; s++)
+            mesh.SetTriangles(subTris[s], s);
+        mesh.RecalculateBounds();
+        return mesh;
+    }
+
+    public static Mesh BuildTerrainConformingRoadMesh(Stage8FGlbData.MeshData rawRoad, Stage8FTerrainAndScatter.SpatialTriGridXZ terrainSampler)
+    {
+        var trackGrid = new Stage8FTerrainAndScatter.SpatialTriGridXZ(10f);
+        if (rawRoad.primitives.Count > 0)
+        {
+            var tp = rawRoad.primitives[0];
+            trackGrid.AddMesh(tp.positions, tp.indices, Matrix4x4.identity);
+        }
+
+        var mesh = BuildRawGlbMesh(rawRoad, "Road_Network_Fixed", fixOpenSheetWinding: true, flatFacet: false);
+        var verts = mesh.vertices;
+        var trackTris = mesh.GetTriangles(0);
+        var trackSet = new HashSet<int>(trackTris);
+
+        for (int i = 0; i < verts.Length; i++)
+        {
+            Vector3 p = verts[i];
+            float dTrack = trackGrid.MinDistXZ(p.x, p.z, 2.5f);
+            float baseGroundY = p.y;
+            if (terrainSampler != null && terrainSampler.SampleHeight(p.x, p.z, out float gy, out _))
+                baseGroundY = gy;
+
+            if (trackSet.Contains(i) || dTrack < 0.08f)
+            {
+                // Keep driving track cleanly flush above ground with zero sub-road light leaks
+                p.y = baseGroundY + 0.042f;
+            }
+            else
+            {
+                // Tuck outer curb edges gently below adjacent sculpted desert shoulders for semi-buried blend
+                float outerT = Mathf.Clamp01((dTrack - 0.08f) / 0.85f);
+                p.y = baseGroundY + Mathf.Lerp(0.042f, -0.10f, outerT);
+            }
+            verts[i] = p;
+        }
+        mesh.SetVertices(verts);
+        mesh.RecalculateNormals();
         mesh.RecalculateBounds();
         return mesh;
     }

@@ -318,11 +318,13 @@ public static class Stage8FBuilder
         Stage8FTerrainAndScatter.BakeRoadSoilMaskPng(rawScene, $"{Stage8FGeometryTools.GenDir}/road_soil_mask.png", out Vector4 roadRect);
         Stage8FTerrainAndScatter.BakeOasisBiomeMapPng(rawScene, waterGrid, roadGrid, layout, $"{Stage8FGeometryTools.GenDir}/oasis_biome_map.png", out Vector4 biomeRect);
 
-        // 3) Build sculpted terrain & horizon skirt
+        // 3) Build sculpted terrain & horizon skirt (with beach grading, mountain/boulder/tree mounds, road swells & puddle hollows)
         var terrainNode = rawScene.nodes.Find(n => n.name == "Terrain_DesertChassis");
         var puddles = Stage8FTerrainAndScatter.GetCuratedPuddleSpecs();
         Stage8FTerrainAndScatter.BuildSculptedTerrainAndSkirt(
             rawScene.meshes[terrainNode.meshIndex],
+            rawScene.meshes[waterNode.meshIndex],
+            layout,
             waterGrid, roadGrid, heroPos, rigPos,
             ref puddles,
             out Mesh sculptedTerrain,
@@ -332,14 +334,14 @@ public static class Stage8FBuilder
         sculptedTerrain = Stage8FGeometryTools.SaveMeshAsset(sculptedTerrain, $"{Stage8FGeometryTools.MeshDir}/Terrain_DesertChassis_Sculpted.asset");
         horizonSkirt = Stage8FGeometryTools.SaveMeshAsset(horizonSkirt, $"{Stage8FGeometryTools.MeshDir}/Terrain_HorizonSkirt.asset");
 
-        // 4) Subdivide lake water & build 3 curated transparent puddles + fixed Road_Network mesh + clouds + details
+        // 4) Subdivide lake water & build 3 curated transparent puddles + terrain-conforming Road_Network mesh + clouds + details
         var waterSub = Stage8FTerrainAndScatter.BuildSubdividedLakeWaterMesh(rawScene.meshes[waterNode.meshIndex]);
         waterSub = Stage8FGeometryTools.SaveMeshAsset(waterSub, $"{Stage8FGeometryTools.MeshDir}/Lake_WaterPlane_Subdivided.asset");
 
         var puddleMesh = Stage8FTerrainAndScatter.BuildCuratedPuddlesMesh(puddles, sculptedSampler);
         puddleMesh = Stage8FGeometryTools.SaveMeshAsset(puddleMesh, $"{Stage8FGeometryTools.MeshDir}/LowPolyPuddles.asset");
 
-        var roadMesh = Stage8FGeometryTools.BuildRawGlbMesh(rawScene.meshes[roadNode.meshIndex], "Road_Network_Fixed", fixOpenSheetWinding: true, flatFacet: false);
+        var roadMesh = Stage8FGeometryTools.BuildTerrainConformingRoadMesh(rawScene.meshes[roadNode.meshIndex], sculptedSampler);
         roadMesh = Stage8FGeometryTools.SaveMeshAsset(roadMesh, $"{Stage8FGeometryTools.MeshDir}/Road_Network_Fixed.asset");
 
         Stage8FGeometryTools.SaveMeshAsset(Stage8FTerrainAndScatter.BuildCloudCanopyMesh(), $"{Stage8FGeometryTools.MeshDir}/CloudShadowCanopy.asset");
@@ -359,7 +361,7 @@ public static class Stage8FBuilder
 
             bool isRock = mn.StartsWith("Mesa_") || mn.StartsWith("Butte_") || mn.StartsWith("Rock_") ||
                           mn.StartsWith("Hill_") || mn.StartsWith("Ridge_") || mn.StartsWith("Boulder_");
-            bool isMesaCap = mn == "Mesa_Left_Mesh" || mn == "Mesa_Right_Mesh" || mn == "Mesa_MidBack_Mesh";
+            bool isMesaCap = mn.StartsWith("Mesa_") || mn.StartsWith("Butte_") || mn == "Rock_ForeRight_Mesh";
             bool isTree = mn.StartsWith("Tree_");
 
             Mesh outM;
@@ -391,17 +393,19 @@ public static class Stage8FBuilder
             Vector3 up = Stage8FMiniJson.BlenderPosToUnity(bd["pos"]);
             obstacles.Add((new Vector2(up.x, up.z), 3.6f));
         }
+        var treePositions = new List<Vector2>();
         foreach (var fObj in Stage8FMiniJson.AsList(layout["foliage_instances"]))
         {
             var fd = Stage8FMiniJson.AsDict(fObj);
             Vector3 up = Stage8FMiniJson.BlenderPosToUnity(fd["pos"]);
             bool isTreeF = Stage8FMiniJson.AsStr(fd["asset"]).StartsWith("Tree_");
+            if (isTreeF) treePositions.Add(new Vector2(up.x, up.z));
             obstacles.Add((new Vector2(up.x, up.z), isTreeF ? 2.4f : 1.1f));
         }
 
         // 7) Generate scatter & 499 collision-free stress tank transforms snapped onto sculpted terrain
         Stage8FTerrainAndScatter.GenerateScatterAndStressTankTransforms(
-            sculptedSampler, waterGrid, roadGrid, puddles, heroPos, rigPos, obstacles,
+            sculptedSampler, waterGrid, roadGrid, puddles, heroPos, rigPos, obstacles, treePositions,
             out var grassXfs, out var talusXfs, out var microXfs, out var stressXfs);
 
         WriteMatrixListJson($"{Stage8FGeometryTools.GenDir}/oasis_details.json", new Dictionary<string, object>
@@ -645,12 +649,15 @@ public static class Stage8FBuilder
                 nodeObjects[ni].transform.localScale = nd.localScale;
             }
 
-            // Re-ground trees & bushes cleanly onto sculpted terrain
-            if (nd.parentIndex < 0 && (nd.name.StartsWith("Tree_") || nd.name.StartsWith("Bush_") || nd.name.StartsWith("ShoreTuft")))
+            // Re-ground trees, bushes, & scattered boulders cleanly onto sculpted terrain & soil mounds
+            if (nd.parentIndex < 0 && (nd.name.StartsWith("Tree_") || nd.name.StartsWith("Bush_") || nd.name.StartsWith("ShoreTuft") || nd.name.StartsWith("Boulder_Inst_")))
             {
                 Vector3 wp = nodeObjects[ni].transform.position;
                 if (terrainSampler.SampleHeight(wp.x, wp.z, out float gy, out _))
-                    nodeObjects[ni].transform.position = new Vector3(wp.x, gy - 0.05f, wp.z);
+                {
+                    float embed = nd.name.StartsWith("Boulder_Inst_") ? 0.14f : 0.06f;
+                    nodeObjects[ni].transform.position = new Vector3(wp.x, gy - embed, wp.z);
+                }
             }
 
             // Assign processed mesh + Stage8F materials
@@ -694,8 +701,8 @@ public static class Stage8FBuilder
         {
             var heroGo = nodeObjects[heroIdx];
             ctrl.tankRoot = heroGo;
-            ctrl.headlightLeft = CreateTankHeadlight("Headlight_Left", heroGo.transform, new Vector3(-0.88f, 0.96f, -2.28f));
-            ctrl.headlightRight = CreateTankHeadlight("Headlight_Right", heroGo.transform, new Vector3(0.88f, 0.96f, -2.28f));
+            ctrl.headlightLeft = CreateTankHeadlight("Headlight_Left", heroGo.transform, new Vector3(-0.84f, 1.08f, -2.68f));
+            ctrl.headlightRight = CreateTankHeadlight("Headlight_Right", heroGo.transform, new Vector3(0.84f, 1.08f, -2.68f));
         }
 
         // Configure 5-Ball Look-Dev Rig PointLight & Realtime ReflectionProbe
@@ -868,12 +875,12 @@ public static class Stage8FBuilder
         main.duration = 1.6f;
         main.startLifetime = 1.35f;
         main.startSpeed = 24f;
-        main.startSize = 0.048f;
-        main.startColor = new Color(0.88f, 0.93f, 1.0f, 0.85f);
-        main.maxParticles = 3200;
+        main.startSize = 0.022f;
+        main.startColor = new Color(0.78f, 0.84f, 0.90f, 0.42f);
+        main.maxParticles = 3600;
         main.simulationSpace = ParticleSystemSimulationSpace.World;
         var em = ps.emission;
-        em.rateOverTime = 2400f;
+        em.rateOverTime = 2600f;
         var shape = ps.shape;
         shape.shapeType = ParticleSystemShapeType.Box;
         shape.scale = new Vector3(120f, 6f, 115f);
@@ -884,34 +891,34 @@ public static class Stage8FBuilder
         vel.z = new ParticleSystem.MinMaxCurve(1.6f);
         var psr = rainGo.GetComponent<ParticleSystemRenderer>();
         psr.renderMode = ParticleSystemRenderMode.Stretch;
-        psr.velocityScale = 0.085f;
+        psr.velocityScale = 0.065f;
         psr.lengthScale = 0f;
         psr.sharedMaterial = streakMat;
         psr.shadowCastingMode = ShadowCastingMode.Off;
         rainGo.SetActive(false);
         ctrl.rainParticlesGo = rainGo;
 
-        // 2) Ground-flush rain impact splashes mesh (anchored right on ground, zero floating steam cards)
+        // 2) Ground-flush rain impact micro-splashes (lower height + subtle near mist)
         var spPos = new List<Vector3>();
         var spUv = new List<Vector2>();
         var spCol = new List<Color>();
         var spTris = new List<int>();
         var rng = new System.Random(773);
-        for (int i = 0; i < 140; i++)
+        for (int i = 0; i < 220; i++)
         {
-            float wx = Mathf.Lerp(-68f, 68f, (float)rng.NextDouble());
-            float wz = Mathf.Lerp(-76f, 52f, (float)rng.NextDouble());
+            float wx = i < 110 ? Mathf.Lerp(-28f, 60f, (float)rng.NextDouble()) : Mathf.Lerp(-68f, 68f, (float)rng.NextDouble());
+            float wz = i < 110 ? Mathf.Lerp(-76f, -12f, (float)rng.NextDouble()) : Mathf.Lerp(-76f, 52f, (float)rng.NextDouble());
             if (!sampler.SampleHeight(wx, wz, out float gy, out _)) continue;
             gy = Mathf.Max(gy, -1.65f);
-            float w = 0.55f + (float)rng.NextDouble() * 0.65f;
-            float h = 0.24f + (float)rng.NextDouble() * 0.14f;
+            float w = 0.45f + (float)rng.NextDouble() * 0.55f;
+            float h = 0.14f + (float)rng.NextDouble() * 0.09f;
             float yaw = (float)rng.NextDouble() * Mathf.PI;
             Vector3 right = new Vector3(Mathf.Cos(yaw), 0f, Mathf.Sin(yaw)) * (w * 0.5f);
             Vector3 c = new Vector3(wx, gy, wz);
             int o = spPos.Count;
             spPos.Add(c - right); spPos.Add(c + right); spPos.Add(c + right + Vector3.up * h); spPos.Add(c - right + Vector3.up * h);
             spUv.Add(new Vector2(0, 0)); spUv.Add(new Vector2(1, 0)); spUv.Add(new Vector2(1, 1)); spUv.Add(new Vector2(0, 1));
-            Color col = new Color(0.86f, 0.90f, 0.95f, 0.65f);
+            Color col = new Color(0.84f, 0.88f, 0.93f, 0.36f);
             spCol.Add(col); spCol.Add(col); spCol.Add(col); spCol.Add(col);
             spTris.Add(o); spTris.Add(o + 1); spTris.Add(o + 2);
             spTris.Add(o); spTris.Add(o + 2); spTris.Add(o + 3);
@@ -923,28 +930,39 @@ public static class Stage8FBuilder
         spGo.SetActive(false);
         ctrl.rainSplashesGo = spGo;
 
-        // 3) Soft distant rain curtains across canyon mesas
+        // 3) 3 Concentric camera-following soft translucent rain-curtain cylinders (r=18m, 42m, 85m)
         var cPos = new List<Vector3>();
         var cUv = new List<Vector2>();
         var cCol = new List<Color>();
         var cTris = new List<int>();
-        for (int i = 0; i < 14; i++)
+        float[] radii = { 18f, 42f, 85f };
+        float[] uScales = { 2.2f, 4.5f, 8.5f };
+        float[] alphas = { 0.34f, 0.48f, 0.60f };
+        const int segs = 28;
+        const float ch = 58f;
+        for (int ri = 0; ri < radii.Length; ri++)
         {
-            float wx = Mathf.Lerp(-160f, 165f, i / 13f) + ((i % 2 == 0) ? -14f : 14f);
-            float wz = Mathf.Lerp(-25f, 260f, (float)((i * 37) % 14) / 13f);
-            float cw = 95f;
-            float ch = 68f;
-            Vector3 b = new Vector3(wx, -2f, wz);
-            int o = cPos.Count;
-            cPos.Add(b + new Vector3(-cw * 0.5f, 0f, 0f));
-            cPos.Add(b + new Vector3(cw * 0.5f, 0f, 0f));
-            cPos.Add(b + new Vector3(cw * 0.5f, ch, 0f));
-            cPos.Add(b + new Vector3(-cw * 0.5f, ch, 0f));
-            cUv.Add(new Vector2(0, 0)); cUv.Add(new Vector2(1, 0)); cUv.Add(new Vector2(1, 1)); cUv.Add(new Vector2(0, 1));
-            Color cc = new Color(0.8f, 0.86f, 0.94f, 0.72f);
-            cCol.Add(cc); cCol.Add(cc); cCol.Add(cc); cCol.Add(cc);
-            cTris.Add(o); cTris.Add(o + 1); cTris.Add(o + 2);
-            cTris.Add(o); cTris.Add(o + 2); cTris.Add(o + 3);
+            float rad = radii[ri];
+            Color cc = new Color(0.76f, 0.82f, 0.90f, alphas[ri]);
+            int baseV = cPos.Count;
+            for (int si = 0; si <= segs; si++)
+            {
+                float frac = si / (float)segs;
+                float ang = frac * Mathf.PI * 2f;
+                float cx = Mathf.Cos(ang) * rad, cz = Mathf.Sin(ang) * rad;
+                cPos.Add(new Vector3(cx, 0f, cz));
+                cPos.Add(new Vector3(cx + 2.4f, ch, cz + 2.6f)); // wind slant
+                cUv.Add(new Vector2(frac * uScales[ri], 0f));
+                cUv.Add(new Vector2(frac * uScales[ri], 1.4f + ri * 0.4f));
+                cCol.Add(cc); cCol.Add(cc);
+            }
+            for (int si = 0; si < segs; si++)
+            {
+                int b0 = baseV + si * 2;
+                int b1 = b0 + 2;
+                cTris.Add(b0); cTris.Add(b1); cTris.Add(b1 + 1);
+                cTris.Add(b0); cTris.Add(b1 + 1); cTris.Add(b0 + 1);
+            }
         }
         var cMesh = new Mesh { name = "RainCurtains_Mesh" };
         cMesh.SetVertices(cPos); cMesh.SetUVs(0, cUv); cMesh.SetColors(cCol); cMesh.SetTriangles(cTris, 0);
@@ -1170,11 +1188,11 @@ public static class Stage8FBuilder
         var terrainSh = Shader.Find("Stage8F/Terrain");
         void SetupTerrainMat(Material m, float isLakeBed)
         {
-            m.SetColor("_BaseColor", new Color(0.84f, 0.54f, 0.34f));
-            m.SetColor("_DeepSandColor", new Color(0.70f, 0.40f, 0.22f));
-            m.SetColor("_LakeBedColor", new Color(0.45f, 0.37f, 0.26f));
-            m.SetColor("_MossColor", new Color(0.30f, 0.42f, 0.20f));
-            m.SetColor("_LitterColor", new Color(0.35f, 0.29f, 0.19f));
+            m.SetColor("_BaseColor", new Color(0.74f, 0.38f, 0.22f));
+            m.SetColor("_DeepSandColor", new Color(0.56f, 0.25f, 0.14f));
+            m.SetColor("_LakeBedColor", new Color(0.36f, 0.22f, 0.15f));
+            m.SetColor("_MossColor", new Color(0.30f, 0.36f, 0.19f));
+            m.SetColor("_LitterColor", new Color(0.34f, 0.24f, 0.16f));
             m.SetFloat("_IsLakeBed", isLakeBed);
             m.SetFloat("_LakeWaterY", -1.65f);
             m.SetTexture("_SandNormalTex", T("desert_sand_normal.png"));
@@ -1216,9 +1234,9 @@ public static class Stage8FBuilder
         var roadSh = Shader.Find("Stage8F/Road");
         void SetupRoadMat(Material m, float isCurb)
         {
-            m.SetColor("_BaseColor", new Color(0.33f, 0.32f, 0.31f));
-            m.SetColor("_CurbColor", new Color(0.41f, 0.39f, 0.36f));
-            m.SetColor("_DriftSandColor", new Color(0.71f, 0.44f, 0.27f));
+            m.SetColor("_BaseColor", new Color(0.39f, 0.38f, 0.37f));
+            m.SetColor("_CurbColor", new Color(0.43f, 0.41f, 0.39f));
+            m.SetColor("_DriftSandColor", new Color(0.72f, 0.37f, 0.21f));
             m.SetFloat("_IsCurb", isCurb);
             m.SetTexture("_RoadSoilMask", G("road_soil_mask.png"));
             m.SetVector("_RoadSoilRect", roadRect);
@@ -1280,7 +1298,7 @@ public static class Stage8FBuilder
             m.SetFloat("_EmissiveStrength", 1.1f);
             m.SetTexture("_SandPatinaTex", T("desert_sand_patina.png"));
         }
-        dict["Mat_Tank_ArmorOlive"] = CreateOrUpdateMat("Mat_Tank_ArmorOlive", tankSh, m => SetupTankMat(m, new Color(0.31f, 0.34f, 0.22f), 0.18f, 0.62f, 0f));
+        dict["Mat_Tank_ArmorOlive"] = CreateOrUpdateMat("Mat_Tank_ArmorOlive", tankSh, m => SetupTankMat(m, new Color(0.20f, 0.22f, 0.15f), 0.12f, 0.74f, 0f));
         dict["Mat_Tank_DarkMetal"] = CreateOrUpdateMat("Mat_Tank_DarkMetal", tankSh, m => SetupTankMat(m, new Color(0.18f, 0.19f, 0.20f), 0.85f, 0.42f, 0f));
         dict["Mat_Tank_Tracks"] = CreateOrUpdateMat("Mat_Tank_Tracks", tankSh, m => SetupTankMat(m, new Color(0.16f, 0.15f, 0.14f), 0.35f, 0.82f, 0f));
         tankHeadMat = CreateOrUpdateMat("Mat_Tank_Headlight", tankSh, m => SetupTankMat(m, new Color(0.95f, 0.90f, 0.75f), 0.1f, 0.12f, 1f));
@@ -1312,13 +1330,13 @@ public static class Stage8FBuilder
             m.SetFloat("_IOR", 1.52f);
         });
 
-        rainStreakMat = CreateOrUpdateMat("Mat_RainStreak", Shader.Find("Stage8F/RainStreak"), m => m.SetColor("_Tint", new Color(0.82f, 0.89f, 0.98f, 0.48f)));
+        rainStreakMat = CreateOrUpdateMat("Mat_RainStreak", Shader.Find("Stage8F/RainStreak"), m => m.SetColor("_Tint", new Color(0.78f, 0.84f, 0.92f, 0.30f)));
         rainCurtainMat = CreateOrUpdateMat("Mat_RainCurtain", Shader.Find("Stage8F/RainCurtain"), m =>
         {
             m.SetTexture("_MainTex", T("rain_curtain_streaks.png"));
-            m.SetColor("_Tint", new Color(0.62f, 0.70f, 0.78f, 0.24f));
+            m.SetColor("_Tint", new Color(0.64f, 0.71f, 0.78f, 0.22f));
         });
-        rainMistMat = CreateOrUpdateMat("Mat_RainMist", Shader.Find("Stage8F/RainMist"), m => m.SetColor("_Tint", new Color(0.72f, 0.78f, 0.84f, 0.18f)));
+        rainMistMat = CreateOrUpdateMat("Mat_RainMist", Shader.Find("Stage8F/RainMist"), m => m.SetColor("_Tint", new Color(0.68f, 0.74f, 0.80f, 0.14f)));
         cloudShadowMat = CreateOrUpdateMat("Mat_CloudShadow", Shader.Find("Stage8F/CloudShadow"), m => { });
 
         return dict;

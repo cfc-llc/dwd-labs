@@ -8,33 +8,33 @@
       "cz": -58.6,
       "rx": 3,
       "rz": 2.1,
-      "surfaceY": 0.259027,
-      "depth": 0.165
+      "surfaceY": 0.334058,
+      "depth": 0.19
     },
     {
       "id": 1,
       "cx": 35.8,
       "cz": -43.6,
-      "rx": 1.9,
-      "rz": 1.3,
-      "surfaceY": 0.193482,
-      "depth": 0.105
+      "rx": 1.95,
+      "rz": 1.35,
+      "surfaceY": 0.169649,
+      "depth": 0.14
     },
     {
       "id": 2,
       "cx": 40.2,
       "cz": -46.8,
-      "rx": 1.75,
-      "rz": 1.25,
-      "surfaceY": 0.214331,
-      "depth": 0.105
+      "rx": 1.8,
+      "rz": 1.3,
+      "surfaceY": 0.153703,
+      "depth": 0.14
     }
   ],
-  "terrain_verts": 79500,
-  "terrain_tris": 26500,
+  "terrain_verts": 144702,
+  "terrain_tris": 48234,
   "lake_tris": 688,
   "puddle_tris": 99,
-  "grass_count": 380,
+  "grass_count": 563,
   "talus_count": 180,
   "micro_pebble_count": 300,
   "stress_tank_count": 499
