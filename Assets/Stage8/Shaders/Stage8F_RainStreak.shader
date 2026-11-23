@@ -78,9 +78,9 @@ Shader "Stage8F/RainStreak"
                 float2 screenUV = GetNormalizedScreenSpaceUV(i.posCS);
                 float2 refractOffset = float2((i.uv.x - 0.5) * 0.0042, -0.0052) * radial;
                 float3 refractBg = SampleSceneColor(saturate(screenUV + refractOffset));
-                float3 streakCol = lerp(refractBg * 1.15 + _Tint.rgb * 0.07, _Tint.rgb * i.col.rgb, 0.24);
+                float3 streakCol = lerp(refractBg * 1.10 + _Tint.rgb * 0.05, _Tint.rgb * i.col.rgb, 0.20);
 
-                float alpha = radial * i.col.a * _Tint.a * _Stage8RainIntensity * (1.0 - shelter) * groundFade * nearCamFade * farCamFade * 0.33;
+                float alpha = radial * i.col.a * _Tint.a * _Stage8RainIntensity * (1.0 - shelter) * groundFade * nearCamFade * farCamFade * 0.20;
                 if (alpha < 0.002) discard;
                 return half4(max(streakCol, 0.0), alpha);
             }

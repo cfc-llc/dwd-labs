@@ -141,7 +141,7 @@ Shader "Stage8F/VolumetricFog"
                     if (dEm < 24.0)
                     {
                         float attEm = smoothstep(0.35, 1.2, dEm) / (1.0 + dEm * dEm * 0.14);
-                        stepLight += float3(0.45, 0.85, 1.0) * min(attEm * nightStrength * 5.2, 0.9);
+                        stepLight += float3(1.0, 0.74, 0.34) * min(attEm * nightStrength * 5.2, 0.9);
                     }
                 }
 
@@ -153,12 +153,14 @@ Shader "Stage8F/VolumetricFog"
                 if (transmittance < 0.03) break;
             }
 
-            // Distance aerial haze beyond raymarch window (mild horizon blend, keep upper azure/aurora sky crystal clear)
+            // Distance aerial haze beyond raymarch window (feather seamlessly across sky horizon so V4 has zero horizontal band)
             float startHaze = _Stage8GroundFogParams.w;
-            if (sceneDist > startHaze && skyElevationClear > 0.01)
+            float effDist = isSky ? max(sceneDist, 1400.0) : sceneDist;
+            if (effDist > startHaze && skyElevationClear > 0.01)
             {
-                float hazeSpan = max(0.0, sceneDist - startHaze);
-                float skyScale = isSky ? (_Stage8GroundFogColor.a * skyElevationClear * (nightStrength > 0.05 ? 0.25 : 1.0)) : 1.0;
+                float hazeSpan = max(0.0, effDist - startHaze);
+                float skyHBlend = lerp(1.0, _Stage8GroundFogColor.a, smoothstep(0.005, 0.10, max(0.0, rayDir.y)));
+                float skyScale = isSky ? (skyHBlend * skyElevationClear * (nightStrength > 0.05 ? 0.25 : 1.0)) : 1.0;
                 float hazeAlpha = saturate(1.0 - exp(-hazeSpan * _Stage8VolFogParams.x * 1.15)) * skyScale * 0.62;
                 float3 hazeCol = lerp(_Stage8VolFogColor.rgb, _Stage8FogSunColor * 0.45 + _Stage8VolFogColor.rgb * 0.65, saturate(sunCos * 0.5 + 0.5) * 0.35);
                 accumScatter = lerp(accumScatter, hazeCol * (1.0 - transmittance * (1.0 - hazeAlpha)), hazeAlpha);

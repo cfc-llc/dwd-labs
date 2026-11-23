@@ -3,7 +3,7 @@ Shader "Stage8F/RainCurtain"
     Properties
     {
         _MainTex ("Rain Curtain Streaks", 2D) = "white" {}
-        _Tint ("Curtain Color", Color) = (0.62, 0.70, 0.78, 0.24)
+        _Tint ("Curtain Color", Color) = (0.64, 0.71, 0.78, 0.22)
         _ScrollSpeed ("Scroll Speed", Float) = 1.65
     }
     SubShader
@@ -23,6 +23,7 @@ Shader "Stage8F/RainCurtain"
 
             #include "Assets/Stage8/Shaders/Stage8FCommon.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl"
 
             CBUFFER_START(UnityPerMaterial)
                 float4 _MainTex_ST;
@@ -36,6 +37,7 @@ Shader "Stage8F/RainCurtain"
             {
                 float4 posOS : POSITION;
                 float2 uv : TEXCOORD0;
+                float4 uv1 : TEXCOORD1; // x = ring index (0=Near, 1=Mid, 2=Far)
                 float4 color : COLOR;
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
@@ -46,6 +48,7 @@ Shader "Stage8F/RainCurtain"
                 float2 uv : TEXCOORD0;
                 float3 posWS : TEXCOORD1;
                 float4 col : COLOR;
+                float  ringIdx : TEXCOORD2;
                 UNITY_VERTEX_INPUT_INSTANCE_ID
                 UNITY_VERTEX_OUTPUT_STEREO
             };
@@ -58,8 +61,9 @@ Shader "Stage8F/RainCurtain"
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 o.posWS = TransformObjectToWorld(i.posOS.xyz);
                 o.posCS = TransformWorldToHClip(o.posWS);
-                o.uv = TRANSFORM_TEX(i.uv, _MainTex);
+                o.uv = i.uv;
                 o.col = i.color;
+                o.ringIdx = i.uv1.x;
                 return o;
             }
 
@@ -68,27 +72,49 @@ Shader "Stage8F/RainCurtain"
                 UNITY_SETUP_INSTANCE_ID(i);
                 if (_Stage8RainIntensity <= 0.01 || _Stage8RainMotionActive < 0.5) discard;
 
-                float dist = length(GetCameraPositionWS() - i.posWS);
-                float nearFade = smoothstep(4.5, 13.5, dist);
-                float farFade = 1.0 - smoothstep(140.0, 280.0, dist);
+                float3 camPos = GetCameraPositionWS();
+                float3 viewDirW = normalize(camPos - i.posWS);
+                float3 rainUpW = normalize(float3(0.34, 1.0, 0.06));
+                float axisVis = 1.0 - smoothstep(0.68, 0.90, abs(dot(viewDirW, rainUpW)));
+                if (axisVis <= 0.001) discard;
+
                 float shelter = Stage8SampleRainShelter(i.posWS);
+                if (shelter > 0.72) discard;
 
                 float2 screenUV = GetNormalizedScreenSpaceUV(i.posCS);
                 float sceneEye = LinearEyeDepth(SampleSceneDepth(screenUV), _ZBufferParams);
                 float curEye = LinearEyeDepth(i.posCS.z, _ZBufferParams);
-                float depthSoft = saturate((sceneEye - curEye) * 0.14);
+                float dfade = i.ringIdx < 0.5 ? 1.8 : (i.ringIdx < 1.5 ? 3.2 : 6.0);
+                float depthSoft = smoothstep(0.0, dfade, sceneEye - curEye);
+                if (depthSoft <= 0.001) discard;
 
-                float2 suv1 = i.uv * float2(6.0, 1.4) + float2(0.0, _Time.y * _ScrollSpeed);
-                float2 suv2 = i.uv * float2(10.0, 2.2) + float2(0.0, _Time.y * _ScrollSpeed * 1.28);
-                float s1 = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, suv1).r;
-                float s2 = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, suv2).r;
-                float streak = saturate(s1 * 0.62 + s2 * 0.38);
+                float spdA = i.ringIdx < 0.5 ? 1.90 : (i.ringIdx < 1.5 ? 1.35 : 0.85);
+                float spdB = i.ringIdx < 0.5 ? 1.48 : (i.ringIdx < 1.5 ? 1.05 : 0.66);
+                float2 uvA = float2(i.uv.x, i.uv.y - _Stage8RainFlowTime * spdA);
+                float2 uvB = float2(i.uv.x * 1.41 + 0.37, i.uv.y * 1.42 + 0.21 - _Stage8RainFlowTime * spdB);
 
-                float edgeFade = smoothstep(0.0, 0.10, i.uv.y) * smoothstep(1.0, 0.72, i.uv.y);
+                float rPrim = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, uvA).r;
+                float3 texB = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, uvB).rgb;
+                float wP = i.ringIdx < 0.5 ? 1.0 : (i.ringIdx < 1.5 ? 0.65 : 0.30);
+                float wS = i.ringIdx < 0.5 ? 0.35 : (i.ringIdx < 1.5 ? 0.70 : 0.75);
+                float sRaw = rPrim * wP + texB.g * wS;
 
-                float alpha = streak * edgeFade * nearFade * farFade * depthSoft * _Tint.a * _Stage8RainIntensity * i.col.a * (1.0 - shelter * 0.85) * 0.72;
-                if (alpha < 0.003) discard;
-                return half4(_Tint.rgb * i.col.rgb, alpha);
+                float3 bdir = normalize(_Stage8SkyBreakDir);
+                float lit = 0.54 + 0.34 * pow(max(dot(-viewDirW, bdir), 0.0), 2.0) + 0.16 * clamp(dot(normalize(i.posWS - camPos), bdir) * 0.5 + 0.5, 0.0, 1.0);
+                float3 col = i.col.rgb * lit;
+
+                if (i.ringIdx < 0.5 && rPrim > 0.02)
+                {
+                    float slopeU = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, uvA + float2(0.0025, 0.0)).r -
+                                   SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, uvA - float2(0.0025, 0.0)).r;
+                    float2 refrUV = clamp(screenUV + float2(slopeU, -slopeU * 0.25) * 0.006, float2(0.002, 0.002), float2(0.998, 0.998));
+                    float3 bgRefr = SampleSceneColor(refrUV);
+                    col = lerp(bgRefr * 1.04 + col * 0.26, col, clamp(0.42 + 0.26 * rPrim, 0.0, 0.72));
+                }
+
+                float alpha = clamp(sRaw * i.col.a * _Stage8RainIntensity * depthSoft * (1.0 - shelter * 0.85) * axisVis, 0.0, 0.20);
+                if (alpha < 0.002) discard;
+                return half4(max(col, 0.0), alpha);
             }
             ENDHLSL
         }

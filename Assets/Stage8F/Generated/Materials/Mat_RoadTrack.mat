@@ -54,6 +54,6 @@ Material:
     - _BaseColor: {r: 0.39, g: 0.38, b: 0.37, a: 1}
     - _CurbColor: {r: 0.43, g: 0.41, b: 0.39, a: 1}
     - _DriftSandColor: {r: 0.72, g: 0.37, b: 0.21, a: 1}
-    - _RoadSoilRect: {r: -75, g: -95, b: 85, a: 470}
+    - _RoadSoilRect: {r: -140, g: -120, b: 140, a: 160}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

@@ -28,6 +28,9 @@ float _Stage8OptSeamBevel;
 float _Stage8OptHeavyAtmos;
 float3 _Stage8ActiveCamPos;
 float3 _Stage8SkyBreakDir;
+float _Stage8CloudCoverage;
+float _Stage8CloudBreakStrength;
+float4 _Stage8CloudBreakCenterXZ;
 
 void Stage8ApplyPlanarClip(float3 posWS)
 {

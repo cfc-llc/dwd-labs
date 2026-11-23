@@ -14,6 +14,10 @@ public class Stage8Controller : MonoBehaviour
     public Material fogMaterial;
     public Material lakeWaterMaterial;
     public Material puddleMaterial;
+    public Mesh oasisBushMesh;
+    public Material[] oasisBushMaterials;
+    public Mesh aridScrubMesh;
+    public Material[] aridScrubMaterials;
     public Mesh grassMesh;
     public Material grassMaterial;
     public Mesh talusMesh;
@@ -67,6 +71,7 @@ public class Stage8Controller : MonoBehaviour
     static readonly Vector3 NoonSunDir = new Vector3(0.79055f, 0.5225f, -0.3194f).normalized;
     static readonly Vector3 RainSunDir = new Vector3(0.42f, 0.56f, 0.71f).normalized;   // Godot (0.42,0.56,-0.71) -> Unity Z flipped
     static readonly Vector3 AuroraSunDir = new Vector3(-0.74f, 0.54f, -0.40f).normalized; // Godot (-0.74,0.54,0.40) -> Unity Z flipped
+    static readonly Vector3 RainFallDir = new Vector3(-0.34f, -1.0f, -0.06f).normalized; // Godot (-0.34,-1.0,0.06) -> Unity Z flipped
 
     static readonly Matrix4x4[] BatchBuf = new Matrix4x4[500];
 
@@ -132,6 +137,9 @@ public class Stage8Controller : MonoBehaviour
         }
         if (freeCamera != null)
             freeCamera.enabled = (idx == -1);
+        var active = GetActiveCamera();
+        if (active != null)
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", active.transform.position);
     }
 
     public void SetState(string state)
@@ -199,7 +207,7 @@ public class Stage8Controller : MonoBehaviour
 
         Vector3 sunDir = isRain ? RainSunDir : (isAurora ? AuroraSunDir : NoonSunDir);
         Color sunCol = isRain ? new Color(0.86f, 0.91f, 0.98f) : (isAurora ? new Color(0.52f, 0.74f, 0.98f) : new Color(1.0f, 0.94f, 0.84f));
-        float sunEnergy = isRain ? 0.38f : (isAurora ? 0.12f : 3.35f);
+        float sunEnergy = isRain ? 0.42f : (isAurora ? 0.12f : 3.65f);
 
         if (sunLight != null)
         {
@@ -221,9 +229,9 @@ public class Stage8Controller : MonoBehaviour
         }
         else if (isAurora)
         {
-            RenderSettings.ambientSkyColor = new Color(0.045f, 0.105f, 0.165f) * 0.92f;
-            RenderSettings.ambientEquatorColor = new Color(0.032f, 0.068f, 0.115f) * 0.85f;
-            RenderSettings.ambientGroundColor = new Color(0.038f, 0.032f, 0.045f) * 0.72f;
+            RenderSettings.ambientSkyColor = new Color(0.065f, 0.145f, 0.205f) * 1.05f;
+            RenderSettings.ambientEquatorColor = new Color(0.042f, 0.088f, 0.135f) * 0.95f;
+            RenderSettings.ambientGroundColor = new Color(0.046f, 0.036f, 0.052f) * 0.82f;
         }
         else
         {
@@ -280,7 +288,7 @@ public class Stage8Controller : MonoBehaviour
             if (postVolume.sharedProfile.TryGet<ColorAdjustments>(out var ca))
             {
                 ca.active = true;
-                ca.postExposure.Override(isAurora ? -0.18f : (isRain ? 0.12f : 0.06f));
+                ca.postExposure.Override(isAurora ? -0.10f : (isRain ? 0.06f : 0.16f));
                 ca.contrast.Override(optFilmicPost ? 8f : 0f);
                 ca.saturation.Override(optFilmicPost ? 6f : 0f);
             }
@@ -310,16 +318,17 @@ public class Stage8Controller : MonoBehaviour
         if (tankHeadlightMaterial != null)
             tankHeadlightMaterial.SetFloat("_EmissiveStrength", isAurora ? 12.0f : 1.1f);
         if (lookdevEmissiveMaterial != null)
-            lookdevEmissiveMaterial.SetFloat("_EmissionEnergy", isAurora ? 9.5f : (isRain ? 1.2f : 4.2f));
+            lookdevEmissiveMaterial.SetFloat("_EmissionEnergy", isAurora ? 9.5f : (isRain ? 1.1f : 4.2f));
         if (lookdevEmissiveLight != null)
         {
             lookdevEmissiveLight.enabled = true;
-            lookdevEmissiveLight.intensity = isAurora ? 6.5f : (isRain ? 0.9f : 1.8f);
+            lookdevEmissiveLight.color = new Color(1.0f, 0.74f, 0.34f);
+            lookdevEmissiveLight.intensity = isAurora ? 6.5f : (isRain ? 1.1f : 0.4f);
         }
 
         // Weather Particles / Canopies
         if (cloudShadowCanopy != null)
-            cloudShadowCanopy.SetActive(state == "noon");
+            cloudShadowCanopy.SetActive(isRain || state == "noon");
         if (rainParticlesGo != null)
             rainParticlesGo.SetActive(rainMotion);
         if (rainSplashesGo != null)
@@ -330,15 +339,20 @@ public class Stage8Controller : MonoBehaviour
             SnapRainCurtainsToCamera(GetActiveCamera());
         }
 
+        // Procedural cloud coverage & storm break globals
+        Shader.SetGlobalFloat("_Stage8CloudCoverage", isRain ? 0.88f : (isAurora ? 0.0f : 0.18f));
+        Shader.SetGlobalFloat("_Stage8CloudBreakStrength", isRain ? 1.0f : 0.0f);
+        Shader.SetGlobalVector("_Stage8CloudBreakCenterXZ", new Vector4(115f, 230f, 125f, 0f));
+
         // Volumetric Fog Shader Globals (RenderGraph Half-Res Raymarch)
         float heavy = optHeavyAtmos ? 1.0f : 0.42f;
         int steps = qualityIndex >= 2 ? 22 : (qualityIndex == 1 ? 16 : 10);
         Shader.SetGlobalFloat("_Stage8VolFogEnabled", 1f);
         if (isRain)
         {
-            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00068f * heavy, 480f, 0.48f, steps));
+            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00050f * heavy, 520f, 0.48f, steps));
             Shader.SetGlobalVector("_Stage8VolFogColor", new Vector4(0.32f, 0.38f, 0.45f, 1.35f * heavy));
-            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00080f * heavy, 10.0f, -1.65f, 145f));
+            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00058f * heavy, 10.0f, -1.65f, 165f));
             Shader.SetGlobalVector("_Stage8GroundFogColor", new Vector4(0.28f, 0.34f, 0.41f, 0.40f));
         }
         else if (isAurora)
@@ -350,10 +364,10 @@ public class Stage8Controller : MonoBehaviour
         }
         else
         {
-            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00014f * heavy, 700f, 0.45f, steps));
-            Shader.SetGlobalVector("_Stage8VolFogColor", new Vector4(0.58f, 0.74f, 0.94f, 1.15f * heavy));
-            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00018f * heavy, 4.5f, -1.65f, 285f));
-            Shader.SetGlobalVector("_Stage8GroundFogColor", new Vector4(0.84f, 0.76f, 0.66f, 0.16f));
+            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00018f * heavy, 700f, 0.45f, steps));
+            Shader.SetGlobalVector("_Stage8VolFogColor", new Vector4(0.46f, 0.72f, 0.99f, 1.35f * heavy));
+            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00022f * heavy, 5.5f, -1.65f, 245f));
+            Shader.SetGlobalVector("_Stage8GroundFogColor", new Vector4(0.84f, 0.78f, 0.70f, 0.16f));
         }
 
         Vector3 hlL = headlightLeft ? headlightLeft.transform.position : new Vector3(8.5f, 1.2f, -49.8f);
@@ -391,6 +405,9 @@ public class Stage8Controller : MonoBehaviour
         Shader.SetGlobalFloat("_Stage8OptSeamBevel", optSeamBevel ? 1f : 0f);
         Shader.SetGlobalFloat("_Stage8OptHeavyAtmos", optHeavyAtmos ? 1f : 0f);
         Shader.SetGlobalVector("_Stage8SkyBreakDir", RainSunDir);
+        var activeCam = GetActiveCamera();
+        if (activeCam != null)
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", activeCam.transform.position);
 
         if (staticRainOcclusionTex != null)
         {
@@ -426,8 +443,9 @@ public class Stage8Controller : MonoBehaviour
     {
         if (rainCurtainsGo != null && rainCurtainsGo.activeSelf && cam != null)
         {
-            Vector3 cp = cam.transform.position;
-            rainCurtainsGo.transform.position = new Vector3(cp.x, -4f, cp.z);
+            rainCurtainsGo.transform.SetPositionAndRotation(
+                cam.transform.position,
+                Quaternion.FromToRotation(Vector3.up, -RainFallDir));
         }
     }
 
@@ -445,6 +463,8 @@ public class Stage8Controller : MonoBehaviour
     public void RenderPlanarReflectionNow(Camera srcCam)
     {
         EnsurePlanarRT();
+        if (srcCam != null)
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", srcCam.transform.position);
         SnapRainCurtainsToCamera(srcCam);
         RenderPlanarReflectionForCamera(srcCam);
     }
@@ -472,7 +492,7 @@ public class Stage8Controller : MonoBehaviour
 
         planarReflCam.transform.position = rp;
         planarReflCam.transform.rotation = Quaternion.LookRotation(rf, ru);
-        planarReflCam.fieldOfView = srcCam.fieldOfView;
+        planarReflCam.fieldOfView = Mathf.Min(155f, srcCam.fieldOfView + 12f);
         planarReflCam.aspect = srcCam.aspect;
         planarReflCam.nearClipPlane = srcCam.nearClipPlane;
         planarReflCam.farClipPlane = srcCam.farClipPlane;
@@ -494,6 +514,8 @@ public class Stage8Controller : MonoBehaviour
     {
         if (sceneData == null) return;
 
+        DrawInstancedMultiSubmesh(oasisBushMesh, oasisBushMaterials, sceneData.oasisBushMatrices, ShadowCastingMode.On, true);
+        DrawInstancedMultiSubmesh(aridScrubMesh, aridScrubMaterials, sceneData.aridScrubMatrices, ShadowCastingMode.On, true);
         DrawInstancedBatch(grassMesh, grassMaterial, sceneData.grassMatrices, ShadowCastingMode.Off, true);
         DrawInstancedBatch(talusMesh, talusMaterial, sceneData.talusMatrices, ShadowCastingMode.On, true);
         DrawInstancedBatch(microPebbleMesh, microPebbleMaterial, sceneData.microPebbleMatrices, ShadowCastingMode.Off, true);
@@ -531,6 +553,24 @@ public class Stage8Controller : MonoBehaviour
             Array.Copy(matrices, offset, BatchBuf, 0, n);
             Graphics.RenderMeshInstanced(rp, mesh, 0, BatchBuf, n);
             offset += n;
+        }
+    }
+
+    void DrawInstancedMultiSubmesh(Mesh mesh, Material[] mats, Matrix4x4[] matrices, ShadowCastingMode cast, bool recv)
+    {
+        if (mesh == null || mats == null || mats.Length == 0 || matrices == null || matrices.Length == 0) return;
+        for (int sm = 0; sm < Mathf.Min(mesh.subMeshCount, mats.Length); sm++)
+        {
+            if (mats[sm] == null) continue;
+            var rp = new RenderParams(mats[sm]) { shadowCastingMode = cast, receiveShadows = recv };
+            int offset = 0;
+            while (offset < matrices.Length)
+            {
+                int n = Mathf.Min(matrices.Length - offset, BatchBuf.Length);
+                Array.Copy(matrices, offset, BatchBuf, 0, n);
+                Graphics.RenderMeshInstanced(rp, mesh, sm, BatchBuf, n);
+                offset += n;
+            }
         }
     }
 }

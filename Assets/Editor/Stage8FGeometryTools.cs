@@ -36,12 +36,14 @@ public static class Stage8FGeometryTools
             var uv0 = new List<Vector2>();
             var uv1 = new List<Vector4>();
             var uv2 = new List<Vector4>();
+            var uv3 = new List<Vector4>();
             mesh.GetVertices(verts);
             mesh.GetNormals(norms);
             mesh.GetColors(cols);
             mesh.GetUVs(0, uv0);
             mesh.GetUVs(1, uv1);
             mesh.GetUVs(2, uv2);
+            mesh.GetUVs(3, uv3);
 
             int smCount = mesh.subMeshCount;
             var subTris = new List<int[]>(smCount);
@@ -56,6 +58,7 @@ public static class Stage8FGeometryTools
             if (uv0.Count == verts.Count) existing.SetUVs(0, uv0);
             if (uv1.Count == verts.Count) existing.SetUVs(1, uv1);
             if (uv2.Count == verts.Count) existing.SetUVs(2, uv2);
+            if (uv3.Count == verts.Count) existing.SetUVs(3, uv3);
             existing.subMeshCount = smCount;
             for (int s = 0; s < smCount; s++) existing.SetTriangles(subTris[s], s);
             existing.RecalculateBounds();
@@ -160,459 +163,861 @@ public static class Stage8FGeometryTools
         return mesh;
     }
 
-    struct WeldKey : IEquatable<WeldKey>
-    {
-        public int x, y, z;
-        public WeldKey(Vector3 p)
-        {
-            x = Mathf.RoundToInt(p.x * 500f);
-            y = Mathf.RoundToInt(p.y * 500f);
-            z = Mathf.RoundToInt(p.z * 500f);
-        }
-        public bool Equals(WeldKey o) => x == o.x && y == o.y && z == o.z;
-        public override int GetHashCode() => (x * 73856093) ^ (y * 19349663) ^ (z * 83492791);
-    }
-
-    /// <summary>
-    /// Watertight 1-segment geometric rock chamfer + apex corner truncation + non-radial conforming mesa top relief.
-    /// Encodes TEXCOORD1 = (edgeWear, creviceAO, heightNorm, rockSeed).
-    /// </summary>
-    public static Mesh BuildChamferedRockMesh(Stage8FGlbData.MeshData rawMesh, string unityName, bool applyTopRelief, float rockSeed)
-    {
-        var wPos = new List<Vector3>();
-        var wMap = new Dictionary<WeldKey, int>();
-        var triList = new List<(int w0, int w1, int w2, int sub, Color c0, Color c1, Color c2, Vector2 uv0, Vector2 uv1, Vector2 uv2)>();
-
-        float minY = float.MaxValue, maxY = float.MinValue;
-        int subIdx = 0;
-        foreach (var prim in rawMesh.primitives)
-        {
-            for (int t = 0; t + 2 < prim.indices.Length; t += 3)
-            {
-                int i0 = prim.indices[t], i1 = prim.indices[t + 1], i2 = prim.indices[t + 2];
-                int[] wi = new int[3];
-                Vector3[] vp = { prim.positions[i0], prim.positions[i1], prim.positions[i2] };
-                for (int k = 0; k < 3; k++)
-                {
-                    if (vp[k].y < minY) minY = vp[k].y;
-                    if (vp[k].y > maxY) maxY = vp[k].y;
-                    var key = new WeldKey(vp[k]);
-                    if (!wMap.TryGetValue(key, out int wId))
-                    {
-                        wId = wPos.Count;
-                        wPos.Add(vp[k]);
-                        wMap[key] = wId;
-                    }
-                    wi[k] = wId;
-                }
-                if (wi[0] == wi[1] || wi[1] == wi[2] || wi[2] == wi[0]) continue;
-                triList.Add((
-                    wi[0], wi[1], wi[2], subIdx,
-                    prim.hasColor0 ? prim.color0[i0] : Color.white,
-                    prim.hasColor0 ? prim.color0[i1] : Color.white,
-                    prim.hasColor0 ? prim.color0[i2] : Color.white,
-                    prim.uv0 != null ? prim.uv0[i0] : Vector2.zero,
-                    prim.uv0 != null ? prim.uv0[i1] : Vector2.zero,
-                    prim.uv0 != null ? prim.uv0[i2] : Vector2.zero
-                ));
-            }
-            subIdx++;
-        }
-
-        if (triList.Count == 0) return BuildRawGlbMesh(rawMesh, unityName, false, true);
-        float heightSpan = Mathf.Max(0.25f, maxY - minY);
-
-        // Conforming top subdivision + restrained non-radial undulations / shallow drainage grooves
-        if (applyTopRelief)
-        {
-            var splitEdgeMid = new Dictionary<ulong, int>();
-            var needTopSplit = new bool[triList.Count];
-            var splitEdgeSet = new HashSet<ulong>();
-            for (int ti = 0; ti < triList.Count; ti++)
-            {
-                var tr = triList[ti];
-                Vector3 p0 = wPos[tr.w0], p1 = wPos[tr.w1], p2 = wPos[tr.w2];
-                Vector3 fn = Vector3.Cross(p1 - p0, p2 - p0).normalized;
-                float avgH = ((p0.y + p1.y + p2.y) / 3f - minY) / heightSpan;
-                float area = Vector3.Cross(p1 - p0, p2 - p0).magnitude * 0.5f;
-                if (fn.y > 0.68f && avgH > 0.72f && area > 12f)
-                {
-                    needTopSplit[ti] = true;
-                    splitEdgeSet.Add(WeldEdgeKey(tr.w0, tr.w1));
-                    splitEdgeSet.Add(WeldEdgeKey(tr.w1, tr.w2));
-                    splitEdgeSet.Add(WeldEdgeKey(tr.w2, tr.w0));
-                }
-            }
-
-            if (splitEdgeSet.Count > 0)
-            {
-                int GetOrAddMid(int a, int b)
-                {
-                    ulong ek = WeldEdgeKey(a, b);
-                    if (splitEdgeMid.TryGetValue(ek, out int id)) return id;
-                    id = wPos.Count;
-                    wPos.Add(0.5f * (wPos[a] + wPos[b]));
-                    splitEdgeMid[ek] = id;
-                    return id;
-                }
-
-                var subTris = new List<(int w0, int w1, int w2, int sub, Color c0, Color c1, Color c2, Vector2 uv0, Vector2 uv1, Vector2 uv2)>(triList.Count * 2);
-                for (int ti = 0; ti < triList.Count; ti++)
-                {
-                    var tr = triList[ti];
-                    bool e01 = splitEdgeSet.Contains(WeldEdgeKey(tr.w0, tr.w1));
-                    bool e12 = splitEdgeSet.Contains(WeldEdgeKey(tr.w1, tr.w2));
-                    bool e20 = splitEdgeSet.Contains(WeldEdgeKey(tr.w2, tr.w0));
-                    int sc = (e01 ? 1 : 0) + (e12 ? 1 : 0) + (e20 ? 1 : 0);
-                    if (sc == 0) { subTris.Add(tr); continue; }
-
-                    int m01 = e01 ? GetOrAddMid(tr.w0, tr.w1) : -1;
-                    int m12 = e12 ? GetOrAddMid(tr.w1, tr.w2) : -1;
-                    int m20 = e20 ? GetOrAddMid(tr.w2, tr.w0) : -1;
-                    Color c01 = Color.Lerp(tr.c0, tr.c1, 0.5f), c12 = Color.Lerp(tr.c1, tr.c2, 0.5f), c20 = Color.Lerp(tr.c2, tr.c0, 0.5f);
-                    Vector2 u01 = Vector2.Lerp(tr.uv0, tr.uv1, 0.5f), u12 = Vector2.Lerp(tr.uv1, tr.uv2, 0.5f), u20 = Vector2.Lerp(tr.uv2, tr.uv0, 0.5f);
-
-                    if (needTopSplit[ti] || sc >= 3)
-                    {
-                        m01 = GetOrAddMid(tr.w0, tr.w1); m12 = GetOrAddMid(tr.w1, tr.w2); m20 = GetOrAddMid(tr.w2, tr.w0);
-                        subTris.Add((tr.w0, m01, m20, tr.sub, tr.c0, c01, c20, tr.uv0, u01, u20));
-                        subTris.Add((m01, tr.w1, m12, tr.sub, c01, tr.c1, c12, u01, tr.uv1, u12));
-                        subTris.Add((m20, m12, tr.w2, tr.sub, c20, c12, tr.c2, u20, u12, tr.uv2));
-                        subTris.Add((m01, m12, m20, tr.sub, c01, c12, c20, u01, u12, u20));
-                    }
-                    else if (sc == 1)
-                    {
-                        if (e01) { subTris.Add((tr.w0, m01, tr.w2, tr.sub, tr.c0, c01, tr.c2, tr.uv0, u01, tr.uv2)); subTris.Add((m01, tr.w1, tr.w2, tr.sub, c01, tr.c1, tr.c2, u01, tr.uv1, tr.uv2)); }
-                        else if (e12) { subTris.Add((tr.w0, tr.w1, m12, tr.sub, tr.c0, tr.c1, c12, tr.uv0, tr.uv1, u12)); subTris.Add((tr.w0, m12, tr.w2, tr.sub, tr.c0, c12, tr.c2, tr.uv0, u12, tr.uv2)); }
-                        else { subTris.Add((tr.w0, tr.w1, m20, tr.sub, tr.c0, tr.c1, c20, tr.uv0, tr.uv1, u20)); subTris.Add((m20, tr.w1, tr.w2, tr.sub, c20, tr.c1, tr.c2, u20, tr.uv1, tr.uv2)); }
-                    }
-                    else
-                    {
-                        if (!e12) { subTris.Add((tr.w0, m01, m20, tr.sub, tr.c0, c01, c20, tr.uv0, u01, u20)); subTris.Add((m01, tr.w1, tr.w2, tr.sub, c01, tr.c1, tr.c2, u01, tr.uv1, tr.uv2)); subTris.Add((m01, tr.w2, m20, tr.sub, c01, tr.c2, c20, u01, tr.uv2, u20)); }
-                        else if (!e20) { subTris.Add((tr.w1, m12, m01, tr.sub, tr.c1, c12, c01, tr.uv1, u12, u01)); subTris.Add((m12, tr.w2, tr.w0, tr.sub, c12, tr.c2, tr.c0, u12, tr.uv2, tr.uv0)); subTris.Add((m12, tr.w0, m01, tr.sub, c12, tr.c0, c01, u12, tr.uv0, u01)); }
-                        else { subTris.Add((tr.w2, m20, m12, tr.sub, tr.c2, c20, c12, tr.uv2, u20, u12)); subTris.Add((m20, tr.w0, tr.w1, tr.sub, c20, tr.c0, tr.c1, u20, tr.uv0, tr.uv1)); subTris.Add((m20, tr.w1, m12, tr.sub, c20, tr.c1, c12, u20, tr.uv1, u12)); }
-                    }
-                }
-                triList = subTris;
-
-                // Displace strictly interior flat-top vertices with gentle non-radial undulating gullies
-                var vertMinNy = new float[wPos.Count];
-                for (int i = 0; i < vertMinNy.Length; i++) vertMinNy[i] = 1f;
-                foreach (var tr in triList)
-                {
-                    Vector3 fn = Vector3.Cross(wPos[tr.w1] - wPos[tr.w0], wPos[tr.w2] - wPos[tr.w0]).normalized;
-                    if (fn.y < vertMinNy[tr.w0]) vertMinNy[tr.w0] = fn.y;
-                    if (fn.y < vertMinNy[tr.w1]) vertMinNy[tr.w1] = fn.y;
-                    if (fn.y < vertMinNy[tr.w2]) vertMinNy[tr.w2] = fn.y;
-                }
-                for (int wi = 0; wi < wPos.Count; wi++)
-                {
-                    float hn = (wPos[wi].y - minY) / heightSpan;
-                    if (vertMinNy[wi] > 0.62f && hn > 0.72f)
-                    {
-                        Vector3 p = wPos[wi];
-                        float f1 = RockMicroRelief(p * 0.45f, rockSeed);
-                        float gully = -Mathf.Abs(Mathf.Sin(p.x * 0.085f + p.z * 0.062f + rockSeed * 1.4f)) * 0.25f;
-                        p.y += (f1 * 0.34f + gully) * Mathf.Clamp(heightSpan * 0.025f, 0.22f, 1.0f);
-                        wPos[wi] = p;
-                    }
-                }
-            }
-        }
-
-        // Compute normals and watertight edge adjacency across final triList
-        var triNormals = new Vector3[triList.Count];
-        var vertNormals = new Vector3[wPos.Count];
-        var edgeAdj = new Dictionary<ulong, List<(int ti, int sub, int va, int vb)>>();
-        for (int ti = 0; ti < triList.Count; ti++)
-        {
-            var tr = triList[ti];
-            Vector3 p0 = wPos[tr.w0], p1 = wPos[tr.w1], p2 = wPos[tr.w2];
-            Vector3 fn = Vector3.Cross(p1 - p0, p2 - p0).normalized;
-            if (fn.sqrMagnitude < 1e-6f) fn = Vector3.up;
-            triNormals[ti] = fn;
-            vertNormals[tr.w0] += fn; vertNormals[tr.w1] += fn; vertNormals[tr.w2] += fn;
-
-            AddHalfEdge(edgeAdj, tr.w0, tr.w1, ti, tr.sub);
-            AddHalfEdge(edgeAdj, tr.w1, tr.w2, ti, tr.sub);
-            AddHalfEdge(edgeAdj, tr.w2, tr.w0, ti, tr.sub);
-        }
-
-        for (int wi = 0; wi < wPos.Count; wi++)
-            vertNormals[wi] = vertNormals[wi].sqrMagnitude > 1e-6f ? vertNormals[wi].normalized : Vector3.up;
-
-        var vertManifold = new bool[wPos.Count];
-        for (int wi = 0; wi < wPos.Count; wi++) vertManifold[wi] = true;
-        var sumSharp = new float[wPos.Count];
-        var sumConcave = new float[wPos.Count];
-        var edgeCount = new int[wPos.Count];
-
-        foreach (var kv in edgeAdj)
-        {
-            int a = (int)(kv.Key >> 32), b = (int)(kv.Key & 0xffffffff);
-            if (kv.Value.Count != 2)
-            {
-                vertManifold[a] = false;
-                vertManifold[b] = false;
-                continue;
-            }
-            Vector3 n0 = triNormals[kv.Value[0].ti];
-            Vector3 n1 = triNormals[kv.Value[1].ti];
-            float d = Mathf.Clamp(Vector3.Dot(n0, n1), -1f, 1f);
-            float sharp = Mathf.Clamp01((0.86f - d) / 0.92f);
-            Vector3 avgN = (n0 + n1).normalized;
-            sumSharp[a] += sharp; sumSharp[b] += sharp;
-            edgeCount[a]++; edgeCount[b]++;
-            float inner = sharp * Mathf.Clamp01(0.65f - avgN.y * 0.5f);
-            sumConcave[a] += inner; sumConcave[b] += inner;
-        }
-
-        var vertEdgeWear = new float[wPos.Count];
-        var vertCreviceAo = new float[wPos.Count];
-        var vertBevelAmt = new float[wPos.Count];
-        float groundTol = minY + Mathf.Min(0.28f, heightSpan * 0.08f);
-        float maxBevelWorld = Mathf.Clamp(heightSpan * 0.055f, 0.18f, 1.15f);
-
-        for (int wi = 0; wi < wPos.Count; wi++)
-        {
-            float hn = Mathf.Clamp01((wPos[wi].y - minY) / heightSpan);
-            float sharp = edgeCount[wi] > 0 ? Mathf.Clamp01(sumSharp[wi] / edgeCount[wi] * 1.45f) : 0f;
-            float concave = edgeCount[wi] > 0 ? Mathf.Clamp01(sumConcave[wi] / edgeCount[wi] * 1.1f) : 0f;
-            vertEdgeWear[wi] = Mathf.Clamp01(sharp * 0.85f + (hn > 0.72f ? 0.18f : 0f));
-            vertCreviceAo[wi] = Mathf.Clamp01(concave * 0.65f + (1f - hn) * 0.25f);
-            vertBevelAmt[wi] = (vertManifold[wi] && wPos[wi].y > groundTol && sharp > 0.14f) ? sharp : 0f;
-        }
-
-        // Compute per-face inset vertex positions & emit inset faces, 2-tri edge bevel strips, and CCW vertex truncation fans
-        var triInsetPos = new Vector3[triList.Count, 3];
-        var vertRings = new Dictionary<int, List<(Vector3 pos, float wear, float ao, float h, int sub)>>();
-        for (int ti = 0; ti < triList.Count; ti++)
-        {
-            var tr = triList[ti];
-            int[] ws = { tr.w0, tr.w1, tr.w2 };
-            Vector3 cen = (wPos[tr.w0] + wPos[tr.w1] + wPos[tr.w2]) / 3f;
-            for (int k = 0; k < 3; k++)
-            {
-                int wId = ws[k];
-                Vector3 p = wPos[wId];
-                float sh = vertBevelAmt[wId];
-                if (sh > 0f)
-                {
-                    Vector3 dCen = cen - p;
-                    float dist = dCen.magnitude;
-                    float step = Mathf.Min(maxBevelWorld * sh, dist * 0.32f);
-                    p += (dist > 1e-5f ? dCen / dist : Vector3.zero) * step;
-                }
-                triInsetPos[ti, k] = p;
-                if (sh > 0f)
-                {
-                    if (!vertRings.TryGetValue(wId, out var rList)) { rList = new List<(Vector3, float, float, float, int)>(); vertRings[wId] = rList; }
-                    rList.Add((p, vertEdgeWear[wId], vertCreviceAo[wId], Mathf.Clamp01((p.y - minY) / heightSpan), tr.sub));
-                }
-            }
-        }
-
-        var finalTrisPerSub = new List<int>[subIdx];
-        for (int s = 0; s < subIdx; s++) finalTrisPerSub[s] = new List<int>();
-        var outPos = new List<Vector3>();
-        var outNorm = new List<Vector3>();
-        var outCol = new List<Color>();
-        var outUv0 = new List<Vector2>();
-        var outUv1 = new List<Vector4>();
-
-        // 1) Original inset faces
-        for (int ti = 0; ti < triList.Count; ti++)
-        {
-            var tr = triList[ti];
-            Vector3 p0 = triInsetPos[ti, 0], p1 = triInsetPos[ti, 1], p2 = triInsetPos[ti, 2];
-            float h0 = Mathf.Clamp01((p0.y - minY) / heightSpan);
-            float h1 = Mathf.Clamp01((p1.y - minY) / heightSpan);
-            float h2 = Mathf.Clamp01((p2.y - minY) / heightSpan);
-            EmitFlatTri(p0, p1, p2, tr.c0, tr.c1, tr.c2, tr.uv0, tr.uv1, tr.uv2,
-                new Vector4(vertEdgeWear[tr.w0], vertCreviceAo[tr.w0], h0, rockSeed),
-                new Vector4(vertEdgeWear[tr.w1], vertCreviceAo[tr.w1], h1, rockSeed),
-                new Vector4(vertEdgeWear[tr.w2], vertCreviceAo[tr.w2], h2, rockSeed),
-                outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[tr.sub]);
-        }
-
-        // Helper to fetch inset vertex in triangle ti corresponding to welded vertex wId
-        Vector3 GetInsetAt(int ti, int wId)
-        {
-            var tr = triList[ti];
-            if (tr.w0 == wId) return triInsetPos[ti, 0];
-            if (tr.w1 == wId) return triInsetPos[ti, 1];
-            return triInsetPos[ti, 2];
-        }
-
-        // 2) Manifold 2-triangle bevel strips across sharp interior edges
-        foreach (var kv in edgeAdj)
-        {
-            if (kv.Value.Count != 2) continue;
-            var he0 = kv.Value[0];
-            var he1 = kv.Value[1];
-            int u = he0.va, v = he0.vb;
-            if (vertBevelAmt[u] <= 0f && vertBevelAmt[v] <= 0f) continue;
-
-            // Ensure he1 goes opposite (v -> u); if not, swap order logically
-            if (he1.va == u && he1.vb == v) { var tmp = he0; he0 = he1; he1 = tmp; }
-            Vector3 A0 = GetInsetAt(he0.ti, u);
-            Vector3 B0 = GetInsetAt(he0.ti, v);
-            Vector3 A1 = GetInsetAt(he1.ti, u);
-            Vector3 B1 = GetInsetAt(he1.ti, v);
-            if ((A1 - A0).sqrMagnitude < 1e-8f && (B1 - B0).sqrMagnitude < 1e-8f) continue;
-
-            Vector3 expectedN = (triNormals[he0.ti] + triNormals[he1.ti]).normalized;
-            int sm = (triNormals[he0.ti].y >= triNormals[he1.ti].y) ? he0.sub : he1.sub;
-            Vector4 mU = new Vector4(vertEdgeWear[u], vertCreviceAo[u], Mathf.Clamp01((wPos[u].y - minY) / heightSpan), rockSeed);
-            Vector4 mV = new Vector4(vertEdgeWear[v], vertCreviceAo[v], Mathf.Clamp01((wPos[v].y - minY) / heightSpan), rockSeed);
-
-            void EmitOrientedBevelTri(Vector3 q0, Vector3 q1, Vector3 q2, Vector4 v0, Vector4 v1, Vector4 v2)
-            {
-                Vector3 c = Vector3.Cross(q1 - q0, q2 - q0);
-                if (c.sqrMagnitude < 1e-9f) return;
-                if (Vector3.Dot(c, expectedN) < 0f)
-                {
-                    EmitFlatTri(q0, q2, q1, Color.white, Color.white, Color.white, Vector2.zero, Vector2.zero, Vector2.zero, v0, v2, v1,
-                        outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[sm]);
-                }
-                else
-                {
-                    EmitFlatTri(q0, q1, q2, Color.white, Color.white, Color.white, Vector2.zero, Vector2.zero, Vector2.zero, v0, v1, v2,
-                        outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[sm]);
-                }
-            }
-
-            if ((A1 - A0).sqrMagnitude > 1e-8f)
-                EmitOrientedBevelTri(A0, A1, B1, mU, mU, mV);
-            if ((B1 - B0).sqrMagnitude > 1e-8f)
-                EmitOrientedBevelTri(A0, B1, B0, mU, mV, mV);
-        }
-
-        // 3) Corner truncation flat caps around every chamfered vertex
-        foreach (var kv in vertRings)
-        {
-            int wId = kv.Key;
-            var ring = kv.Value;
-            if (ring.Count < 3) continue;
-            Vector3 nw = vertNormals[wId];
-            Vector3 refAxis = Mathf.Abs(nw.y) < 0.9f ? Vector3.up : Vector3.right;
-            Vector3 B = Vector3.Cross(refAxis, nw).normalized;
-            Vector3 T = Vector3.Cross(nw, B).normalized; // Cross(B, T) == +nw -> increasing atan2(T, B) is CW facing +nw
-
-            Vector3 cen = Vector3.zero;
-            foreach (var r in ring) cen += r.pos;
-            cen /= ring.Count;
-            // Truncate apex subtly inward along vertex normal so sharp pyramids get flat chiselled tips
-            cen -= nw * Mathf.Min(0.08f, maxBevelWorld * 0.25f * vertBevelAmt[wId]);
-
-            ring.Sort((x, y) =>
-            {
-                float ax = Mathf.Atan2(Vector3.Dot(x.pos - cen, T), Vector3.Dot(x.pos - cen, B));
-                float ay = Mathf.Atan2(Vector3.Dot(y.pos - cen, T), Vector3.Dot(y.pos - cen, B));
-                return ax.CompareTo(ay);
-            });
-
-            var dedup = new List<(Vector3 pos, float wear, float ao, float h, int sub)>(ring.Count);
-            foreach (var r in ring)
-            {
-                if (dedup.Count == 0 || (dedup[dedup.Count - 1].pos - r.pos).sqrMagnitude > 1e-7f)
-                    dedup.Add(r);
-            }
-            if (dedup.Count > 2 && (dedup[0].pos - dedup[dedup.Count - 1].pos).sqrMagnitude <= 1e-7f)
-                dedup.RemoveAt(dedup.Count - 1);
-            if (dedup.Count < 3) continue;
-
-            float ch = Mathf.Clamp01((cen.y - minY) / heightSpan);
-            Vector4 mCen = new Vector4(vertEdgeWear[wId], vertCreviceAo[wId], ch, rockSeed);
-            for (int i = 0; i < dedup.Count; i++)
-            {
-                var pA = dedup[i];
-                var pB = dedup[(i + 1) % dedup.Count];
-                Vector3 cross = Vector3.Cross(pA.pos - cen, pB.pos - cen);
-                if (cross.sqrMagnitude < 1e-9f) continue;
-                Vector4 mA = new Vector4(pA.wear, pA.ao, pA.h, rockSeed);
-                Vector4 mB = new Vector4(pB.wear, pB.ao, pB.h, rockSeed);
-                if (Vector3.Dot(cross, nw) < 0f)
-                    EmitFlatTri(cen, pB.pos, pA.pos, Color.white, Color.white, Color.white, Vector2.zero, Vector2.zero, Vector2.zero, mCen, mB, mA,
-                        outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[pA.sub]);
-                else
-                    EmitFlatTri(cen, pA.pos, pB.pos, Color.white, Color.white, Color.white, Vector2.zero, Vector2.zero, Vector2.zero, mCen, mA, mB,
-                        outPos, outNorm, outCol, outUv0, outUv1, finalTrisPerSub[pA.sub]);
-            }
-        }
-
-        var mesh = new Mesh { name = unityName };
-        if (outPos.Count > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-        mesh.SetVertices(outPos);
-        mesh.SetNormals(outNorm);
-        mesh.SetColors(outCol);
-        mesh.SetUVs(0, outUv0);
-        mesh.SetUVs(1, outUv1);
-        mesh.subMeshCount = subIdx;
-        for (int s = 0; s < subIdx; s++) mesh.SetTriangles(finalTrisPerSub[s], s);
-        mesh.RecalculateBounds();
-        return mesh;
-    }
-
-    static ulong WeldEdgeKey(int a, int b)
+    static ulong MakeEdgeKey(int a, int b)
     {
         int lo = Mathf.Min(a, b), hi = Mathf.Max(a, b);
         return ((ulong)(uint)lo << 32) | (uint)hi;
     }
 
-    static void AddHalfEdge(Dictionary<ulong, List<(int ti, int sub, int va, int vb)>> map, int a, int b, int ti, int sub)
+    static ulong MakeDirKey(int a, int b) => ((ulong)(uint)a << 32) | (uint)b;
+
+    static long CellKey3(int cx, int cy, int cz)
     {
-        ulong k = WeldEdgeKey(a, b);
-        if (!map.TryGetValue(k, out var list))
+        unchecked
         {
-            list = new List<(int, int, int, int)>(2);
-            map[k] = list;
+            long h = 1469598103934665603L;
+            h = (h ^ cx) * 1099511628211L;
+            h = (h ^ cy) * 1099511628211L;
+            h = (h ^ cz) * 1099511628211L;
+            return h;
         }
-        list.Add((ti, sub, a, b));
     }
 
-    static float RockMicroRelief(Vector3 p, float seed)
+    struct RockVert
     {
-        return Mathf.Sin(p.x * 0.23f + seed) * Mathf.Cos(p.z * 0.21f - seed * 0.7f);
+        public Vector3 pos;
+        public Color col;
+        public Vector2 uv;
+        public float wear;
+        public float ao;
     }
 
-    static void AddEdgeNormal(Dictionary<ulong, List<Vector3>> map, int a, int b, Vector3 n)
+    struct RockTri
     {
-        int lo = Mathf.Min(a, b);
-        int hi = Mathf.Max(a, b);
-        ulong k = ((ulong)(uint)lo << 32) | (uint)hi;
-        if (!map.TryGetValue(k, out var list))
+        public int a, b, c;
+        public int surf;
+        public int cls; // 0=wall, 1=mid-slope, 2=top-cap
+    }
+
+    /// <summary>
+    /// Godot-matched Unified 3x3x3 Euclidean-Welded Rock Chamfer + Topological Ring Corner Truncation
+    /// + Sculpted Mesa Top Relief & Drainage Basins (COLOR.b).
+    /// Encodes TEXCOORD1 = (edgeWear, creviceAO, heightNorm, rockSeed).
+    /// </summary>
+    public static Mesh BuildChamferedRockMesh(
+        Stage8FGlbData.MeshData rawMesh,
+        string unityName,
+        bool applyTopRelief,
+        float rockSeed,
+        float worldScale = 1f,
+        Vector3 worldOrigin = default)
+    {
+        float wscale = Mathf.Max(worldScale, 0.25f);
+        Vector3 bMin = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+        Vector3 bMax = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+        foreach (var prim in rawMesh.primitives)
         {
-            list = new List<Vector3>(2);
-            map[k] = list;
+            foreach (var vp in prim.positions)
+            {
+                bMin = Vector3.Min(bMin, vp);
+                bMax = Vector3.Max(bMax, vp);
+            }
         }
-        list.Add(n);
+        if (bMin.x > bMax.x)
+            return BuildRawGlbMesh(rawMesh, unityName, false, true);
+
+        Vector3 bSize = bMax - bMin;
+        float minExt = Mathf.Max(Mathf.Min(bSize.x, bSize.z), bSize.y * 0.55f) * wscale;
+        float heightSpan = Mathf.Max(0.25f, bSize.y);
+        float minY = bMin.y;
+
+        float dBase;
+        if (minExt >= 18.0f) dBase = Mathf.Clamp(minExt * 0.068f, 1.35f, 2.35f) / wscale;
+        else if (minExt >= 5.0f) dBase = Mathf.Clamp(minExt * 0.065f, 0.42f, 0.95f) / wscale;
+        else dBase = Mathf.Clamp(minExt * 0.075f, 0.12f, 0.34f) / wscale;
+
+        float weldEps = Mathf.Clamp(bSize.magnitude * 0.0012f, 0.005f, 0.12f);
+        float weldEpsSq = weldEps * weldEps;
+        float invWeld = 1.0f / weldEps;
+
+        var uPos = new List<Vector3>();
+        var uCol = new List<Color>();
+        var uUv = new List<Vector2>();
+        var uNrm = new List<Vector3>();
+        var weldGrid = new Dictionary<long, List<int>>();
+
+        var tris = new List<(int a, int b, int c)>();
+        var triN = new List<Vector3>();
+        var triSurf = new List<int>();
+        int surfCount = rawMesh.primitives.Count;
+
+        int AddUnifiedVert(Vector3 vp, Color c, Vector2 uvV)
+        {
+            int cx = Mathf.FloorToInt(vp.x * invWeld);
+            int cy = Mathf.FloorToInt(vp.y * invWeld);
+            int cz = Mathf.FloorToInt(vp.z * invWeld);
+            int bestId = -1;
+            float bestD2 = weldEpsSq;
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                for (int dy = -1; dy <= 1; dy++)
+                {
+                    for (int dz = -1; dz <= 1; dz++)
+                    {
+                        long gk = CellKey3(cx + dx, cy + dy, cz + dz);
+                        if (!weldGrid.TryGetValue(gk, out var bucket)) continue;
+                        for (int bi = 0; bi < bucket.Count; bi++)
+                        {
+                            int eid = bucket[bi];
+                            float d2 = (uPos[eid] - vp).sqrMagnitude;
+                            if (d2 < bestD2)
+                            {
+                                bestD2 = d2;
+                                bestId = eid;
+                            }
+                        }
+                    }
+                }
+            }
+            if (bestId != -1) return bestId;
+            int nid = uPos.Count;
+            uPos.Add(vp);
+            uCol.Add(c);
+            uUv.Add(uvV);
+            uNrm.Add(Vector3.zero);
+            long ck = CellKey3(cx, cy, cz);
+            if (!weldGrid.TryGetValue(ck, out var nbList)) { nbList = new List<int>(2); weldGrid[ck] = nbList; }
+            nbList.Add(nid);
+            return nid;
+        }
+
+        for (int s = 0; s < surfCount; s++)
+        {
+            var prim = rawMesh.primitives[s];
+            for (int i = 0; i + 2 < prim.indices.Length; i += 3)
+            {
+                int vi0 = prim.indices[i], vi1 = prim.indices[i + 1], vi2 = prim.indices[i + 2];
+                Vector3 v0 = prim.positions[vi0], v1 = prim.positions[vi1], v2 = prim.positions[vi2];
+                Color c0 = prim.hasColor0 ? prim.color0[vi0] : new Color(0.5f, 0f, 0f, 1f);
+                Color c1 = prim.hasColor0 ? prim.color0[vi1] : new Color(0.5f, 0f, 0f, 1f);
+                Color c2 = prim.hasColor0 ? prim.color0[vi2] : new Color(0.5f, 0f, 0f, 1f);
+                Vector2 u0 = prim.uv0 != null ? prim.uv0[vi0] : new Vector2(v0.x * 0.1f, v0.z * 0.1f);
+                Vector2 u1 = prim.uv0 != null ? prim.uv0[vi1] : new Vector2(v1.x * 0.1f, v1.z * 0.1f);
+                Vector2 u2 = prim.uv0 != null ? prim.uv0[vi2] : new Vector2(v2.x * 0.1f, v2.z * 0.1f);
+
+                int a = AddUnifiedVert(v0, c0, u0);
+                int b = AddUnifiedVert(v1, c1, u1);
+                int c = AddUnifiedVert(v2, c2, u2);
+                if (a == b || b == c || c == a) continue;
+                Vector3 tn = Vector3.Cross(uPos[b] - uPos[a], uPos[c] - uPos[a]);
+                if (tn.sqrMagnitude < 1e-10f) continue;
+                tris.Add((a, b, c));
+                triN.Add(tn.normalized);
+                triSurf.Add(s);
+            }
+        }
+
+        if (tris.Count < 4) return BuildRawGlbMesh(rawMesh, unityName, false, true);
+
+        for (int ti = 0; ti < tris.Count; ti++)
+        {
+            var t = tris[ti];
+            Vector3 tn = triN[ti];
+            uNrm[t.a] += tn; uNrm[t.b] += tn; uNrm[t.c] += tn;
+        }
+        for (int vi = 0; vi < uNrm.Count; vi++)
+            uNrm[vi] = uNrm[vi].sqrMagnitude > 1e-8f ? uNrm[vi].normalized : Vector3.up;
+
+        var edgeTris = new Dictionary<ulong, List<int>>();
+        void RegEdgeTri(int a, int b, int ti)
+        {
+            ulong ek = MakeEdgeKey(a, b);
+            if (!edgeTris.TryGetValue(ek, out var l)) { l = new List<int>(2); edgeTris[ek] = l; }
+            l.Add(ti);
+        }
+        for (int ti = 0; ti < tris.Count; ti++)
+        {
+            var t = tris[ti];
+            RegEdgeTri(t.a, t.b, ti);
+            RegEdgeTri(t.b, t.c, ti);
+            RegEdgeTri(t.c, t.a, ti);
+        }
+
+        bool manifoldOk = true;
+        foreach (var kv in edgeTris)
+        {
+            if (kv.Value.Count > 2) { manifoldOk = false; break; }
+        }
+        if (!manifoldOk)
+        {
+            Debug.LogWarning($"[Stage8F] WARN_UNIFIED_BEVEL_NONMANIFOLD {unityName} -> flat fallback");
+            return BuildRawGlbMesh(rawMesh, unityName, false, true);
+        }
+
+        // Merge coplanar adjacent triangles of SAME submesh into logical flat polygonal faces
+        var triFace = new int[tris.Count];
+        for (int i = 0; i < triFace.Length; i++) triFace[i] = -1;
+        var faces = new List<List<int>>();
+        var faceN = new List<Vector3>();
+        var faceSurf = new List<int>();
+        for (int ti = 0; ti < tris.Count; ti++)
+        {
+            if (triFace[ti] != -1) continue;
+            int fid = faces.Count;
+            var q = new Stack<int>();
+            q.Push(ti);
+            triFace[ti] = fid;
+            var ftris = new List<int>();
+            Vector3 nacc = Vector3.zero;
+            while (q.Count > 0)
+            {
+                int cur = q.Pop();
+                ftris.Add(cur);
+                nacc += triN[cur];
+                var t = tris[cur];
+                ulong[] eks = { MakeEdgeKey(t.a, t.b), MakeEdgeKey(t.b, t.c), MakeEdgeKey(t.c, t.a) };
+                foreach (ulong ek in eks)
+                {
+                    foreach (int nbT in edgeTris[ek])
+                    {
+                        if (triFace[nbT] == -1 && triSurf[nbT] == triSurf[cur] && Vector3.Dot(triN[cur], triN[nbT]) > 0.992f)
+                        {
+                            triFace[nbT] = fid;
+                            q.Push(nbT);
+                        }
+                    }
+                }
+            }
+            faces.Add(ftris);
+            faceN.Add(nacc.sqrMagnitude > 1e-8f ? nacc.normalized : Vector3.up);
+            faceSurf.Add(triSurf[ti]);
+        }
+
+        var minTriEdge = new float[uPos.Count];
+        for (int i = 0; i < minTriEdge.Length; i++) minTriEdge[i] = 1e6f;
+        foreach (var t in tris)
+        {
+            float lab = Vector3.Distance(uPos[t.a], uPos[t.b]);
+            float lbc = Vector3.Distance(uPos[t.b], uPos[t.c]);
+            float lca = Vector3.Distance(uPos[t.c], uPos[t.a]);
+            if (lab > 1e-4f) { minTriEdge[t.a] = Mathf.Min(minTriEdge[t.a], lab); minTriEdge[t.b] = Mathf.Min(minTriEdge[t.b], lab); }
+            if (lbc > 1e-4f) { minTriEdge[t.b] = Mathf.Min(minTriEdge[t.b], lbc); minTriEdge[t.c] = Mathf.Min(minTriEdge[t.c], lbc); }
+            if (lca > 1e-4f) { minTriEdge[t.c] = Mathf.Min(minTriEdge[t.c], lca); minTriEdge[t.a] = Mathf.Min(minTriEdge[t.a], lca); }
+        }
+
+        // Trace boundary loops per logical face cleanly using half-edges matching faceN
+        var faceLoops = new List<List<List<int>>>(faces.Count);
+        var edgeFaces = new Dictionary<ulong, List<(int fid, int u, int v)>>();
+        bool simpleAll = true;
+
+        for (int fid = 0; fid < faces.Count; fid++)
+        {
+            Vector3 fn = faceN[fid];
+            var halfSet = new HashSet<ulong>();
+            foreach (int ti in faces[fid])
+            {
+                var t = tris[ti];
+                int a = t.a, b = t.b, c = t.c;
+                if (Vector3.Dot(Vector3.Cross(uPos[b] - uPos[a], uPos[c] - uPos[a]), fn) < 0f)
+                {
+                    int tmp = b; b = c; c = tmp;
+                }
+                void AddHalf(int u, int v)
+                {
+                    ulong rev = MakeDirKey(v, u);
+                    if (halfSet.Contains(rev)) halfSet.Remove(rev);
+                    else halfSet.Add(MakeDirKey(u, v));
+                }
+                AddHalf(a, b); AddHalf(b, c); AddHalf(c, a);
+            }
+            if (halfSet.Count < 3) { simpleAll = false; break; }
+
+            var adjOut = new Dictionary<int, List<int>>();
+            var inDeg = new Dictionary<int, int>();
+            foreach (ulong dk in halfSet)
+            {
+                int u = (int)(dk >> 32), v = (int)(dk & 0xffffffff);
+                if (!adjOut.TryGetValue(u, out var list)) { list = new List<int>(2); adjOut[u] = list; }
+                list.Add(v);
+                inDeg[v] = inDeg.TryGetValue(v, out int d) ? d + 1 : 1;
+            }
+            foreach (var kv in adjOut)
+            {
+                if (!inDeg.TryGetValue(kv.Key, out int ind) || ind != kv.Value.Count) { simpleAll = false; break; }
+            }
+            if (!simpleAll) break;
+
+            var loopsForFace = new List<List<int>>();
+            while (halfSet.Count > 0)
+            {
+                ulong firstK = 0;
+                bool foundStart = false;
+                foreach (ulong candK in halfSet)
+                {
+                    int cu = (int)(candK >> 32);
+                    if (adjOut.TryGetValue(cu, out var ol) && ol.Count == 1) { firstK = candK; foundStart = true; break; }
+                    if (!foundStart) { firstK = candK; foundStart = true; }
+                }
+                int startV = (int)(firstK >> 32);
+                int curV = startV;
+                var loop = new List<int>();
+                int maxSteps = halfSet.Count + 2;
+                bool closed = false;
+                for (int step = 0; step < maxSteps; step++)
+                {
+                    loop.Add(curV);
+                    if (!adjOut.TryGetValue(curV, out var ol) || ol.Count == 0) break;
+                    int nextV = ol[ol.Count - 1];
+                    ol.RemoveAt(ol.Count - 1);
+                    halfSet.Remove(MakeDirKey(curV, nextV));
+                    curV = nextV;
+                    if (curV == startV) { closed = true; break; }
+                }
+                if (!closed || loop.Count < 3) { simpleAll = false; break; }
+                loopsForFace.Add(loop);
+                for (int k = 0; k < loop.Count; k++)
+                {
+                    int u = loop[k], v = loop[(k + 1) % loop.Count];
+                    ulong ek = MakeEdgeKey(u, v);
+                    if (!edgeFaces.TryGetValue(ek, out var efl)) { efl = new List<(int, int, int)>(2); edgeFaces[ek] = efl; }
+                    efl.Add((fid, u, v));
+                }
+            }
+            if (!simpleAll) break;
+            faceLoops.Add(loopsForFace);
+        }
+
+        if (!simpleAll)
+        {
+            Debug.LogWarning($"[Stage8F] WARN_UNIFIED_BEVEL_LOOPFAIL {unityName} -> flat fallback");
+            return BuildRawGlbMesh(rawMesh, unityName, false, true);
+        }
+
+        var minIncLen = new float[uPos.Count];
+        for (int i = 0; i < minIncLen.Length; i++) minIncLen[i] = 1e6f;
+        var isCrease = new HashSet<ulong>();
+        var isOpenV = new HashSet<int>();
+        var vertDomSurf = new int[uPos.Count];
+        var vertBestNy = new float[uPos.Count];
+        for (int i = 0; i < vertBestNy.Length; i++) vertBestNy[i] = 99f;
+
+        for (int fid = 0; fid < faces.Count; fid++)
+        {
+            float fny = Mathf.Abs(faceN[fid].y);
+            int fs = faceSurf[fid];
+            var vVisits = new Dictionary<int, int>();
+            foreach (var loop in faceLoops[fid])
+            {
+                foreach (int vc in loop)
+                {
+                    int c = vVisits.TryGetValue(vc, out int prev) ? prev + 1 : 1;
+                    vVisits[vc] = c;
+                    if (c > 1) isOpenV.Add(vc);
+                    if (fny < vertBestNy[vc]) { vertBestNy[vc] = fny; vertDomSurf[vc] = fs; }
+                }
+            }
+        }
+
+        // Note topological winding: in Unity front face loop u->v keeps interior on Right = Cross(fn, dir).
+        // Around a closed vertex vc, adjacent half-edge cycles alternate f0(u->v) and f1(v->u):
+        // At u0: f0 exits (u0->v0) on one side of face f0 while f1 enters (v0->u0) on opposite side,
+        // giving exact cyclic walk vc: f1 -> f0 at u0 and f0 -> f1 at v0.
+        var vertNextFace = new Dictionary<int, Dictionary<int, int>>();
+        foreach (var kv in edgeFaces)
+        {
+            int ea = (int)(kv.Key >> 32), eb = (int)(kv.Key & 0xffffffff);
+            float elen = Vector3.Distance(uPos[ea], uPos[eb]);
+            minIncLen[ea] = Mathf.Min(minIncLen[ea], elen);
+            minIncLen[eb] = Mathf.Min(minIncLen[eb], elen);
+            var efs = kv.Value;
+            if (efs.Count != 2 || efs[0].u == efs[1].u)
+            {
+                isOpenV.Add(ea);
+                isOpenV.Add(eb);
+            }
+            else
+            {
+                int f0 = efs[0].fid, u0 = efs[0].u, v0 = efs[0].v;
+                int f1 = efs[1].fid;
+                if (!vertNextFace.TryGetValue(u0, out var mU)) { mU = new Dictionary<int, int>(); vertNextFace[u0] = mU; }
+                mU[f1] = f0;
+                if (!vertNextFace.TryGetValue(v0, out var mV)) { mV = new Dictionary<int, int>(); vertNextFace[v0] = mV; }
+                mV[f0] = f1;
+                if (Vector3.Dot(faceN[f0], faceN[f1]) < 0.945f)
+                    isCrease.Add(kv.Key);
+            }
+        }
+
+        var faceVertAlt = new Dictionary<ulong, float>();
+        for (int fid = 0; fid < faces.Count; fid++)
+        {
+            foreach (int ti in faces[fid])
+            {
+                var t = tris[ti];
+                float area2 = Vector3.Cross(uPos[t.b] - uPos[t.a], uPos[t.c] - uPos[t.a]).magnitude;
+                if (area2 <= 1e-6f) continue;
+                void RecAlt(int va, int vb, int vcOpp)
+                {
+                    float olen = Vector3.Distance(uPos[vb], uPos[vcOpp]);
+                    if (olen > 1e-4f)
+                    {
+                        float alt = area2 / olen;
+                        ulong fk = MakeDirKey(fid, va);
+                        faceVertAlt[fk] = faceVertAlt.TryGetValue(fk, out float prev) ? Mathf.Min(prev, alt) : alt;
+                    }
+                }
+                RecAlt(t.a, t.b, t.c); RecAlt(t.b, t.c, t.a); RecAlt(t.c, t.a, t.b);
+            }
+        }
+
+        var cornerMap = new Dictionary<ulong, Vector3>();
+        float maxShiftLocal = 0f;
+
+        for (int fid = 0; fid < faces.Count; fid++)
+        {
+            Vector3 fn = faceN[fid];
+            Vector3 refAx = Mathf.Abs(fn.y) < 0.92f ? Vector3.up : Vector3.right;
+            Vector3 fu = Vector3.Cross(fn, refAx).normalized;
+            Vector3 fv = Vector3.Cross(fn, fu).normalized;
+
+            foreach (var loop in faceLoops[fid])
+            {
+                int m = loop.Count;
+                for (int k = 0; k < m; k++)
+                {
+                    int vp = loop[(k - 1 + m) % m];
+                    int vc = loop[k];
+                    int vn = loop[(k + 1) % m];
+                    Vector3 shift = Vector3.zero;
+                    if (!isOpenV.Contains(vc))
+                    {
+                        ulong eIn = MakeEdgeKey(vp, vc);
+                        ulong eOut = MakeEdgeKey(vc, vn);
+                        float dInLen = Vector3.Distance(uPos[vc], uPos[vp]);
+                        float dOutLen = Vector3.Distance(uPos[vn], uPos[vc]);
+                        float altLim = faceVertAlt.TryGetValue(MakeDirKey(fid, vc), out float al) ? al : 1e6f;
+                        float vcLim = Mathf.Min(Mathf.Min(minIncLen[vc], minTriEdge[vc]), altLim);
+                        float wIn = isCrease.Contains(eIn) ? Mathf.Min(dBase, Mathf.Min(0.32f * dInLen, 0.32f * vcLim)) : 0f;
+                        float wOut = isCrease.Contains(eOut) ? Mathf.Min(dBase, Mathf.Min(0.32f * dOutLen, 0.32f * vcLim)) : 0f;
+
+                        if (wIn > 0f || wOut > 0f)
+                        {
+                            // In Unity left-handed loop u->v viewed from +fn: CW goes right -> Cross(fn, dir) points INSIDE polygon!
+                            Vector3 dir1 = (uPos[vc] - uPos[vp]).normalized;
+                            Vector3 dir2 = (uPos[vn] - uPos[vc]).normalized;
+                            Vector3 n1 = Vector3.Cross(fn, dir1).normalized;
+                            Vector3 n2 = Vector3.Cross(fn, dir2).normalized;
+                            Vector2 n1_2 = new Vector2(Vector3.Dot(n1, fu), Vector3.Dot(n1, fv));
+                            Vector2 n2_2 = new Vector2(Vector3.Dot(n2, fu), Vector3.Dot(n2, fv));
+                            float det = n1_2.x * n2_2.y - n1_2.y * n2_2.x;
+                            if (Mathf.Abs(det) > 0.16f)
+                            {
+                                float sx = (wIn * n2_2.y - wOut * n1_2.y) / det;
+                                float sy = (n1_2.x * wOut - n2_2.x * wIn) / det;
+                                shift = fu * sx + fv * sy;
+                            }
+                            else
+                            {
+                                shift = (n1 * wIn + n2 * wOut) * 0.5f;
+                            }
+                            float maxS = Mathf.Min(0.34f * Mathf.Min(Mathf.Min(dInLen, dOutLen), vcLim), 0.34f * altLim);
+                            if (shift.magnitude > maxS)
+                                shift = shift.normalized * maxS;
+                            maxShiftLocal = Mathf.Max(maxShiftLocal, shift.magnitude);
+                        }
+                    }
+                    cornerMap[MakeDirKey(fid, vc)] = uPos[vc] + shift;
+                }
+            }
+        }
+
+        // Collect all bevelled triangles per surface + bevel quads + truncated corner caps into unified indexed intermediate
+        var interPos = new List<Vector3>();
+        var interCol = new List<Color>();
+        var interUv = new List<Vector2>();
+        var interWear = new List<float>();
+        var interAo = new List<float>();
+        var interTris = new List<(int a, int b, int c, int surf, float wear, float ao)>();
+
+        void PushTriOriented(
+            Vector3 p0, Vector3 p1, Vector3 p2,
+            Color c0, Color c1, Color c2,
+            Vector2 uv0, Vector2 uv1, Vector2 uv2,
+            Vector3 expectedN, int surf, float wear, float ao)
+        {
+            Vector3 fn = Vector3.Cross(p1 - p0, p2 - p0);
+            if (fn.sqrMagnitude < 1e-12f) return;
+            if (Vector3.Dot(fn, expectedN) < 0f)
+            {
+                var tp = p1; p1 = p2; p2 = tp;
+                var tc = c1; c1 = c2; c2 = tc;
+                var tu = uv1; uv1 = uv2; uv2 = tu;
+            }
+            int i0 = interPos.Count;
+            interPos.Add(p0); interPos.Add(p1); interPos.Add(p2);
+            interCol.Add(c0); interCol.Add(c1); interCol.Add(c2);
+            interUv.Add(uv0); interUv.Add(uv1); interUv.Add(uv2);
+            interWear.Add(wear); interWear.Add(wear); interWear.Add(wear);
+            interAo.Add(ao); interAo.Add(ao); interAo.Add(ao);
+            interTris.Add((i0, i0 + 1, i0 + 2, surf, wear, ao));
+        }
+
+        int totalBevelEdges = 0, terraceBevelEdges = 0, totalTruncCorners = 0;
+
+        // (a) Shrunk flat polygonal face interiors
+        for (int fid = 0; fid < faces.Count; fid++)
+        {
+            Vector3 fn = faceN[fid];
+            int fs = faceSurf[fid];
+            foreach (int ti in faces[fid])
+            {
+                var t = tris[ti];
+                Vector3 p0 = cornerMap.TryGetValue(MakeDirKey(fid, t.a), out var q0) ? q0 : uPos[t.a];
+                Vector3 p1 = cornerMap.TryGetValue(MakeDirKey(fid, t.b), out var q1) ? q1 : uPos[t.b];
+                Vector3 p2 = cornerMap.TryGetValue(MakeDirKey(fid, t.c), out var q2) ? q2 : uPos[t.c];
+                float avgH = Mathf.Clamp01(((p0.y + p1.y + p2.y) / 3f - minY) / heightSpan);
+                PushTriOriented(p0, p1, p2, uCol[t.a], uCol[t.b], uCol[t.c], uUv[t.a], uUv[t.b], uUv[t.c], fn, fs,
+                    fn.y > 0.72f ? 0.32f : 0.14f, (1f - avgH) * 0.28f);
+            }
+        }
+
+        // (b) 1-Segment Chamfer Bevel strips across ALL separated manifold edges
+        foreach (var kv in edgeFaces)
+        {
+            var efs = kv.Value;
+            if (efs.Count != 2 || efs[0].u == efs[1].u) continue;
+            int f0 = efs[0].fid, u = efs[0].u, v = efs[0].v;
+            int f1 = efs[1].fid;
+            Vector3 p0u = cornerMap.TryGetValue(MakeDirKey(f0, u), out var a0u) ? a0u : uPos[u];
+            Vector3 p0v = cornerMap.TryGetValue(MakeDirKey(f0, v), out var a0v) ? a0v : uPos[v];
+            Vector3 p1u = cornerMap.TryGetValue(MakeDirKey(f1, u), out var a1u) ? a1u : uPos[u];
+            Vector3 p1v = cornerMap.TryGetValue(MakeDirKey(f1, v), out var a1v) ? a1v : uPos[v];
+            if ((p0u - p1u).sqrMagnitude <= 1e-8f && (p0v - p1v).sqrMagnitude <= 1e-8f) continue;
+
+            if (isCrease.Contains(kv.Key))
+            {
+                totalBevelEdges++;
+                if (Mathf.Abs(faceN[f0].y - faceN[f1].y) > 0.45f) terraceBevelEdges++;
+            }
+            int wallS = Mathf.Abs(faceN[f0].y) < Mathf.Abs(faceN[f1].y) ? faceSurf[f0] : faceSurf[f1];
+            Vector3 expectedN = (faceN[f0] + faceN[f1]).sqrMagnitude > 1e-6f ? (faceN[f0] + faceN[f1]).normalized : uNrm[u];
+            PushTriOriented(p0v, p0u, p1u, uCol[v], uCol[u], uCol[u], uUv[v], uUv[u], uUv[u], expectedN, wallS, 0.86f, 0.12f);
+            PushTriOriented(p0v, p1u, p1v, uCol[v], uCol[u], uCol[v], uUv[v], uUv[u], uUv[v], expectedN, wallS, 0.86f, 0.12f);
+        }
+
+        // (c) Topological Ring-Walk Truncated Corner Caps
+        for (int vc = 0; vc < uPos.Count; vc++)
+        {
+            if (isOpenV.Contains(vc) || !vertNextFace.TryGetValue(vc, out var vmapF)) continue;
+            if (vmapF.Count < 3) continue;
+            int startF = -1;
+            foreach (int kF in vmapF.Keys) { startF = kF; break; }
+            int curF = startF;
+            var cycPts = new List<Vector3>();
+            bool closed = false;
+            for (int step = 0; step <= vmapF.Count; step++)
+            {
+                Vector3 pt = cornerMap.TryGetValue(MakeDirKey(curF, vc), out var cp) ? cp : uPos[vc];
+                if (cycPts.Count == 0 || (cycPts[cycPts.Count - 1] - pt).sqrMagnitude > 1e-8f)
+                    cycPts.Add(pt);
+                if (!vmapF.TryGetValue(curF, out int nxtF)) break;
+                curF = nxtF;
+                if (curF == startF) { closed = true; break; }
+            }
+            if (cycPts.Count >= 2 && (cycPts[cycPts.Count - 1] - cycPts[0]).sqrMagnitude <= 1e-8f)
+                cycPts.RemoveAt(cycPts.Count - 1);
+            if (!closed || cycPts.Count < 3) continue;
+
+            totalTruncCorners++;
+            int cs = vertDomSurf[vc];
+            Vector3 expN = uNrm[vc];
+            if (cycPts.Count == 3)
+            {
+                PushTriOriented(cycPts[0], cycPts[1], cycPts[2], uCol[vc], uCol[vc], uCol[vc], uUv[vc], uUv[vc], uUv[vc], expN, cs, 0.90f, 0.10f);
+            }
+            else
+            {
+                Vector3 center = Vector3.zero;
+                for (int k = 0; k < cycPts.Count; k++) center += cycPts[k];
+                center /= cycPts.Count;
+                for (int k = 0; k < cycPts.Count; k++)
+                    PushTriOriented(center, cycPts[k], cycPts[(k + 1) % cycPts.Count], uCol[vc], uCol[vc], uCol[vc], uUv[vc], uUv[vc], uUv[vc], expN, cs, 0.90f, 0.10f);
+            }
+        }
+
+        if (unityName.Contains("Mesa_Right") || unityName.Contains("Mesa_Left") || unityName.Contains("Mesa_MidBack") ||
+            unityName.Contains("Rock_FgRight") || unityName.Contains("Boulder_LakeIslet"))
+        {
+            Debug.Log($"[Stage8F] MESA_BEVEL_CHECK {unityName} edges={totalBevelEdges} terrace_edges={terraceBevelEdges} corners={totalTruncCorners} max_shift={maxShiftLocal * wscale:0.##}m");
+        }
+
+        // Convert to flat Unity Mesh helper
+        Mesh CommitRockParts(List<Vector3> rPos, List<Color> rCol, List<Vector2> rUv, List<float> rWear, List<float> rAo,
+            List<(int a, int b, int c, int surf)> rTris, string meshName)
+        {
+            var finalTris = new List<int>[surfCount];
+            for (int s = 0; s < surfCount; s++) finalTris[s] = new List<int>();
+            var fPos = new List<Vector3>(rTris.Count * 3);
+            var fNrm = new List<Vector3>(rTris.Count * 3);
+            var fCol = new List<Color>(rTris.Count * 3);
+            var fUv0 = new List<Vector2>(rTris.Count * 3);
+            var fUv1 = new List<Vector4>(rTris.Count * 3);
+
+            foreach (var tr in rTris)
+            {
+                Vector3 p0 = rPos[tr.a], p1 = rPos[tr.b], p2 = rPos[tr.c];
+                Vector3 fn = Vector3.Cross(p1 - p0, p2 - p0);
+                if (fn.sqrMagnitude < 1e-12f) continue;
+                fn.Normalize();
+                float h0 = Mathf.Clamp01((p0.y - minY) / heightSpan);
+                float h1 = Mathf.Clamp01((p1.y - minY) / heightSpan);
+                float h2 = Mathf.Clamp01((p2.y - minY) / heightSpan);
+                int o = fPos.Count;
+                fPos.Add(p0); fPos.Add(p1); fPos.Add(p2);
+                fNrm.Add(fn); fNrm.Add(fn); fNrm.Add(fn);
+                fCol.Add(rCol[tr.a]); fCol.Add(rCol[tr.b]); fCol.Add(rCol[tr.c]);
+                fUv0.Add(rUv[tr.a]); fUv0.Add(rUv[tr.b]); fUv0.Add(rUv[tr.c]);
+                fUv1.Add(new Vector4(rWear[tr.a], rAo[tr.a], h0, rockSeed));
+                fUv1.Add(new Vector4(rWear[tr.b], rAo[tr.b], h1, rockSeed));
+                fUv1.Add(new Vector4(rWear[tr.c], rAo[tr.c], h2, rockSeed));
+                int sm = Mathf.Clamp(tr.surf, 0, surfCount - 1);
+                finalTris[sm].Add(o); finalTris[sm].Add(o + 1); finalTris[sm].Add(o + 2);
+            }
+            var mesh = new Mesh { name = meshName };
+            if (fPos.Count > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            mesh.SetVertices(fPos);
+            mesh.SetNormals(fNrm);
+            mesh.SetColors(fCol);
+            mesh.SetUVs(0, fUv0);
+            mesh.SetUVs(1, fUv1);
+            mesh.subMeshCount = surfCount;
+            for (int s = 0; s < surfCount; s++) mesh.SetTriangles(finalTris[s], s);
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        // Optional Post-Chamfer Sculpted 3D Mesa Summit Relief + Rainwater Basins (COLOR.b)
+        if (applyTopRelief && minExt >= 7.0f)
+        {
+            return SculptMesaTopReliefAndBasins(
+                interPos, interCol, interUv, interWear, interAo, interTris,
+                minY, bSize.y, minExt, wscale, worldOrigin, rockSeed, unityName, CommitRockParts);
+        }
+
+        var rawTriList = new List<(int a, int b, int c, int surf)>(interTris.Count);
+        foreach (var t in interTris)
+        {
+            // Zero out any stray Part A GLB blue channel if non-basin rock
+            rawTriList.Add((t.a, t.b, t.c, t.surf));
+        }
+        return CommitRockParts(interPos, interCol, interUv, interWear, interAo, rawTriList, unityName);
     }
 
-    static void EmitFlatTri(
-        Vector3 p0, Vector3 p1, Vector3 p2,
-        Color c0, Color c1, Color c2,
-        Vector2 u0, Vector2 u1, Vector2 u2,
-        Vector4 v0, Vector4 v1, Vector4 v2,
-        List<Vector3> pos, List<Vector3> norm, List<Color> col,
-        List<Vector2> uv0, List<Vector4> uv1, List<int> tris)
+    static Mesh SculptMesaTopReliefAndBasins(
+        List<Vector3> srcPos, List<Color> srcCol, List<Vector2> srcUv, List<float> srcWear, List<float> srcAo,
+        List<(int a, int b, int c, int surf, float wear, float ao)> srcTris,
+        float minY, float sizeY, float minExt, float wscale, Vector3 worldOrigin, float rockSeed, string unityName,
+        Func<List<Vector3>, List<Color>, List<Vector2>, List<float>, List<float>, List<(int, int, int, int)>, string, Mesh> commitFn)
     {
-        Vector3 fn = Vector3.Cross(p1 - p0, p2 - p0).normalized;
-        if (fn.sqrMagnitude < 1e-6f) fn = Vector3.up;
-        int o = pos.Count;
-        pos.Add(p0); pos.Add(p1); pos.Add(p2);
-        norm.Add(fn); norm.Add(fn); norm.Add(fn);
-        col.Add(c0); col.Add(c1); col.Add(c2);
-        uv0.Add(u0); uv0.Add(u1); uv0.Add(u2);
-        uv1.Add(v0); uv1.Add(v1); uv1.Add(v2);
-        tris.Add(o); tris.Add(o + 1); tris.Add(o + 2);
+        float yCutoff = minY + sizeY * 0.45f;
+        var pos = new List<Vector3>();
+        var col = new List<Color>();
+        var uv = new List<Vector2>();
+        var wear = new List<float>();
+        var ao = new List<float>();
+        var vmap = new Dictionary<long, int>();
+
+        int AddV(Vector3 vp, Color c, Vector2 uvV, float w, float aVal)
+        {
+            int ix = Mathf.RoundToInt(vp.x * 10000f);
+            int iy = Mathf.RoundToInt(vp.y * 10000f);
+            int iz = Mathf.RoundToInt(vp.z * 10000f);
+            long k = CellKey3(ix, iy, iz);
+            if (vmap.TryGetValue(k, out int existing) && (pos[existing] - vp).sqrMagnitude < 1e-7f)
+                return existing;
+            int nid = pos.Count;
+            pos.Add(vp); col.Add(c); uv.Add(uvV); wear.Add(w); ao.Add(aVal);
+            vmap[k] = nid;
+            return nid;
+        }
+
+        var tris = new List<RockTri>();
+        int topCnt = 0;
+        foreach (var t in srcTris)
+        {
+            int a = AddV(srcPos[t.a], srcCol[t.a], srcUv[t.a], srcWear[t.a], srcAo[t.a]);
+            int b = AddV(srcPos[t.b], srcCol[t.b], srcUv[t.b], srcWear[t.b], srcAo[t.b]);
+            int c = AddV(srcPos[t.c], srcCol[t.c], srcUv[t.c], srcWear[t.c], srcAo[t.c]);
+            if (a == b || b == c || c == a) continue;
+            Vector3 fn = Vector3.Cross(pos[b] - pos[a], pos[c] - pos[a]);
+            if (fn.sqrMagnitude < 1e-10f) continue;
+            fn.Normalize();
+            float centY = (pos[a].y + pos[b].y + pos[c].y) * 0.333333f;
+            int tCls = 0;
+            if (fn.y > 0.90f && centY > yCutoff) { tCls = 2; topCnt++; }
+            else if (fn.y >= 0.35f && fn.y <= 0.90f) tCls = 1;
+            tris.Add(new RockTri { a = a, b = b, c = c, surf = t.surf, cls = tCls });
+        }
+
+        if (topCnt >= 4)
+        {
+            float maxEdge = (minExt >= 18.0f ? 7.6f : 3.4f) / wscale;
+            var splitEdges = new Dictionary<ulong, int>();
+            int GetMid(int ia, int ib)
+            {
+                ulong k = MakeEdgeKey(ia, ib);
+                if (splitEdges.TryGetValue(k, out int nid)) return nid;
+                nid = pos.Count;
+                pos.Add((pos[ia] + pos[ib]) * 0.5f);
+                col.Add(Color.Lerp(col[ia], col[ib], 0.5f));
+                uv.Add((uv[ia] + uv[ib]) * 0.5f);
+                wear.Add((wear[ia] + wear[ib]) * 0.5f);
+                ao.Add((ao[ia] + ao[ib]) * 0.5f);
+                splitEdges[k] = nid;
+                return nid;
+            }
+            for (int ti = 0; ti < tris.Count; ti++)
+            {
+                if (tris[ti].cls != 2) continue;
+                var t = tris[ti];
+                if (Vector3.Distance(pos[t.a], pos[t.b]) > maxEdge) GetMid(t.a, t.b);
+                if (Vector3.Distance(pos[t.b], pos[t.c]) > maxEdge) GetMid(t.b, t.c);
+                if (Vector3.Distance(pos[t.c], pos[t.a]) > maxEdge) GetMid(t.c, t.a);
+            }
+            if (splitEdges.Count > 0)
+            {
+                var newTris = new List<RockTri>(tris.Count * 2);
+                foreach (var tr0 in tris)
+                {
+                    int a = tr0.a, b = tr0.b, c = tr0.c;
+                    bool sab = splitEdges.ContainsKey(MakeEdgeKey(a, b));
+                    bool sbc = splitEdges.ContainsKey(MakeEdgeKey(b, c));
+                    bool sca = splitEdges.ContainsKey(MakeEdgeKey(c, a));
+                    int cnt = (sab ? 1 : 0) + (sbc ? 1 : 0) + (sca ? 1 : 0);
+                    if (cnt == 0) newTris.Add(tr0);
+                    else if (cnt == 3)
+                    {
+                        int mab = splitEdges[MakeEdgeKey(a, b)], mbc = splitEdges[MakeEdgeKey(b, c)], mca = splitEdges[MakeEdgeKey(c, a)];
+                        newTris.Add(new RockTri { a = a, b = mab, c = mca, surf = tr0.surf, cls = tr0.cls });
+                        newTris.Add(new RockTri { a = mab, b = b, c = mbc, surf = tr0.surf, cls = tr0.cls });
+                        newTris.Add(new RockTri { a = mca, b = mbc, c = c, surf = tr0.surf, cls = tr0.cls });
+                        newTris.Add(new RockTri { a = mab, b = mbc, c = mca, surf = tr0.surf, cls = tr0.cls });
+                    }
+                    else if (cnt == 2)
+                    {
+                        if (!sab) { int tmp = a; a = c; c = b; b = tmp; }
+                        else if (!sca) { int tmp = a; a = b; b = c; c = tmp; }
+                        int m1 = splitEdges[MakeEdgeKey(a, b)], m2 = splitEdges[MakeEdgeKey(c, a)];
+                        newTris.Add(new RockTri { a = a, b = m1, c = m2, surf = tr0.surf, cls = tr0.cls });
+                        newTris.Add(new RockTri { a = m1, b = b, c = c, surf = tr0.surf, cls = tr0.cls });
+                        newTris.Add(new RockTri { a = m1, b = c, c = m2, surf = tr0.surf, cls = tr0.cls });
+                    }
+                    else
+                    {
+                        if (sbc) { int tmp = a; a = b; b = c; c = tmp; }
+                        else if (sca) { int tmp = a; a = c; c = b; b = tmp; }
+                        int ms = splitEdges[MakeEdgeKey(a, b)];
+                        newTris.Add(new RockTri { a = a, b = ms, c = c, surf = tr0.surf, cls = tr0.cls });
+                        newTris.Add(new RockTri { a = ms, b = b, c = c, surf = tr0.surf, cls = tr0.cls });
+                    }
+                }
+                tris = newTris;
+            }
+
+            var hop = new int[pos.Count];
+            var isTopV = new bool[pos.Count];
+            for (int i = 0; i < hop.Length; i++) hop[i] = 99;
+            foreach (var t in tris)
+            {
+                if (t.cls == 2) { isTopV[t.a] = true; isTopV[t.b] = true; isTopV[t.c] = true; }
+                else if (t.cls == 0) { hop[t.a] = 0; hop[t.b] = 0; hop[t.c] = 0; }
+            }
+            for (int iter = 0; iter < 3; iter++)
+            {
+                foreach (var t in tris)
+                {
+                    if (hop[t.a] + 1 < hop[t.b]) hop[t.b] = hop[t.a] + 1;
+                    if (hop[t.b] + 1 < hop[t.a]) hop[t.a] = hop[t.b] + 1;
+                    if (hop[t.b] + 1 < hop[t.c]) hop[t.c] = hop[t.b] + 1;
+                    if (hop[t.c] + 1 < hop[t.b]) hop[t.b] = hop[t.c] + 1;
+                    if (hop[t.c] + 1 < hop[t.a]) hop[t.a] = hop[t.c] + 1;
+                    if (hop[t.a] + 1 < hop[t.c]) hop[t.c] = hop[t.a] + 1;
+                }
+            }
+
+            float hScaleCap = Mathf.Min(sizeY * wscale / 22.0f, 1.0f);
+            float domeAmp = (minExt >= 18.0f ? Mathf.Clamp(0.28f * Mathf.Max(hScaleCap, 0.55f), 0.15f, 0.30f) : 0.10f) / wscale;
+            float gullyAmp = (minExt >= 18.0f ? Mathf.Clamp(0.24f * Mathf.Max(hScaleCap, 0.58f), 0.12f, 0.26f) : 0.08f) / wscale;
+            float microAmp = (minExt >= 18.0f ? Mathf.Clamp(0.04f * Mathf.Max(hScaleCap, 0.55f), 0.02f, 0.05f) : 0.02f) / wscale;
+
+            var dyArr = new float[pos.Count];
+            var gullyArr = new float[pos.Count];
+            for (int vi = 0; vi < pos.Count; vi++)
+            {
+                if (!isTopV[vi]) continue;
+                int h = hop[vi];
+                float wRelief = h == 0 ? 0f : (h == 1 ? 0.28f : (h == 2 ? 0.85f : 1.0f));
+                if (wRelief <= 0f) continue;
+                float wx = worldOrigin.x + pos[vi].x * wscale;
+                float wz = worldOrigin.z + pos[vi].z * wscale;
+                float dv = Stage8FTerrainAndScatter.SignedFbm(wx * 0.045f, wz * 0.045f, 2, 91011);
+                float gvRaw = Stage8FTerrainAndScatter.SignedFbm(wx * 0.082f, wz * 0.082f, 2, 91037);
+                float gv = Mathf.Pow(Mathf.Clamp01(1.0f - Mathf.Abs(gvRaw) * 2.45f), 2.2f);
+                float mv = Stage8FTerrainAndScatter.SignedFbm(wx * 0.165f, wz * 0.165f, 1, 91079);
+                float dy = (dv * domeAmp + mv * microAmp - gv * gullyAmp) * wRelief;
+                var p = pos[vi]; p.y += dy; pos[vi] = p;
+                dyArr[vi] = dy;
+                gullyArr[vi] = gv * wRelief;
+            }
+
+            var nbSum = new float[pos.Count];
+            var nbCnt = new int[pos.Count];
+            foreach (var t in tris)
+            {
+                if (t.cls != 2) continue;
+                nbSum[t.a] += pos[t.b].y + pos[t.c].y; nbCnt[t.a] += 2;
+                nbSum[t.b] += pos[t.a].y + pos[t.c].y; nbCnt[t.b] += 2;
+                nbSum[t.c] += pos[t.a].y + pos[t.b].y; nbCnt[t.c] += 2;
+            }
+            for (int vi = 0; vi < pos.Count; vi++)
+            {
+                Color c = col[vi];
+                if (isTopV[vi] && hop[vi] >= 1 && nbCnt[vi] > 0)
+                {
+                    float lap = (nbSum[vi] / nbCnt[vi]) - pos[vi].y;
+                    float depBelow = SmoothStep(0.02f / wscale, 0.28f / wscale, -dyArr[vi]);
+                    float concScore = SmoothStep(0.01f / wscale, 0.18f / wscale, lap);
+                    float interiorMask = hop[vi] <= 1 ? 0f : 1f;
+                    c.b = Mathf.Clamp01((depBelow * 0.42f + concScore * 0.38f + gullyArr[vi] * 0.48f) * interiorMask);
+                }
+                else c.b = 0f;
+                col[vi] = c;
+            }
+        }
+
+        var outTris = new List<(int a, int b, int c, int surf)>(tris.Count);
+        foreach (var t in tris) outTris.Add((t.a, t.b, t.c, t.surf));
+        return commitFn(pos, col, uv, wear, ao, outTris, unityName);
+    }
+
+    static float SmoothStep(float e0, float e1, float x)
+    {
+        float t = Mathf.Clamp01((x - e0) / Mathf.Max(1e-6f, e1 - e0));
+        return t * t * (3f - 2f * t);
+    }
+
+    struct BarkV
+    {
+        public Vector3 p, n;
+        public Color c;
+        public Vector2 uv;
     }
 
     public static Mesh BuildTreeMeshWithRootFlare(Stage8FGlbData.MeshData rawMesh, string unityName)
     {
         float minY = float.MaxValue, maxY = float.MinValue;
-        foreach (var p in rawMesh.primitives)
-            foreach (var v in p.positions)
+        foreach (var pr in rawMesh.primitives)
+            foreach (var v in pr.positions)
             {
                 if (v.y < minY) minY = v.y;
                 if (v.y > maxY) maxY = v.y;
@@ -630,50 +1035,121 @@ public static class Stage8FGeometryTools
         {
             bool isBark = prim.materialName.IndexOf("Bark", StringComparison.OrdinalIgnoreCase) >= 0 ||
                           prim.materialName.IndexOf("Wood", StringComparison.OrdinalIgnoreCase) >= 0;
-            int baseV = outPos.Count;
-            int[] idx = (int[])prim.indices.Clone();
 
-            // Canopy center for procedural radial crown AO + cluster normal stabilization
             Vector3 center = Vector3.zero;
             for (int i = 0; i < prim.positions.Length; i++) center += prim.positions[i];
             if (prim.positions.Length > 0) center /= prim.positions.Length;
-
             float maxR = 0.01f;
             for (int i = 0; i < prim.positions.Length; i++)
-            {
-                Vector3 d = prim.positions[i] - center;
-                maxR = Mathf.Max(maxR, d.magnitude);
-            }
+                maxR = Mathf.Max(maxR, (prim.positions[i] - center).magnitude);
 
+            var pVerts = new List<BarkV>(prim.positions.Length);
             for (int i = 0; i < prim.positions.Length; i++)
             {
-                Vector3 p = prim.positions[i];
-                float hn = Mathf.Clamp01((p.y - minY) / hSpan);
-                if (isBark && p.y < minY + 1.15f)
+                pVerts.Add(new BarkV
                 {
-                    float tRoot = Mathf.Clamp01(1f - (p.y - minY) / 1.15f);
-                    float ang = Mathf.Atan2(p.z, p.x);
-                    float lobe = 1.0f + 0.24f * Mathf.Sin(ang * 5.0f + 0.7f);
-                    float flare = 1.0f + 0.56f * Mathf.Pow(tRoot, 1.55f) * lobe;
-                    p.x *= flare;
-                    p.z *= flare;
-                    if (p.y <= minY + 0.08f)
-                        p.y -= 0.35f; // Root skirt anchors deep below ground mounds even on slopes
+                    p = prim.positions[i],
+                    n = (prim.normals != null && i < prim.normals.Length) ? prim.normals[i] : Vector3.up,
+                    c = prim.hasColor0 ? prim.color0[i] : Color.white,
+                    uv = (prim.uv0 != null && i < prim.uv0.Length) ? prim.uv0[i] : Vector2.zero
+                });
+            }
+            var pIdx = new List<int>(prim.indices);
+
+            if (isBark)
+            {
+                // Slice bark cylinder transversely at y = minY + 0.55 & minY + 1.05 so root buttress curves cleanly above ground!
+                foreach (float cutY in new[] { minY + 0.55f, minY + 1.05f })
+                {
+                    var cutMap = new Dictionary<ulong, int>();
+                    var nextIdx = new List<int>(pIdx.Count * 2);
+                    int CutEdge(int a, int b)
+                    {
+                        ulong ek = MakeEdgeKey(a, b);
+                        if (cutMap.TryGetValue(ek, out int id)) return id;
+                        float t = Mathf.Clamp01((cutY - pVerts[a].p.y) / (pVerts[b].p.y - pVerts[a].p.y));
+                        var vNew = new BarkV
+                        {
+                            p = Vector3.Lerp(pVerts[a].p, pVerts[b].p, t),
+                            n = Vector3.Lerp(pVerts[a].n, pVerts[b].n, t).normalized,
+                            c = Color.Lerp(pVerts[a].c, pVerts[b].c, t),
+                            uv = Vector2.Lerp(pVerts[a].uv, pVerts[b].uv, t)
+                        };
+                        id = pVerts.Count;
+                        pVerts.Add(vNew);
+                        cutMap[ek] = id;
+                        return id;
+                    }
+                    for (int t = 0; t + 2 < pIdx.Count; t += 3)
+                    {
+                        int[] vs = { pIdx[t], pIdx[t + 1], pIdx[t + 2] };
+                        bool[] above = { pVerts[vs[0]].p.y > cutY + 1e-4f, pVerts[vs[1]].p.y > cutY + 1e-4f, pVerts[vs[2]].p.y > cutY + 1e-4f };
+                        int abCnt = (above[0] ? 1 : 0) + (above[1] ? 1 : 0) + (above[2] ? 1 : 0);
+                        if (abCnt == 0 || abCnt == 3)
+                        {
+                            nextIdx.Add(vs[0]); nextIdx.Add(vs[1]); nextIdx.Add(vs[2]);
+                            continue;
+                        }
+                        // Rotate so lone vertex is vs[0]
+                        bool loneAbove = (abCnt == 1);
+                        int rot = (above[0] == loneAbove) ? 0 : ((above[1] == loneAbove) ? 1 : 2);
+                        int v0 = vs[rot], v1 = vs[(rot + 1) % 3], v2 = vs[(rot + 2) % 3];
+                        int m01 = CutEdge(v0, v1), m02 = CutEdge(v0, v2);
+                        nextIdx.Add(v0); nextIdx.Add(m01); nextIdx.Add(m02);
+                        nextIdx.Add(m01); nextIdx.Add(v1); nextIdx.Add(v2);
+                        nextIdx.Add(m01); nextIdx.Add(v2); nextIdx.Add(m02);
+                    }
+                    pIdx = nextIdx;
                 }
-                Vector3 n = (prim.normals != null && i < prim.normals.Length) ? prim.normals[i] : Vector3.up;
+            }
+
+            // Compute axis center near root zone
+            float lowX = 0f, lowZ = 0f;
+            int lowCnt = 0;
+            for (int i = 0; i < pVerts.Count; i++)
+            {
+                var p = pVerts[i].p;
+                if (p.y < minY + 1.25f && new Vector2(p.x, p.z).magnitude < 1.2f) { lowX += p.x; lowZ += p.z; lowCnt++; }
+            }
+            float axisX = lowX / Mathf.Max(lowCnt, 1), axisZ = lowZ / Mathf.Max(lowCnt, 1);
+
+            int baseV = outPos.Count;
+            for (int i = 0; i < pVerts.Count; i++)
+            {
+                Vector3 p = pVerts[i].p;
+                Vector3 n = pVerts[i].n;
+                float hn = Mathf.Clamp01((p.y - minY) / hSpan);
+                Vector2 rXz = new Vector2(p.x - axisX, p.z - axisZ);
+
+                if (isBark || (p.y < minY + 1.35f && rXz.magnitude < 1.05f))
+                {
+                    float tRoot = Mathf.Clamp01(1.0f - (p.y - minY) / 1.25f);
+                    if (tRoot > 0f)
+                    {
+                        float ang = Mathf.Atan2(rXz.y, rXz.x);
+                        float lobe = 0.5f + 0.5f * (Mathf.Cos(5.0f * ang + 0.7f) * 0.65f + Mathf.Sin(3.0f * ang - 1.1f) * 0.35f);
+                        float flare = 1.0f + Mathf.Pow(tRoot, 1.75f) * (0.48f + 0.44f * lobe);
+                        p.x = axisX + rXz.x * flare;
+                        p.z = axisZ + rXz.y * flare;
+                        p.y -= 0.18f * Mathf.Pow(tRoot, 2.0f);
+                    }
+                    if (p.y <= minY + 0.08f) p.y -= 0.16f;
+                }
+
                 Vector3 rel = p - center;
                 float rNorm = Mathf.Clamp01(rel.magnitude / maxR);
                 float crownAo = isBark
-                    ? Mathf.Lerp(0.72f, 1.0f, hn)
+                    ? Mathf.Lerp(0.68f, 1.0f, hn)
                     : Mathf.Clamp01(0.62f + 0.25f * rNorm + 0.22f * Mathf.Clamp01(n.y * 0.5f + 0.5f));
                 outPos.Add(p);
                 outNorm.Add(n);
-                outCol.Add(prim.hasColor0 ? prim.color0[i] : Color.white);
-                outUv0.Add(prim.uv0 != null && i < prim.uv0.Length ? prim.uv0[i] : Vector2.zero);
+                outCol.Add(pVerts[i].c);
+                outUv0.Add(pVerts[i].uv);
                 outUv1.Add(new Vector4(hn, rNorm, crownAo, isBark ? 0f : 1f));
             }
-            for (int t = 0; t < idx.Length; t++) idx[t] += baseV;
-            subTris.Add(idx);
+            int[] idxArr = new int[pIdx.Count];
+            for (int t = 0; t < idxArr.Length; t++) idxArr[t] = baseV + pIdx[t];
+            subTris.Add(idxArr);
         }
 
         var mesh = new Mesh { name = unityName };
@@ -685,13 +1161,13 @@ public static class Stage8FGeometryTools
         mesh.SetUVs(1, outUv1);
         mesh.subMeshCount = subTris.Count;
         for (int s = 0; s < subTris.Count; s++) mesh.SetTriangles(subTris[s], s);
+        mesh.RecalculateNormals();
         mesh.RecalculateBounds();
         return mesh;
     }
 
     public static Mesh BuildMergedStressTankMesh(Stage8FGlbData tankRaw)
     {
-        // Order: ArmorOlive, DarkMetal, Headlight, Tracks
         string[] matOrder = { "Mat_Tank_ArmorOlive", "Mat_Tank_DarkMetal", "Mat_Tank_Headlight", "Mat_Tank_Tracks" };
         var pos = new List<Vector3>();
         var norm = new List<Vector3>();
@@ -701,27 +1177,8 @@ public static class Stage8FGeometryTools
         var subTris = new List<int>[matOrder.Length];
         for (int i = 0; i < subTris.Length; i++) subTris[i] = new List<int>();
 
-        // Compute world transform for each node in LowPoly_Tank.glb
         var nodeWorld = new Matrix4x4[tankRaw.nodes.Count];
         for (int i = 0; i < tankRaw.nodes.Count; i++) nodeWorld[i] = Matrix4x4.identity;
-        for (int i = 0; i < tankRaw.nodes.Count; i++)
-        {
-            var n = tankRaw.nodes[i];
-            Quaternion rot = n.localRotation;
-            // Subtle turret/barrel stance matching Hero Tank
-            if (n.name.Contains("Turret")) rot = rot * Quaternion.Euler(0f, -8f, 0f);
-            if (n.name.Contains("Barrel")) rot = rot * Quaternion.Euler(-2f, 0f, 0f);
-            Matrix4x4 local = Matrix4x4.TRS(n.localPosition, rot, n.localScale);
-            if (n.parentIndex >= 0)
-            {
-                var p = tankRaw.nodes[n.parentIndex];
-                Matrix4x4 pMat = Matrix4x4.TRS(p.localPosition, p.localRotation, p.localScale);
-                nodeWorld[i] = pMat * local;
-            }
-            else nodeWorld[i] = local;
-        }
-
-        // Resolve full parent chains cleanly
         for (int pass = 0; pass < 3; pass++)
         {
             for (int i = 0; i < tankRaw.nodes.Count; i++)
@@ -778,40 +1235,8 @@ public static class Stage8FGeometryTools
 
     public static Mesh BuildTerrainConformingRoadMesh(Stage8FGlbData.MeshData rawRoad, Stage8FTerrainAndScatter.SpatialTriGridXZ terrainSampler)
     {
-        var trackGrid = new Stage8FTerrainAndScatter.SpatialTriGridXZ(10f);
-        if (rawRoad.primitives.Count > 0)
-        {
-            var tp = rawRoad.primitives[0];
-            trackGrid.AddMesh(tp.positions, tp.indices, Matrix4x4.identity);
-        }
-
+        // Keep Part A GLB road heights intact (fixing -Y open-sheet winding only) so sculpted curb sand drifts half-bury outer shoulders naturally!
         var mesh = BuildRawGlbMesh(rawRoad, "Road_Network_Fixed", fixOpenSheetWinding: true, flatFacet: false);
-        var verts = mesh.vertices;
-        var trackTris = mesh.GetTriangles(0);
-        var trackSet = new HashSet<int>(trackTris);
-
-        for (int i = 0; i < verts.Length; i++)
-        {
-            Vector3 p = verts[i];
-            float dTrack = trackGrid.MinDistXZ(p.x, p.z, 2.5f);
-            float baseGroundY = p.y;
-            if (terrainSampler != null && terrainSampler.SampleHeight(p.x, p.z, out float gy, out _))
-                baseGroundY = gy;
-
-            if (trackSet.Contains(i) || dTrack < 0.08f)
-            {
-                // Keep driving track cleanly flush above ground with zero sub-road light leaks
-                p.y = baseGroundY + 0.042f;
-            }
-            else
-            {
-                // Tuck outer curb edges gently below adjacent sculpted desert shoulders for semi-buried blend
-                float outerT = Mathf.Clamp01((dTrack - 0.08f) / 0.85f);
-                p.y = baseGroundY + Mathf.Lerp(0.042f, -0.10f, outerT);
-            }
-            verts[i] = p;
-        }
-        mesh.SetVertices(verts);
         mesh.RecalculateNormals();
         mesh.RecalculateBounds();
         return mesh;

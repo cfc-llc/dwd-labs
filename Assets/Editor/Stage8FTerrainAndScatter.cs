@@ -15,10 +15,10 @@ public static class Stage8FTerrainAndScatter
 
     public static PuddleSpec[] GetCuratedPuddleSpecs() => new[]
     {
-        // Unity (bx, by) coordinates calibrated to V3 foreground & V3 lower-right roadside (road- & lake-clear)
-        new PuddleSpec { cx = 21.6f, cz = -58.6f, rx = 3.0f, rz = 2.1f, angleRad = -0.25f, depth = 0.19f, sides = 12, seed = 101 },
-        new PuddleSpec { cx = 35.8f, cz = -43.6f, rx = 1.95f, rz = 1.35f, angleRad = 0.55f, depth = 0.14f, sides = 11, seed = 102 },
-        new PuddleSpec { cx = 40.2f, cz = -46.8f, rx = 1.80f, rz = 1.30f, angleRad = -0.25f, depth = 0.14f, sides = 10, seed = 103 },
+        // Unity XZ coordinates (Godot Z-flipped): V3 foreground natural V-hollow & two roadside hollows
+        new PuddleSpec { cx = 21.6f, cz = -58.6f, rx = 3.0f,  rz = 2.1f,  angleRad = -0.25f, depth = 0.165f, sides = 12, seed = 101 },
+        new PuddleSpec { cx = 35.8f, cz = -43.6f, rx = 1.90f, rz = 1.30f, angleRad =  0.55f, depth = 0.105f, sides = 11, seed = 102 },
+        new PuddleSpec { cx = 40.2f, cz = -46.8f, rx = 1.75f, rz = 1.25f, angleRad = -0.25f, depth = 0.105f, sides = 10, seed = 103 },
     };
 
     public class SpatialTriGridXZ
@@ -37,20 +37,16 @@ public static class Stage8FTerrainAndScatter
             this.cellSize = cellSize;
         }
 
-        public void Clear()
-        {
-            tris.Clear();
-            cells.Clear();
-        }
+        public void Clear() { tris.Clear(); cells.Clear(); }
 
         public void AddMesh(Vector3[] pos, int[] indices, Matrix4x4 xform)
         {
             for (int i = 0; i + 2 < indices.Length; i += 3)
             {
-                Vector3 a = xform.MultiplyPoint3x4(pos[indices[i]]);
-                Vector3 b = xform.MultiplyPoint3x4(pos[indices[i + 1]]);
-                Vector3 c = xform.MultiplyPoint3x4(pos[indices[i + 2]]);
-                AddTri(a, b, c);
+                AddTri(
+                    xform.MultiplyPoint3x4(pos[indices[i]]),
+                    xform.MultiplyPoint3x4(pos[indices[i + 1]]),
+                    xform.MultiplyPoint3x4(pos[indices[i + 2]]));
             }
         }
 
@@ -73,11 +69,7 @@ public static class Stage8FTerrainAndScatter
                 for (int gx = gx0; gx <= gx1; gx++)
                 {
                     long k = CellKey(gx, gz);
-                    if (!cells.TryGetValue(k, out var list))
-                    {
-                        list = new List<int>(4);
-                        cells[k] = list;
-                    }
+                    if (!cells.TryGetValue(k, out var list)) { list = new List<int>(4); cells[k] = list; }
                     list.Add(id);
                 }
             }
@@ -147,7 +139,6 @@ public static class Stage8FTerrainAndScatter
 
         static float PointTriDistSqXZ(Vector2 p, Vector2 a, Vector2 b, Vector2 c)
         {
-            // Inside check first
             float s1 = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
             float s2 = (c.x - b.x) * (p.y - b.y) - (c.y - b.y) * (p.x - b.x);
             float s3 = (a.x - c.x) * (p.y - c.y) - (a.y - c.y) * (p.x - c.x);
@@ -165,9 +156,51 @@ public static class Stage8FTerrainAndScatter
         }
     }
 
+    sealed class SpatialPtGridXZ
+    {
+        readonly Dictionary<long, List<Vector2>> buckets = new Dictionary<long, List<Vector2>>();
+        readonly float cell;
+
+        public SpatialPtGridXZ(float cellSize) { cell = cellSize; }
+        public bool IsEmpty => buckets.Count == 0;
+        static long Key(int gx, int gz) => ((long)gx << 32) ^ (uint)gz;
+
+        public void Add(Vector2 p)
+        {
+            long k = Key(Mathf.FloorToInt(p.x / cell), Mathf.FloorToInt(p.y / cell));
+            if (!buckets.TryGetValue(k, out var l)) { l = new List<Vector2>(8); buckets[k] = l; }
+            l.Add(p);
+        }
+
+        public void AddRange(IEnumerable<Vector2> pts)
+        {
+            foreach (var p in pts) Add(p);
+        }
+
+        public float MinDistSq(float px, float pz)
+        {
+            int gx = Mathf.FloorToInt(px / cell), gz = Mathf.FloorToInt(pz / cell);
+            float best = 1e12f;
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                for (int dz = -1; dz <= 1; dz++)
+                {
+                    if (!buckets.TryGetValue(Key(gx + dx, gz + dz), out var l)) continue;
+                    for (int i = 0; i < l.Count; i++)
+                    {
+                        float ddx = px - l[i].x, ddz = pz - l[i].y;
+                        float d2 = ddx * ddx + ddz * ddz;
+                        if (d2 < best) best = d2;
+                    }
+                }
+            }
+            return best;
+        }
+    }
+
     static float SmoothStep(float e0, float e1, float x)
     {
-        float t = Mathf.Clamp01((x - e0) / (e1 - e0));
+        float t = Mathf.Clamp01((x - e0) / Mathf.Max(1e-6f, e1 - e0));
         return t * t * (3f - 2f * t);
     }
 
@@ -178,47 +211,108 @@ public static class Stage8FTerrainAndScatter
         return ((n ^ (n >> 16)) & 0x00ffffffu) / 16777215f;
     }
 
-    static float ValueNoise(float x, float z)
+    static float GradNoise2D(float x, float z, int seed)
     {
         int ix = Mathf.FloorToInt(x), iz = Mathf.FloorToInt(z);
         float fx = x - ix, fz = z - iz;
-        float u = fx * fx * (3f - 2f * fx), v = fz * fz * (3f - 2f * fz);
-        float a = Hash2(ix, iz), b = Hash2(ix + 1, iz), c = Hash2(ix, iz + 1), d = Hash2(ix + 1, iz + 1);
-        return Mathf.Lerp(Mathf.Lerp(a, b, u), Mathf.Lerp(c, d, u), v);
+        float ux = fx * fx * fx * (fx * (fx * 6f - 15f) + 10f);
+        float uz = fz * fz * fz * (fz * (fz * 6f - 15f) + 10f);
+
+        float GradDot(int gx, int gz, float dx, float dz)
+        {
+            uint h = (uint)(gx * 374761393 + gz * 668265263 + seed * 1442695041);
+            h = (h ^ (h >> 13)) * 1274126177u;
+            float ang = (((h ^ (h >> 16)) & 0xFFFFu) / 65535f) * Mathf.PI * 2f;
+            return (Mathf.Cos(ang) * dx + Mathf.Sin(ang) * dz) * 1.4142135f;
+        }
+
+        float n00 = GradDot(ix, iz, fx, fz);
+        float n10 = GradDot(ix + 1, iz, fx - 1f, fz);
+        float n01 = GradDot(ix, iz + 1, fx, fz - 1f);
+        float n11 = GradDot(ix + 1, iz + 1, fx - 1f, fz - 1f);
+        return Mathf.Clamp(Mathf.Lerp(Mathf.Lerp(n00, n10, ux), Mathf.Lerp(n01, n11, ux), uz), -1f, 1f);
     }
 
-    static float Fbm(float x, float z, int oct = 3)
+    public static float SignedFbm(float x, float z, int oct = 2, int seed = 801821)
     {
         float sum = 0f, amp = 0.5f, norm = 0f;
         for (int i = 0; i < oct; i++)
         {
-            sum += amp * ValueNoise(x, z);
+            sum += amp * GradNoise2D(x, z, seed + i * 79);
             norm += amp;
-            x = x * 2.07f + 13.7f;
-            z = z * 2.03f - 7.9f;
+            float nx = x * 1.64f - z * 1.23f + 13.7f;
+            float nz = x * 1.23f + z * 1.64f - 7.9f;
+            x = nx; z = nz;
             amp *= 0.5f;
         }
         return sum / Mathf.Max(0.001f, norm);
     }
 
+    public static float SignedRidged(float x, float z, int oct = 2, int seed = 801899)
+    {
+        float sum = 0f, amp = 0.5f, norm = 0f;
+        for (int i = 0; i < oct; i++)
+        {
+            float v = 1.0f - Mathf.Abs(GradNoise2D(x, z, seed + i * 97));
+            sum += amp * v;
+            norm += amp;
+            float nx = x * 1.64f - z * 1.23f + 9.1f;
+            float nz = x * 1.23f + z * 1.64f - 11.3f;
+            x = nx; z = nz;
+            amp *= 0.5f;
+        }
+        return sum / Mathf.Max(0.001f, norm);
+    }
+
+    static float DuneBroadWarped(float wx, float wz)
+    {
+        float dx = SignedFbm(wx * 0.008f + 1.7f, wz * 0.008f - 2.3f, 2, 801831) * 24.0f;
+        float dz = SignedFbm(wx * 0.008f - 4.1f, wz * 0.008f + 3.9f, 2, 801857) * 24.0f;
+        return SignedFbm((wx + dx) * 0.0075f, (wz + dz) * 0.0075f, 3, 801821);
+    }
+
+    public static bool PointInTriXZ(float px, float pz, Vector3 a, Vector3 b, Vector3 c)
+    {
+        float d1 = (px - b.x) * (a.z - b.z) - (a.x - b.x) * (pz - b.z);
+        float d2 = (px - c.x) * (b.z - c.z) - (b.x - c.x) * (pz - c.z);
+        float d3 = (px - a.x) * (c.z - a.z) - (c.x - a.x) * (pz - a.z);
+        bool hasNeg = (d1 < 0f) || (d2 < 0f) || (d3 < 0f);
+        bool hasPos = (d1 > 0f) || (d2 > 0f) || (d3 > 0f);
+        return !(hasNeg && hasPos);
+    }
+
+    static float MinDistPtListSq(float px, float pz, List<Vector2> pts)
+    {
+        float best = 1e12f;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            float dx = px - pts[i].x, dz = pz - pts[i].y;
+            float d2 = dx * dx + dz * dz;
+            if (d2 < best) best = d2;
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// Godot-matched 1024x1024 Danielsson 8SSEDT Road Distance-to-Desert & Outward Normal Mask:
+    /// R = dEdgeMeters / 4.5f, G = outwardDir.x * 0.5 + 0.5, B = outwardDir.z * 0.5 + 0.5, A = outerCurbMask [0..1].
+    /// Rect in Unity XZ: X in [-140, 140], Z in [-120, 160] (Z-flipped from Godot [-160, 120]).
+    /// </summary>
     public static Texture2D BakeRoadSoilMaskPng(Stage8FGlbData rawGlb, string assetPath, out Vector4 worldRectMinMaxXZ)
     {
-        // Covers Road_Network Unity XZ: X in [-75, 85], Z in [-95, 470]
-        const float minX = -75f, maxX = 85f, minZ = -95f, maxZ = 470f;
+        const float minX = -140f, maxX = 140f, minZ = -120f, maxZ = 160f;
         worldRectMinMaxXZ = new Vector4(minX, minZ, maxX, maxZ);
         const int W = 1024, H = 1024;
-        float sx = (maxX - minX) / W, sz = (maxZ - minZ) / H;
+        float pxM = (maxX - minX) / W;
+        float sz = (maxZ - minZ) / H;
 
         var roadNode = rawGlb.nodes.Find(n => n.name == "Road_Network");
         var roadMesh = rawGlb.meshes[roadNode.meshIndex];
 
-        var dist = new float[W * H];
+        var isRoad = new byte[W * H];
         var trackMask = new bool[W * H];
         var curbMask = new bool[W * H];
-        const float INF = 1e6f;
-        for (int i = 0; i < W * H; i++) dist[i] = INF;
 
-        // Rasterize track (prim 0) and curb (prim 1) triangles into mask grid
         for (int pi = 0; pi < roadMesh.primitives.Count; pi++)
         {
             var prim = roadMesh.primitives[pi];
@@ -230,142 +324,206 @@ public static class Stage8FTerrainAndScatter
                 Vector3 c = prim.positions[prim.indices[t + 2]];
                 float tMinX = Mathf.Min(a.x, Mathf.Min(b.x, c.x)), tMaxX = Mathf.Max(a.x, Mathf.Max(b.x, c.x));
                 float tMinZ = Mathf.Min(a.z, Mathf.Min(b.z, c.z)), tMaxZ = Mathf.Max(a.z, Mathf.Max(b.z, c.z));
-                int ix0 = Mathf.Clamp(Mathf.FloorToInt((tMinX - minX) / sx) - 1, 0, W - 1);
-                int ix1 = Mathf.Clamp(Mathf.CeilToInt((tMaxX - minX) / sx) + 1, 0, W - 1);
+                int ix0 = Mathf.Clamp(Mathf.FloorToInt((tMinX - minX) / pxM) - 1, 0, W - 1);
+                int ix1 = Mathf.Clamp(Mathf.CeilToInt((tMaxX - minX) / pxM) + 1, 0, W - 1);
                 int iz0 = Mathf.Clamp(Mathf.FloorToInt((tMinZ - minZ) / sz) - 1, 0, H - 1);
                 int iz1 = Mathf.Clamp(Mathf.CeilToInt((tMaxZ - minZ) / sz) + 1, 0, H - 1);
-
                 for (int iz = iz0; iz <= iz1; iz++)
                 {
                     float wz = minZ + (iz + 0.5f) * sz;
                     for (int ix = ix0; ix <= ix1; ix++)
                     {
-                        float wx = minX + (ix + 0.5f) * sx;
+                        float wx = minX + (ix + 0.5f) * pxM;
                         if (PointInTriXZ(wx, wz, a, b, c))
                         {
                             int k = iz * W + ix;
-                            if (isCurb) curbMask[k] = true;
-                            else { trackMask[k] = true; dist[k] = 0f; }
+                            isRoad[k] = 1;
+                            if (isCurb) curbMask[k] = true; else trackMask[k] = true;
                         }
                     }
                 }
             }
         }
 
-        // Exact 8SSEDT Euclidean Distance Transform (dx, dz offsets in grid units scaled to meters)
-        var gx = new int[W * H];
-        var gz = new int[W * H];
+        // 1-pixel morphological closing (dilate then erode) to seal any sub-pixel triangle seam
+        var isDil = new byte[W * H];
+        for (int py = 0; py < H; py++)
+        {
+            int ym = Mathf.Max(py - 1, 0), yp = Mathf.Min(py + 1, H - 1);
+            int ro = py * W;
+            for (int px = 0; px < W; px++)
+            {
+                int xm = Mathf.Max(px - 1, 0), xp = Mathf.Min(px + 1, W - 1);
+                if (isRoad[ro + px] == 1 || isRoad[ro + xm] == 1 || isRoad[ro + xp] == 1 ||
+                    isRoad[ym * W + px] == 1 || isRoad[ym * W + xm] == 1 || isRoad[ym * W + xp] == 1 ||
+                    isRoad[yp * W + px] == 1 || isRoad[yp * W + xm] == 1 || isRoad[yp * W + xp] == 1)
+                    isDil[ro + px] = 1;
+            }
+        }
+        for (int py = 0; py < H; py++)
+        {
+            int ym = Mathf.Max(py - 1, 0), yp = Mathf.Min(py + 1, H - 1);
+            int ro = py * W;
+            for (int px = 0; px < W; px++)
+            {
+                int xm = Mathf.Max(px - 1, 0), xp = Mathf.Min(px + 1, W - 1);
+                isRoad[ro + px] = (isDil[ro + px] == 1 && isDil[ro + xm] == 1 && isDil[ro + xp] == 1 &&
+                                   isDil[ym * W + px] == 1 && isDil[ym * W + xm] == 1 && isDil[ym * W + xp] == 1 &&
+                                   isDil[yp * W + px] == 1 && isDil[yp * W + xm] == 1 && isDil[yp * W + xp] == 1) ? (byte)1 : (byte)0;
+            }
+        }
+
+        // Danielsson 8SSEDT: vector (dx, dy) points from road pixel -> nearest desert (isRoad == 0)
+        var dxArr = new int[W * H];
+        var dyArr = new int[W * H];
+        var d2Arr = new int[W * H];
         for (int i = 0; i < W * H; i++)
         {
-            if (trackMask[i] || curbMask[i]) { gx[i] = 0; gz[i] = 0; dist[i] = 0f; }
-            else { gx[i] = 10000; gz[i] = 10000; dist[i] = INF; }
+            if (isRoad[i] == 0) { dxArr[i] = 0; dyArr[i] = 0; d2Arr[i] = 0; }
+            else { dxArr[i] = 9999; dyArr[i] = 9999; d2Arr[i] = 199960002; }
         }
 
-        void TryNeighbor(int x, int z, int nx, int nz, float scaleX, float scaleZ)
+        void TryNb(int idx, int ni, int ox, int oy, ref int bd2, ref int bdx, ref int bdy)
         {
-            if (nx < 0 || nx >= W || nz < 0 || nz >= H) return;
-            int id = z * W + x, nid = nz * W + nx;
-            int candX = gx[nid] + Mathf.Abs(nx - x);
-            int candZ = gz[nid] + Mathf.Abs(nz - z);
-            float d2 = (candX * scaleX) * (candX * scaleX) + (candZ * scaleZ) * (candZ * scaleZ);
-            if (d2 < dist[id]) { dist[id] = d2; gx[id] = candX; gz[id] = candZ; }
+            int cdx = dxArr[ni] + ox, cdy = dyArr[ni] + oy;
+            int cd2 = cdx * cdx + cdy * cdy;
+            if (cd2 < bd2) { bd2 = cd2; bdx = cdx; bdy = cdy; }
         }
 
-        for (int z = 0; z < H; z++)
-            for (int x = 0; x < W; x++)
+        for (int py = 0; py < H; py++)
+        {
+            int ro = py * W;
+            for (int px = 0; px < W; px++)
             {
-                TryNeighbor(x, z, x - 1, z, sx, sz);
-                TryNeighbor(x, z, x - 1, z - 1, sx, sz);
-                TryNeighbor(x, z, x, z - 1, sx, sz);
-                TryNeighbor(x, z, x + 1, z - 1, sx, sz);
+                int idx = ro + px;
+                if (isRoad[idx] == 0) continue;
+                int bd2 = d2Arr[idx], bdx = dxArr[idx], bdy = dyArr[idx];
+                if (px > 0) TryNb(idx, idx - 1, -1, 0, ref bd2, ref bdx, ref bdy);
+                if (py > 0)
+                {
+                    int up = (py - 1) * W;
+                    TryNb(idx, up + px, 0, -1, ref bd2, ref bdx, ref bdy);
+                    if (px > 0) TryNb(idx, up + px - 1, -1, -1, ref bd2, ref bdx, ref bdy);
+                    if (px + 1 < W) TryNb(idx, up + px + 1, 1, -1, ref bd2, ref bdx, ref bdy);
+                }
+                dxArr[idx] = bdx; dyArr[idx] = bdy; d2Arr[idx] = bd2;
             }
-        for (int z = H - 1; z >= 0; z--)
-            for (int x = W - 1; x >= 0; x--)
+            for (int px = W - 2; px >= 0; px--)
             {
-                TryNeighbor(x, z, x + 1, z, sx, sz);
-                TryNeighbor(x, z, x - 1, z + 1, sx, sz);
-                TryNeighbor(x, z, x, z + 1, sx, sz);
-                TryNeighbor(x, z, x + 1, z + 1, sx, sz);
+                int idx = ro + px;
+                if (isRoad[idx] == 0) continue;
+                int cdx = dxArr[idx + 1] + 1, cdy = dyArr[idx + 1];
+                int cd2 = cdx * cdx + cdy * cdy;
+                if (cd2 < d2Arr[idx]) { dxArr[idx] = cdx; dyArr[idx] = cdy; d2Arr[idx] = cd2; }
             }
+        }
+        for (int py = H - 1; py >= 0; py--)
+        {
+            int ro = py * W;
+            for (int px = W - 1; px >= 0; px--)
+            {
+                int idx = ro + px;
+                if (isRoad[idx] == 0) continue;
+                int bd2 = d2Arr[idx], bdx = dxArr[idx], bdy = dyArr[idx];
+                if (px + 1 < W) TryNb(idx, idx + 1, 1, 0, ref bd2, ref bdx, ref bdy);
+                if (py + 1 < H)
+                {
+                    int dn = (py + 1) * W;
+                    TryNb(idx, dn + px, 0, 1, ref bd2, ref bdx, ref bdy);
+                    if (px + 1 < W) TryNb(idx, dn + px + 1, 1, 1, ref bd2, ref bdx, ref bdy);
+                    if (px > 0) TryNb(idx, dn + px - 1, -1, 1, ref bd2, ref bdx, ref bdy);
+                }
+                dxArr[idx] = bdx; dyArr[idx] = bdy; d2Arr[idx] = bd2;
+            }
+            for (int px = 1; px < W; px++)
+            {
+                int idx = ro + px;
+                if (isRoad[idx] == 0) continue;
+                int cdx = dxArr[idx - 1] - 1, cdy = dyArr[idx - 1];
+                int cd2 = cdx * cdx + cdy * cdy;
+                if (cd2 < d2Arr[idx]) { dxArr[idx] = cdx; dyArr[idx] = cdy; d2Arr[idx] = cd2; }
+            }
+        }
 
-        // Bake asymmetric random windblown soil tongues & T-junction interior curb suppression (B)
+        // Interior T-junction curb suppression (A channel)
         var rawOuterCurb = new float[W * H];
-        int[] dirX = { 1, 1, 0, -1, -1, -1, 0, 1 };
-        int[] dirZ = { 0, 1, 1, 1, 0, -1, -1, -1 };
-        int rSteps = Mathf.Max(4, Mathf.RoundToInt(2.6f / sx));
-        for (int z = 0; z < H; z++)
+        int[] oDirX = { 1, 1, 0, -1, -1, -1, 0, 1 };
+        int[] oDirZ = { 0, 1, 1, 1, 0, -1, -1, -1 };
+        int rSteps = Mathf.Max(4, Mathf.RoundToInt(2.6f / pxM));
+        for (int py = 0; py < H; py++)
         {
-            for (int x = 0; x < W; x++)
+            for (int px = 0; px < W; px++)
             {
-                int id = z * W + x;
-                if (!curbMask[id]) { rawOuterCurb[id] = 0f; continue; }
-                int trackDirs = 0;
-                int oppPairs = 0;
+                int id = py * W + px;
+                if (!curbMask[id]) { rawOuterCurb[id] = 1f; continue; }
+                int trackDirs = 0, oppPairs = 0;
                 var hitDir = new bool[8];
                 for (int d = 0; d < 8; d++)
                 {
                     for (int sStep = 1; sStep <= rSteps; sStep++)
                     {
-                        int nx = x + dirX[d] * sStep;
-                        int nz = z + dirZ[d] * sStep;
-                        if (nx >= 0 && nx < W && nz >= 0 && nz < H && trackMask[nz * W + nx])
+                        int nx = px + oDirX[d] * sStep, ny = py + oDirZ[d] * sStep;
+                        if (nx >= 0 && nx < W && ny >= 0 && ny < H && trackMask[ny * W + nx])
                         {
-                            hitDir[d] = true;
-                            break;
+                            hitDir[d] = true; break;
                         }
                     }
                     if (hitDir[d]) trackDirs++;
                 }
                 for (int d = 0; d < 4; d++)
                     if (hitDir[d] && hitDir[d + 4]) oppPairs++;
-                // Curb crossing an interior T-junction has road track on opposite sides or surrounding > 4 octants
                 rawOuterCurb[id] = (oppPairs > 0 || trackDirs >= 5) ? 0f : 1f;
             }
         }
 
         var pixels = new Color32[W * H];
-        for (int z = 0; z < H; z++)
+        for (int py = 0; py < H; py++)
         {
-            float wz = minZ + (z + 0.5f) * sz;
-            for (int x = 0; x < W; x++)
+            int ro = py * W;
+            for (int px = 0; px < W; px++)
             {
-                float wx = minX + (x + 0.5f) * sx;
-                int id = z * W + x;
-                float dMeters = Mathf.Sqrt(dist[id]);
-                float distNorm = Mathf.Clamp01(dMeters / 10f);
-
-                // Asymmetric gusting windblown desert soil tongues (zero symmetric bands & zero T-junction circular blobs)
-                float windU = wx * 0.86f + wz * 0.51f;
-                float windV = -wx * 0.51f + wz * 0.86f;
-                float tongue = Fbm(windU * 0.026f + 4.1f, windV * 0.072f - 2.3f, 3);
-                float gust = Fbm(wx * 0.088f - 6.7f, wz * 0.078f + 3.4f, 3);
-                float asym = Mathf.Clamp01((tongue * 0.72f + gust * 0.48f - 0.34f) * 2.15f);
-                float curbBias = curbMask[id] ? Mathf.Lerp(0.18f, 0.88f, rawOuterCurb[id]) : (trackMask[id] ? 0.08f : 1.0f);
-                float driftCover = Mathf.Clamp01(asym * curbBias);
-                if (!trackMask[id] && !curbMask[id]) driftCover = Mathf.Clamp01(0.55f + 0.45f * asym);
-
-                // Smooth 3x3 average of curbOuterMask so interior T-junction seams fade cleanly
-                float curbAccum = 0f;
-                if (curbMask[id])
+                int idx = ro + px;
+                if (isRoad[idx] == 1)
                 {
+                    float distPx = Mathf.Sqrt(d2Arr[idx]);
+                    float rVal = Mathf.Clamp01((distPx * pxM) / 4.5f);
+                    float invL = 1.0f / Mathf.Max(distPx, 0.001f);
+                    float gVal = Mathf.Clamp01(dxArr[idx] * invL * 0.5f + 0.5f);
+                    float bVal = Mathf.Clamp01(dyArr[idx] * invL * 0.5f + 0.5f);
+                    float curbOut = rawOuterCurb[idx];
+                    pixels[idx] = new Color32(
+                        (byte)Mathf.RoundToInt(rVal * 255f),
+                        (byte)Mathf.RoundToInt(gVal * 255f),
+                        (byte)Mathf.RoundToInt(bVal * 255f),
+                        (byte)Mathf.RoundToInt(curbOut * 255f));
+                }
+                else
+                {
+                    float gxSum = 0f, gzSum = 0f;
                     int cnt = 0;
-                    for (int oz = -1; oz <= 1; oz++)
+                    for (int oy = -1; oy <= 1; oy++)
+                    {
+                        int ny = py + oy; if (ny < 0 || ny >= H) continue;
                         for (int ox = -1; ox <= 1; ox++)
                         {
-                            int nx = Mathf.Clamp(x + ox, 0, W - 1), nz = Mathf.Clamp(z + oz, 0, H - 1);
-                            curbAccum += rawOuterCurb[nz * W + nx];
-                            cnt++;
+                            if (ox == 0 && oy == 0) continue;
+                            int nx = px + ox; if (nx < 0 || nx >= W) continue;
+                            int ni = ny * W + nx;
+                            if (isRoad[ni] == 1)
+                            {
+                                float dl = Mathf.Max(Mathf.Sqrt(d2Arr[ni]), 0.001f);
+                                gxSum += dxArr[ni] / dl; gzSum += dyArr[ni] / dl; cnt++;
+                            }
                         }
-                    curbAccum /= cnt;
+                    }
+                    float gOut = 0.5f, bOut = 0.5f;
+                    if (cnt > 0)
+                    {
+                        float gl = Mathf.Sqrt(gxSum * gxSum + gzSum * gzSum);
+                        if (gl > 0.001f) { gOut = Mathf.Clamp01((gxSum / gl) * 0.5f + 0.5f); bOut = Mathf.Clamp01((gzSum / gl) * 0.5f + 0.5f); }
+                    }
+                    pixels[idx] = new Color32(0, (byte)Mathf.RoundToInt(gOut * 255f), (byte)Mathf.RoundToInt(bOut * 255f), 255);
                 }
-                float wearMask = trackMask[id] ? Mathf.Clamp01(0.45f + 0.55f * gust - driftCover * 0.35f) : 0f;
-
-                pixels[id] = new Color32(
-                    (byte)Mathf.RoundToInt(Mathf.Clamp01(distNorm) * 255f),
-                    (byte)Mathf.RoundToInt(Mathf.Clamp01(driftCover) * 255f),
-                    (byte)Mathf.RoundToInt(Mathf.Clamp01(curbAccum) * 255f),
-                    (byte)Mathf.RoundToInt(Mathf.Clamp01(wearMask) * 255f)
-                );
             }
         }
 
@@ -378,83 +536,71 @@ public static class Stage8FTerrainAndScatter
         return AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
     }
 
+    /// <summary>
+    /// Godot-matched 512x512 linear RGBA8 oasis_biome_map covering X in [-220, 220], Z in [-180, 260].
+    /// R = feathered oasis moisture/moss gradient, G = tight canopy litter humus, B = shore damp, A = rock pediment dust.
+    /// </summary>
     public static Texture2D BakeOasisBiomeMapPng(
-        Stage8FGlbData rawGlb,
-        SpatialTriGridXZ waterGrid,
-        SpatialTriGridXZ roadGrid,
-        Dictionary<string, object> layout,
+        List<Vector2> treePositions,
+        List<Vector2> bushPositions,
+        List<Vector2> waterPts,
+        List<Vector2> roadPts,
+        List<(float wx, float wz, float rad, float rockH)> rockFootprints,
         string assetPath,
         out Vector4 worldRectMinMaxXZ)
     {
-        const float minX = -160f, maxX = 160f, minZ = -160f, maxZ = 160f;
+        const float minX = -220f, maxX = 220f, minZ = -180f, maxZ = 260f;
         worldRectMinMaxXZ = new Vector4(minX, minZ, maxX, maxZ);
         const int W = 512, H = 512;
         float sx = (maxX - minX) / W, sz = (maxZ - minZ) / H;
 
-        var treePositions = new List<Vector2>();
-        foreach (var fObj in Stage8FMiniJson.AsList(layout["foliage_instances"]))
-        {
-            var fd = Stage8FMiniJson.AsDict(fObj);
-            if (Stage8FMiniJson.AsStr(fd["asset"]).StartsWith("Tree_"))
-            {
-                Vector3 up = Stage8FMiniJson.BlenderPosToUnity(fd["pos"]);
-                treePositions.Add(new Vector2(up.x, up.z));
-            }
-        }
+        var treeGrid = new SpatialPtGridXZ(18f); treeGrid.AddRange(treePositions);
+        var bushGrid = new SpatialPtGridXZ(12f); bushGrid.AddRange(bushPositions);
+        var waterGrid = new SpatialPtGridXZ(12f); waterGrid.AddRange(waterPts);
+        var roadGrid = new SpatialPtGridXZ(12f); roadGrid.AddRange(roadPts);
 
-        var rockSites = new List<(Vector2 p, float rad)>();
-        foreach (var lObj in Stage8FMiniJson.AsList(layout["landmarks"]))
-        {
-            var ld = Stage8FMiniJson.AsDict(lObj);
-            Vector3 up = Stage8FMiniJson.BlenderPosToUnity(ld["pos"]);
-            string nm = Stage8FMiniJson.AsStr(ld["name"]);
-            float r = nm.StartsWith("Mesa_") ? 34f : (nm.StartsWith("Rock_") ? 16f : 24f);
-            rockSites.Add((new Vector2(up.x, up.z), r));
-        }
+        var nearRocks = new List<(float x, float z, float rad)>();
+        foreach (var rf in rockFootprints)
+            if (Mathf.Abs(rf.wx) < 280f && rf.wz > -240f && rf.wz < 320f)
+                nearRocks.Add((rf.wx, rf.wz, rf.rad));
 
         var pixels = new Color32[W * H];
-        for (int z = 0; z < H; z++)
+        for (int pz = 0; pz < H; pz++)
         {
-            float wz = minZ + (z + 0.5f) * sz;
-            for (int x = 0; x < W; x++)
+            float wz = minZ + (pz + 0.5f) * sz;
+            for (int px = 0; px < W; px++)
             {
-                float wx = minX + (x + 0.5f) * sx;
-                float lakeDist = waterGrid.MinDistXZ(wx, wz, 28f);
-                float roadDist = roadGrid.MinDistXZ(wx, wz, 14f);
+                float wx = minX + (px + 0.5f) * sx;
+                float dTree = treeGrid.IsEmpty ? 999f : Mathf.Sqrt(treeGrid.MinDistSq(wx, wz));
+                float dBush = bushGrid.IsEmpty ? 999f : Mathf.Sqrt(bushGrid.MinDistSq(wx, wz));
+                float dWater = waterGrid.IsEmpty ? 999f : Mathf.Sqrt(waterGrid.MinDistSq(wx, wz));
+                float dRoad = roadGrid.IsEmpty ? 999f : Mathf.Sqrt(roadGrid.MinDistSq(wx, wz));
 
-                float n = Fbm(wx * 0.11f, wz * 0.11f, 3);
-                float patchN = Fbm(wx * 0.31f + 4.2f, wz * 0.29f - 3.1f, 2);
-                // R: broken subtle organic oasis soil patches (never a flat green disk around the lake)
-                float oasisHalo = SmoothStep(11.0f, 1.5f, lakeDist + (n - 0.5f) * 4.5f) * SmoothStep(1.4f, 4.5f, roadDist) * SmoothStep(0.38f, 0.78f, patchN);
+                float wTree = 1.0f - SmoothStep(2.0f, 15.5f, dTree);
+                float wBush = (1.0f - SmoothStep(0.8f, 4.6f, dBush)) * SmoothStep(14.0f, 28.0f, wx) * 0.65f;
+                float wEastShore = (1.0f - SmoothStep(0.5f, 9.5f, dWater)) * SmoothStep(10.0f, 26.0f, wx) * 0.52f;
+                float grassW = Mathf.Clamp01(Mathf.Max(wTree, Mathf.Max(wBush, wEastShore)))
+                               * SmoothStep(3.2f, 5.6f, dRoad) * SmoothStep(-0.2f, 1.4f, dWater);
 
-                // G: tight organic tree root-collar contact zone breaking ground seams
-                float treeMin = 99f;
-                Vector2 p2 = new Vector2(wx, wz);
-                for (int ti = 0; ti < treePositions.Count; ti++)
+                float humusW = Mathf.Clamp01(1.0f - SmoothStep(0.5f, 2.4f, dTree)) * SmoothStep(2.4f, 4.4f, dRoad);
+                float wetBelt = Mathf.Clamp01(1.0f - SmoothStep(0.0f, 3.8f, dWater)) * SmoothStep(2.6f, 4.2f, dRoad);
+
+                float dustApron = 0f;
+                for (int ri = 0; ri < nearRocks.Count; ri++)
                 {
-                    float d = Vector2.Distance(p2, treePositions[ti]);
-                    if (d < treeMin) treeMin = d;
-                }
-                float litter = SmoothStep(3.4f, 0.45f, treeMin + (patchN - 0.5f) * 1.4f);
-
-                // B: shore damp band right around lake water
-                float shoreDamp = SmoothStep(8.0f, 0.0f, lakeDist);
-
-                // A: rock pediment dust around nearby rocks/boulders
-                float rockDust = 0f;
-                for (int ri = 0; ri < rockSites.Count; ri++)
-                {
-                    float d = Vector2.Distance(p2, rockSites[ri].p);
-                    float w = SmoothStep(rockSites[ri].rad + 8f, rockSites[ri].rad * 0.45f, d);
-                    if (w > rockDust) rockDust = w;
+                    var rf = nearRocks[ri];
+                    float dx = wx - rf.x, dz = wz - rf.z;
+                    if (Mathf.Abs(dx) > rf.rad * 1.65f || Mathf.Abs(dz) > rf.rad * 1.65f) continue;
+                    float dr = Mathf.Sqrt(dx * dx + dz * dz);
+                    if (dr < rf.rad * 1.60f)
+                        dustApron = Mathf.Max(dustApron, 1.0f - SmoothStep(rf.rad * 0.78f, rf.rad * 1.55f, dr));
                 }
 
-                pixels[z * W + x] = new Color32(
-                    (byte)Mathf.RoundToInt(Mathf.Clamp01(oasisHalo) * 255f),
-                    (byte)Mathf.RoundToInt(Mathf.Clamp01(litter) * 255f),
-                    (byte)Mathf.RoundToInt(Mathf.Clamp01(shoreDamp) * 255f),
-                    (byte)Mathf.RoundToInt(Mathf.Clamp01(rockDust) * 255f)
-                );
+                pixels[pz * W + px] = new Color32(
+                    (byte)Mathf.RoundToInt(grassW * 255f),
+                    (byte)Mathf.RoundToInt(humusW * 255f),
+                    (byte)Mathf.RoundToInt(wetBelt * 255f),
+                    (byte)Mathf.RoundToInt(Mathf.Clamp01(dustApron) * 255f));
             }
         }
 
@@ -467,31 +613,76 @@ public static class Stage8FTerrainAndScatter
         return AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
     }
 
-    static bool PointInTriXZ(float px, float pz, Vector3 a, Vector3 b, Vector3 c)
+    struct IndexedTri
     {
-        float d1 = (px - b.x) * (a.z - b.z) - (a.x - b.x) * (pz - b.z);
-        float d2 = (px - c.x) * (b.z - c.z) - (b.x - c.x) * (pz - c.z);
-        float d3 = (px - a.x) * (c.z - a.z) - (c.x - a.x) * (pz - a.z);
-        bool hasNeg = (d1 < 0) || (d2 < 0) || (d3 < 0);
-        bool hasPos = (d1 > 0) || (d2 > 0) || (d3 > 0);
-        return !(hasNeg && hasPos);
+        public int a, b, c;
+        public Vector3 macroN;
     }
 
-    struct TerrainTri
+    static ulong TriEdgeKey(int a, int b)
     {
-        public Vector3 p0, p1, p2;
-        public Color c0, c1, c2;
-        public Vector4 m0, m1, m2; // COLOR_1 -> UV2
-        public Vector2 uv0, uv1, uv2;
-        public int submesh;
+        int lo = Mathf.Min(a, b), hi = Mathf.Max(a, b);
+        return ((ulong)(uint)lo << 32) | (uint)hi;
     }
 
+    static List<IndexedTri> SubdivideIndexedRedGreen(
+        List<IndexedTri> src,
+        Dictionary<ulong, int> splitEdges)
+    {
+        var outT = new List<IndexedTri>(src.Count * 2);
+        for (int ti = 0; ti < src.Count; ti++)
+        {
+            var tr = src[ti];
+            Vector3 mn = tr.macroN;
+            int a = tr.a, b = tr.b, c = tr.c;
+            ulong kAb = TriEdgeKey(a, b), kBc = TriEdgeKey(b, c), kCa = TriEdgeKey(c, a);
+            bool sab = splitEdges.ContainsKey(kAb);
+            bool sbc = splitEdges.ContainsKey(kBc);
+            bool sca = splitEdges.ContainsKey(kCa);
+            int cnt = (sab ? 1 : 0) + (sbc ? 1 : 0) + (sca ? 1 : 0);
+            if (cnt == 0) outT.Add(tr);
+            else if (cnt == 3)
+            {
+                int mab = splitEdges[kAb], mbc = splitEdges[kBc], mca = splitEdges[kCa];
+                outT.Add(new IndexedTri { a = a, b = mab, c = mca, macroN = mn });
+                outT.Add(new IndexedTri { a = mab, b = b, c = mbc, macroN = mn });
+                outT.Add(new IndexedTri { a = mca, b = mbc, c = c, macroN = mn });
+                outT.Add(new IndexedTri { a = mab, b = mbc, c = mca, macroN = mn });
+            }
+            else if (cnt == 2)
+            {
+                if (!sab) { int t0 = a; a = c; c = b; b = t0; }
+                else if (!sca) { int t1 = a; a = b; b = c; c = t1; }
+                int m1 = splitEdges[TriEdgeKey(a, b)], m2 = splitEdges[TriEdgeKey(c, a)];
+                outT.Add(new IndexedTri { a = a, b = m1, c = m2, macroN = mn });
+                outT.Add(new IndexedTri { a = m1, b = b, c = c, macroN = mn });
+                outT.Add(new IndexedTri { a = m1, b = c, c = m2, macroN = mn });
+            }
+            else
+            {
+                if (sbc) { int t2 = a; a = b; b = c; c = t2; }
+                else if (sca) { int t3 = a; a = c; c = b; b = t3; }
+                int ms = splitEdges[TriEdgeKey(a, b)];
+                outT.Add(new IndexedTri { a = a, b = ms, c = c, macroN = mn });
+                outT.Add(new IndexedTri { a = ms, b = b, c = c, macroN = mn });
+            }
+        }
+        return outT;
+    }
+
+    /// <summary>
+    /// Godot-matched Two-Stage Monument Valley Terrain Sculpting + Dual-LOD Geomorph + Rock-Foot Aprons
+    /// + Road Shoulder Drifts + Organic Smooth Beach + Watertight 0.65m Apron + Puddle Basins + 5-Ring Horizon Skirt.
+    /// </summary>
     public static void BuildSculptedTerrainAndSkirt(
         Stage8FGlbData.MeshData rawTerrain,
         Stage8FGlbData.MeshData rawWater,
-        Dictionary<string, object> layout,
-        SpatialTriGridXZ waterGrid,
-        SpatialTriGridXZ roadGrid,
+        SpatialTriGridXZ roadTriGrid,
+        List<Vector2> roadPts,
+        List<Vector2> roadTrackPts,
+        List<Vector2> waterPts,
+        List<(float wx, float wz, float rad, float rockH)> rockFootprints,
+        List<Vector2> treeRawPts,
         Vector3 heroPos,
         Vector3 rigPos,
         ref PuddleSpec[] puddles,
@@ -499,469 +690,966 @@ public static class Stage8FTerrainAndScatter
         out Mesh horizonSkirtMesh,
         out SpatialTriGridXZ sculptedSampler)
     {
-        // Collect exact shoreline boundary segments from rawWater so we have continuous signed shore distance
-        var shoreEdgeCounts = new Dictionary<ulong, (Vector2 a, Vector2 b, int cnt)>();
-        var rawWaterPrim = rawWater.primitives[0];
-        var wVertKeys = new List<VKeyXZ>(rawWaterPrim.positions.Length);
-        for (int i = 0; i < rawWaterPrim.positions.Length; i++) wVertKeys.Add(new VKeyXZ(rawWaterPrim.positions[i]));
-        for (int t = 0; t + 2 < rawWaterPrim.indices.Length; t += 3)
-        {
-            int[] idxTri = { rawWaterPrim.indices[t], rawWaterPrim.indices[t + 1], rawWaterPrim.indices[t + 2] };
-            for (int e = 0; e < 3; e++)
-            {
-                int iA = idxTri[e], iB = idxTri[(e + 1) % 3];
-                ulong ek = EdgeKeyXZ(rawWaterPrim.positions[iA], rawWaterPrim.positions[iB]);
-                if (!shoreEdgeCounts.TryGetValue(ek, out var entry))
-                    shoreEdgeCounts[ek] = (new Vector2(rawWaterPrim.positions[iA].x, rawWaterPrim.positions[iA].z),
-                                           new Vector2(rawWaterPrim.positions[iB].x, rawWaterPrim.positions[iB].z), 1);
-                else
-                    shoreEdgeCounts[ek] = (entry.a, entry.b, entry.cnt + 1);
-            }
-        }
-        var waterRimSegs = new List<(Vector2 a, Vector2 b)>();
-        foreach (var kv in shoreEdgeCounts)
-            if (kv.Value.cnt == 1) waterRimSegs.Add((kv.Value.a, kv.Value.b));
+        var roadGrid = new SpatialPtGridXZ(18f); roadGrid.AddRange(roadPts);
+        var trackGrid = new SpatialPtGridXZ(18f); trackGrid.AddRange(roadTrackPts);
+        var waterGrid = new SpatialPtGridXZ(18f); waterGrid.AddRange(waterPts);
+        var treeGrid = new SpatialPtGridXZ(12f); treeGrid.AddRange(treeRawPts);
 
-        float MinRimDist(float x, float z)
+        // Build welded indexed vertex soup across submesh 0 (DesertSand) and submesh 1 (LakeBed)
+        var pos = new List<Vector3>();
+        var col = new List<Color>();
+        var uv = new List<Vector2>();
+        var vmap = new Dictionary<long, int>();
+        var surfTris = new List<IndexedTri>[] { new List<IndexedTri>(), new List<IndexedTri>() };
+
+        int AddWeldV(Vector3 wp, Color c, Vector2 u)
         {
-            Vector2 p = new Vector2(x, z);
-            float bestSq = 2500f;
-            foreach (var seg in waterRimSegs)
-            {
-                Vector2 ab = seg.b - seg.a;
-                float l2 = ab.sqrMagnitude;
-                float u = l2 > 1e-6f ? Mathf.Clamp01(Vector2.Dot(p - seg.a, ab) / l2) : 0f;
-                float dSq = (p - (seg.a + ab * u)).sqrMagnitude;
-                if (dSq < bestSq) bestSq = dSq;
-            }
-            return Mathf.Sqrt(bestSq);
+            int ix = Mathf.RoundToInt(wp.x * 1000f), iy = Mathf.RoundToInt(wp.y * 1000f), iz = Mathf.RoundToInt(wp.z * 1000f);
+            long k = ((long)ix << 42) ^ ((long)(iy & 0xFFFFF) << 21) ^ (uint)iz;
+            if (vmap.TryGetValue(k, out int eid) && (pos[eid] - wp).sqrMagnitude < 1e-6f) return eid;
+            int nid = pos.Count;
+            pos.Add(wp); col.Add(c); uv.Add(u);
+            vmap[k] = nid;
+            return nid;
         }
 
-        // Collect mountain/boulder pediment collars & tree trunk positions for organic ground mounding
-        var rockMounds = new List<(Vector2 pos, float rad, float boost)>();
-        if (layout != null)
-        {
-            foreach (var lObj in Stage8FMiniJson.AsList(layout["landmarks"]))
-            {
-                var ld = Stage8FMiniJson.AsDict(lObj);
-                Vector3 up = Stage8FMiniJson.BlenderPosToUnity(ld["pos"]);
-                string nm = Stage8FMiniJson.AsStr(ld["name"]);
-                if (nm == "Boulder_LakeIslet") continue;
-                float r = nm.StartsWith("Mesa_") ? 38f : (nm.StartsWith("Butte_") ? 44f : (nm.StartsWith("Rock_") ? 11f : 22f));
-                float boost = nm.StartsWith("Mesa_") ? 2.4f : (nm.StartsWith("Butte_") ? 2.8f : (nm.StartsWith("Rock_") ? 0.65f : 0.90f));
-                rockMounds.Add((new Vector2(up.x, up.z), r, boost));
-            }
-            foreach (var bObj in Stage8FMiniJson.AsList(layout["boulder_instances"]))
-            {
-                var bd = Stage8FMiniJson.AsDict(bObj);
-                Vector3 up = Stage8FMiniJson.BlenderPosToUnity(bd["pos"]);
-                rockMounds.Add((new Vector2(up.x, up.z), 3.2f, 0.28f));
-            }
-        }
-        var treeMounds = new List<Vector2>();
-        if (layout != null)
-        {
-            foreach (var fObj in Stage8FMiniJson.AsList(layout["foliage_instances"]))
-            {
-                var fd = Stage8FMiniJson.AsDict(fObj);
-                if (Stage8FMiniJson.AsStr(fd["asset"]).StartsWith("Tree_"))
-                {
-                    Vector3 up = Stage8FMiniJson.BlenderPosToUnity(fd["pos"]);
-                    treeMounds.Add(new Vector2(up.x, up.z));
-                }
-            }
-        }
-
-        var tris = new List<TerrainTri>();
-        for (int si = 0; si < rawTerrain.primitives.Count; si++)
+        for (int si = 0; si < Mathf.Min(2, rawTerrain.primitives.Count); si++)
         {
             var prim = rawTerrain.primitives[si];
-            int[] idx = (int[])prim.indices.Clone();
-            // Fix Part A -Y open-sheet winding
+            int slot = prim.materialName == "Mat_LakeBed" ? 1 : (prim.materialName == "Mat_DesertSand" ? 0 : si);
             Vector3 gSum = Vector3.zero;
-            for (int t = 0; t + 2 < idx.Length; t += 3)
-                gSum += Vector3.Cross(prim.positions[idx[t + 1]] - prim.positions[idx[t]], prim.positions[idx[t + 2]] - prim.positions[idx[t]]);
+            for (int t = 0; t + 2 < prim.indices.Length; t += 3)
+                gSum += Vector3.Cross(prim.positions[prim.indices[t + 1]] - prim.positions[prim.indices[t]],
+                                      prim.positions[prim.indices[t + 2]] - prim.positions[prim.indices[t]]);
             bool flip = gSum.y < -0.05f;
-            for (int t = 0; t + 2 < idx.Length; t += 3)
+
+            for (int t = 0; t + 2 < prim.indices.Length; t += 3)
             {
-                int i0 = idx[t], i1 = flip ? idx[t + 2] : idx[t + 1], i2 = flip ? idx[t + 1] : idx[t + 2];
-                tris.Add(new TerrainTri
-                {
-                    p0 = prim.positions[i0], p1 = prim.positions[i1], p2 = prim.positions[i2],
-                    c0 = prim.hasColor0 ? prim.color0[i0] : Color.white,
-                    c1 = prim.hasColor0 ? prim.color0[i1] : Color.white,
-                    c2 = prim.hasColor0 ? prim.color0[i2] : Color.white,
-                    m0 = prim.hasColor1 ? (Vector4)prim.color1[i0] : Vector4.zero,
-                    m1 = prim.hasColor1 ? (Vector4)prim.color1[i1] : Vector4.zero,
-                    m2 = prim.hasColor1 ? (Vector4)prim.color1[i2] : Vector4.zero,
-                    uv0 = prim.uv0 != null ? prim.uv0[i0] : Vector2.zero,
-                    uv1 = prim.uv0 != null ? prim.uv0[i1] : Vector2.zero,
-                    uv2 = prim.uv0 != null ? prim.uv0[i2] : Vector2.zero,
-                    submesh = si
-                });
+                int i0 = prim.indices[t];
+                int i1 = flip ? prim.indices[t + 2] : prim.indices[t + 1];
+                int i2 = flip ? prim.indices[t + 1] : prim.indices[t + 2];
+                int v0 = AddWeldV(prim.positions[i0], prim.hasColor0 ? prim.color0[i0] : new Color(0.62f, 0.155f, 0.045f, 1f), prim.uv0 != null ? prim.uv0[i0] : Vector2.zero);
+                int v1 = AddWeldV(prim.positions[i1], prim.hasColor0 ? prim.color0[i1] : new Color(0.62f, 0.155f, 0.045f, 1f), prim.uv0 != null ? prim.uv0[i1] : Vector2.zero);
+                int v2 = AddWeldV(prim.positions[i2], prim.hasColor0 ? prim.color0[i2] : new Color(0.62f, 0.155f, 0.045f, 1f), prim.uv0 != null ? prim.uv0[i2] : Vector2.zero);
+                if (v0 != v1 && v1 != v2 && v2 != v0)
+                    surfTris[slot].Add(new IndexedTri { a = v0, b = v1, c = v2, macroN = Vector3.up });
             }
         }
 
-        // Crack-free Red-Green conforming subdivision:
-        // Pass 1: near-oasis / road / lake neighborhood
-        tris = RedGreenSubdivide(tris, (tr) =>
+        // STAGE A: Bold Macro Low-Poly Monument Valley Dune Skeleton (~12.5-18m facets)
+        // Godot [-640, 260] -> Unity [-260, 640]; Godot [-280, 195] -> Unity [-195, 280]
+        var coarsePasses = new (float limX, float minZ, float maxZ, float maxEdge, bool includeBank)[]
         {
-            Vector3 cen = (tr.p0 + tr.p1 + tr.p2) / 3f;
-            float area = Vector3.Cross(tr.p1 - tr.p0, tr.p2 - tr.p0).magnitude * 0.5f;
-            bool inFocus = Mathf.Abs(cen.x) < 118f && cen.z > -126f && cen.z < 105f;
-            float colorNear = (tr.c0.r + tr.c1.r + tr.c2.r + tr.c0.g + tr.c1.g + tr.c2.g) / 3f;
-            return (inFocus || colorNear > 0.05f) && area > 2.0f;
-        });
-
-        // Pass 2: finer near-V3 foreground, smooth sandy beach shore zone, and curated puddle bowls
-        var puddleCopy = puddles;
-        tris = RedGreenSubdivide(tris, (tr) =>
+            (560f, -260f, 640f, 18.0f, false),
+            (245f, -195f, 280f, 12.5f, true),
+        };
+        foreach (var cp in coarsePasses)
         {
-            Vector3 cen = (tr.p0 + tr.p1 + tr.p2) / 3f;
-            float area = Vector3.Cross(tr.p1 - tr.p0, tr.p2 - tr.p0).magnitude * 0.5f;
-            if (area <= 0.40f) return false;
-            foreach (var p in puddleCopy)
-                if (Vector2.Distance(new Vector2(cen.x, cen.z), new Vector2(p.cx, p.cz)) < Mathf.Max(p.rx, p.rz) * 2.4f)
-                    return true;
-            if (area > 0.80f && MinRimDist(cen.x, cen.z) < 9.5f)
-                return true;
-            bool nearV3 = cen.x > -42f && cen.x < 68f && cen.z > -84f && cen.z < 24f;
-            return nearV3 && area > 0.72f;
-        });
-
-        // Pass 3: tighten shoreline rim and puddle hollow triangulation (eliminates stretched shore triangles & crisp puddle edges)
-        tris = RedGreenSubdivide(tris, (tr) =>
-        {
-            Vector3 cen = (tr.p0 + tr.p1 + tr.p2) / 3f;
-            float area = Vector3.Cross(tr.p1 - tr.p0, tr.p2 - tr.p0).magnitude * 0.5f;
-            if (area <= 0.24f) return false;
-            foreach (var p in puddleCopy)
-                if (Vector2.Distance(new Vector2(cen.x, cen.z), new Vector2(p.cx, p.cz)) < Mathf.Max(p.rx, p.rz) * 1.8f)
-                    return true;
-            return area > 0.36f && MinRimDist(cen.x, cen.z) < 8.5f;
-        });
-
-        var rawSampler = new SpatialTriGridXZ(14f);
-        foreach (var tr in tris) rawSampler.AddTri(tr.p0, tr.p1, tr.p2);
-
-        // Organic deterministic XZ vertex jitter in close foreground to break rigid straight coarse triangle seams
-        Vector3 JitterXZ(Vector3 p)
-        {
-            float rOrigin = Mathf.Sqrt(p.x * p.x + p.z * p.z);
-            if (rOrigin > 105f) return p;
-            float rSafe = SmoothStep(1.6f, 4.5f, roadGrid.MinDistXZ(p.x, p.z, 6f));
-            float wSafe = SmoothStep(2.5f, 6.0f, MinRimDist(p.x, p.z));
-            float pSafe = 1f;
-            foreach (var pd in puddleCopy)
-                pSafe *= SmoothStep(pd.rx * 1.25f, pd.rx * 1.65f, Vector2.Distance(new Vector2(p.x, p.z), new Vector2(pd.cx, pd.cz)));
-            float jMask = rSafe * wSafe * pSafe * (1f - SmoothStep(65f, 105f, rOrigin));
-            if (jMask <= 0.01f) return p;
-            var vk = new VKeyXZ(p);
-            float jx = (Hash2(vk.x, vk.z) - 0.5f) * 0.52f * jMask;
-            float jz = (Hash2(vk.z + 713, vk.x - 317) - 0.5f) * 0.52f * jMask;
-            return new Vector3(p.x + jx, p.y, p.z + jz);
+            float minYGate = cp.includeBank ? -1.78f : -0.15f;
+            var splitEdges = new Dictionary<ulong, int>();
+            int GetMidA(int ia, int ib)
+            {
+                ulong k = TriEdgeKey(ia, ib);
+                if (splitEdges.TryGetValue(k, out int nid)) return nid;
+                nid = pos.Count;
+                pos.Add((pos[ia] + pos[ib]) * 0.5f);
+                col.Add(Color.Lerp(col[ia], col[ib], 0.5f));
+                uv.Add((uv[ia] + uv[ib]) * 0.5f);
+                splitEdges[k] = nid;
+                return nid;
+            }
+            foreach (var tri in surfTris[0])
+            {
+                Vector3 pa = pos[tri.a], pb = pos[tri.b], pc = pos[tri.c];
+                Vector3 cent = (pa + pb + pc) / 3f;
+                if (Mathf.Abs(cent.x) < cp.limX && cent.z > cp.minZ && cent.z < cp.maxZ &&
+                    pa.y > minYGate && pb.y > minYGate && pc.y > minYGate)
+                {
+                    if (Vector2.Distance(new Vector2(pa.x, pa.z), new Vector2(pb.x, pb.z)) > cp.maxEdge) GetMidA(tri.a, tri.b);
+                    if (Vector2.Distance(new Vector2(pb.x, pb.z), new Vector2(pc.x, pc.z)) > cp.maxEdge) GetMidA(tri.b, tri.c);
+                    if (Vector2.Distance(new Vector2(pc.x, pc.z), new Vector2(pa.x, pa.z)) > cp.maxEdge) GetMidA(tri.c, tri.a);
+                }
+            }
+            surfTris[0] = SubdivideIndexedRedGreen(surfTris[0], splitEdges);
+            surfTris[1] = SubdivideIndexedRedGreen(surfTris[1], splitEdges);
         }
 
-        // Apply Lake beach grading, mountain/boulder pediment mounds, tree root mounds, semi-buried roadside swells, & puddles
-        float EvalBaseHeightOnly(Vector3 p, out float outSd, out float outRoadSafe)
+        var isSandV = new bool[pos.Count * 24 + 4096];
+        var isBedV = new bool[pos.Count * 24 + 4096];
+        void MarkSets()
         {
-            float roadD = roadGrid.MinDistXZ(p.x, p.z, 18f);
-            bool inLake = waterGrid.SampleHeight(p.x, p.z, out _, out _);
-            float edgeD = MinRimDist(p.x, p.z);
-            float sd = inLake ? -edgeD : edgeD;
-            outSd = sd;
-            float heroD = Vector2.Distance(new Vector2(p.x, p.z), new Vector2(heroPos.x, heroPos.z));
-            float rigD = Vector2.Distance(new Vector2(p.x, p.z), new Vector2(rigPos.x, rigPos.z));
+            if (isSandV.Length < pos.Count) { Array.Resize(ref isSandV, pos.Count + 4096); Array.Resize(ref isBedV, pos.Count + 4096); }
+            Array.Clear(isSandV, 0, pos.Count); Array.Clear(isBedV, 0, pos.Count);
+            foreach (var t in surfTris[0]) { isSandV[t.a] = true; isSandV[t.b] = true; isSandV[t.c] = true; }
+            foreach (var t in surfTris[1]) { isBedV[t.a] = true; isBedV[t.b] = true; isBedV[t.c] = true; }
+        }
+        MarkSets();
 
-            float roadSafe = SmoothStep(0.35f, 5.2f, roadD);
-            outRoadSafe = roadSafe;
-            float waterSafe = SmoothStep(3.0f, 10.5f, Mathf.Max(0f, sd));
-            float actorSafe = SmoothStep(3.5f, 8.0f, Mathf.Min(heroD, rigD));
+        var outerCols = new List<Color>();
+        for (int i = 0; i < pos.Count; i++)
+        {
+            Vector3 p = pos[i];
+            if (Mathf.Abs(p.x) > 900f || p.z < -650f || p.z > 1100f) outerCols.Add(col[i]);
 
-            float rOrigin = Mathf.Sqrt(p.x * p.x + p.z * p.z);
-            float foothillEnv = SmoothStep(48f, 220f, rOrigin);
-            float microDune = (Fbm(p.x * 0.042f + 3.2f, p.z * 0.038f - 1.9f, 2) - 0.48f) * 1.15f;
-            float rollingDune = (Fbm(p.x * 0.0085f - 2.1f, p.z * 0.0095f + 5.4f, 3) - 0.42f) * 14.0f * foothillEnv;
-            float farFade = 1.0f - SmoothStep(750f, 1550f, rOrigin);
-            float v1Corridor = (p.z < -80f && Mathf.Abs(p.x) < 42f) ? 0.15f : 1.0f;
-
-            Vector2 p2 = new Vector2(p.x, p.z);
-            float pedimentLift = 0f;
-            for (int mi = 0; mi < rockMounds.Count; mi++)
+            if (isBedV[i] && !isSandV[i] && p.y < -1.72f)
             {
-                float d = Vector2.Distance(p2, rockMounds[mi].pos);
-                float rM = rockMounds[mi].rad;
-                if (d < rM * 1.65f)
+                float dWRim = Mathf.Sqrt(waterGrid.MinDistSq(p.x, p.z));
+                float depthN = 0.5f + 0.5f * DuneBroadWarped(p.x * 2.2f, p.z * 2.2f);
+                float basinDepth = Mathf.Lerp(-1.85f, -5.45f, SmoothStep(0.5f, 16.0f, dWRim)) - depthN * 0.55f;
+                p.y = Mathf.Min(p.y, basinDepth);
+                pos[i] = p;
+                col[i] = Color.Lerp(col[i], new Color(0.54f, 0.21f, 0.085f, 1f), 0.35f);
+                continue;
+            }
+
+            if (p.y < -0.15f || Mathf.Abs(p.x) > 740f || p.z < -600f || p.z > 850f) continue;
+
+            float dRoad = Mathf.Sqrt(roadGrid.MinDistSq(p.x, p.z));
+            float dWater = Mathf.Sqrt(waterGrid.MinDistSq(p.x, p.z));
+            float dHero = Vector2.Distance(new Vector2(p.x, p.z), new Vector2(heroPos.x, heroPos.z));
+            float dRig = Vector2.Distance(new Vector2(p.x, p.z), new Vector2(rigPos.x, rigPos.z));
+            float mask = SmoothStep(4.6f, 13.5f, dRoad) * SmoothStep(2.4f, 7.5f, dWater) * SmoothStep(7.5f, 13.0f, dHero) * SmoothStep(7.0f, 12.5f, dRig);
+
+            if (mask > 0.35f && Mathf.Abs(p.x) < 220f && p.z > -185f && p.z < 270f && !isBedV[i])
+            {
+                float jx = (Mathf.Repeat(Mathf.Sin(p.x * 12.9898f + p.z * 78.233f) * 43758.5453f, 1f) - 0.5f) * 1.25f;
+                float jz = (Mathf.Repeat(Mathf.Sin(p.x * 39.3467f + p.z * 11.135f) * 24634.6345f, 1f) - 0.5f) * 1.25f;
+                p.x += jx * mask;
+                p.z += jz * mask;
+            }
+
+            float oasisScale = (p.x > 14f && p.x < 90f && p.z > -40f && p.z < 52f) ? 0.55f : 1.0f;
+
+            float apronLift = 0f;
+            for (int rfi = 0; rfi < rockFootprints.Count; rfi++)
+            {
+                var rf = rockFootprints[rfi];
+                float dR = Vector2.Distance(new Vector2(p.x, p.z), new Vector2(rf.wx, rf.wz));
+                if (rf.rockH >= 16.0f && dR < rf.rad * 2.75f)
                 {
-                    float tM = SmoothStep(rM * 1.65f, rM * 0.45f, d);
-                    float nM = 0.72f + 0.56f * Fbm(p.x * 0.055f + mi * 3.1f, p.z * 0.055f - mi * 1.7f, 2);
-                    pedimentLift = Mathf.Max(pedimentLift, rockMounds[mi].boost * tM * tM * nM);
+                    float apronT = Mathf.Pow(1.0f - SmoothStep(rf.rad * 0.55f, rf.rad * 2.70f, dR), 1.30f);
+                    float wMod = 0.75f + 0.40f * (0.5f + 0.5f * DuneBroadWarped(p.x * 1.5f, p.z * 1.5f));
+                    apronLift = Mathf.Max(apronLift, Mathf.Clamp(rf.rockH * 0.28f, 5.2f, 10.5f) * apronT * wMod);
+                }
+                else if (rf.rockH >= 4.5f && dR < rf.rad * 2.15f)
+                {
+                    float apronT = Mathf.Pow(1.0f - SmoothStep(rf.rad * 0.62f, rf.rad * 2.10f, dR), 1.25f);
+                    float wMod = 0.72f + 0.40f * (0.5f + 0.5f * DuneBroadWarped(p.x * 1.8f, p.z * 1.8f));
+                    apronLift = Mathf.Max(apronLift, Mathf.Clamp(rf.rockH * 0.18f, 1.1f, 3.0f) * apronT * wMod);
+                }
+                else if (dR < rf.rad * 1.90f)
+                {
+                    float apronT = 1.0f - SmoothStep(rf.rad * 0.72f, rf.rad * 1.85f, dR);
+                    float wMod = 0.70f + 0.45f * (0.5f + 0.5f * DuneBroadWarped(p.x * 2.0f, p.z * 2.0f));
+                    apronLift = Mathf.Max(apronLift, Mathf.Clamp(rf.rad * 0.18f, 0.35f, 0.85f) * apronT * wMod);
                 }
             }
 
-            float treeLift = 0f;
-            for (int ti = 0; ti < treeMounds.Count; ti++)
+            float duneW = Mathf.Lerp(2.35f, 6.20f, SmoothStep(40.0f, 380.0f, Mathf.Sqrt(p.x * p.x + p.z * p.z)));
+            float bVal = DuneBroadWarped(p.x, p.z);
+            float rVal = SignedRidged(p.x * 0.0155f, p.z * 0.0155f, 2, 801899);
+            float duneH = (bVal * 1.15f + (rVal - 0.32f) * 0.75f) * duneW * oasisScale;
+
+            float treeMound = 0f;
+            if (!treeGrid.IsEmpty)
             {
-                float d = Vector2.Distance(p2, treeMounds[ti]);
-                if (d < 2.6f)
+                float dTSq = treeGrid.MinDistSq(p.x, p.z);
+                if (dTSq < 4.84f)
+                    treeMound = 0.22f * Mathf.Exp(-dTSq / 1.45f) * SmoothStep(2.2f, 4.2f, dRoad) * SmoothStep(1.6f, 3.0f, dWater);
+            }
+
+            if (mask > 0.01f || treeMound > 0.005f)
+            {
+                p.y = Mathf.Max(p.y + (duneH + apronLift) * mask + treeMound, -0.95f);
+                pos[i] = p;
+            }
+
+            if (!isBedV[i])
+            {
+                float crestT = Mathf.Clamp01((duneH + 1.5f) * 0.25f);
+                float mul = Mathf.Lerp(0.91f, 1.07f, crestT);
+                Color bc = new Color(col[i].r * mul, col[i].g * mul, col[i].b * mul, col[i].a);
+                if (apronLift > 0.45f)
                 {
-                    float tT = SmoothStep(2.6f, 0.35f, d);
-                    treeLift = Mathf.Max(treeLift, 0.22f * tT * tT);
+                    float aw = Mathf.Clamp(apronLift * 0.08f, 0f, 0.42f);
+                    bc = Color.Lerp(bc, new Color(bc.r * 0.95f, bc.g * 0.88f, bc.b * 0.84f, bc.a), aw);
                 }
+                col[i] = new Color(Mathf.Clamp01(bc.r), Mathf.Clamp01(bc.g), Mathf.Clamp01(bc.b), bc.a);
             }
-
-            float shoulderEnv = SmoothStep(0.05f, 1.35f, roadD) * (1f - SmoothStep(1.35f, 5.2f, roadD));
-            float shoulderGust = (Fbm(p.x * 0.16f + 2.3f, p.z * 0.14f - 5.1f, 3) - 0.46f) * 0.26f;
-            float shoulderSwell = shoulderGust * shoulderEnv * waterSafe * actorSafe;
-
-            float baseResY = p.y + (microDune * 0.58f + rollingDune + pedimentLift) * roadSafe * waterSafe * actorSafe * farFade * v1Corridor
-                             + treeLift * SmoothStep(1.2f, 3.0f, roadD) * waterSafe
-                             + shoulderSwell;
-
-            float shoreWobble = (Fbm(p.x * 0.18f + 1.1f, p.z * 0.18f - 3.7f, 2) - 0.5f) * 0.16f;
-            float roadSafeBeach = SmoothStep(0.9f, 3.4f, roadD);
-            if (sd >= -0.25f && sd < 8.2f)
-            {
-                float tB = SmoothStep(0f, 8.2f, Mathf.Max(0f, sd));
-                float rampY = Mathf.Lerp(-1.72f + shoreWobble * 0.32f, baseResY, tB);
-                baseResY = Mathf.Lerp(baseResY, rampY, roadSafeBeach);
-            }
-            else if (sd < -0.25f && sd > -6.5f)
-            {
-                float tIn = SmoothStep(0f, 6.5f, -sd);
-                float bedTarget = -1.72f - 1.55f * Mathf.Pow(tIn, 0.92f) + shoreWobble * 0.25f;
-                baseResY = Mathf.Lerp(baseResY, Mathf.Min(baseResY, bedTarget), 0.92f);
-            }
-            return baseResY;
         }
 
-        var puddleBasinY = new float[puddleCopy.Length];
-        for (int pi = 0; pi < puddleCopy.Length; pi++)
+        // Snapshot exact Stage A flat macro normals BEFORE Stage B
+        for (int sIdx = 0; sIdx < 2; sIdx++)
         {
-            var pd = puddleCopy[pi];
-            float rawCy = rawSampler.SampleHeight(pd.cx, pd.cz, out float sy, out _) ? sy : -1.55f;
-            puddleBasinY[pi] = EvalBaseHeightOnly(new Vector3(pd.cx, rawCy, pd.cz), out _, out _);
-        }
-
-        float SculptRawHeight(Vector3 p, out Vector4 extraMask)
-        {
-            float baseResY = EvalBaseHeightOnly(p, out float sd, out float roadSafe);
-            float puddleDrop = 0f;
-            for (int pi = 0; pi < puddleCopy.Length; pi++)
+            for (int ti = 0; ti < surfTris[sIdx].Count; ti++)
             {
-                var pd = puddleCopy[pi];
-                float dx = p.x - pd.cx, dz = p.z - pd.cz;
-                float c = Mathf.Cos(pd.angleRad), s = Mathf.Sin(pd.angleRad);
-                float lx = dx * c + dz * s, lz = -dx * s + dz * c;
-                float rn = Mathf.Sqrt((lx / pd.rx) * (lx / pd.rx) + (lz / pd.rz) * (lz / pd.rz));
-                if (rn < 2.15f)
+                var tr = surfTris[sIdx][ti];
+                Vector3 p0 = pos[tr.a], p1 = pos[tr.b], p2 = pos[tr.c];
+                Vector3 fn = Vector3.Cross(p1 - p0, p2 - p0);
+                if (fn.y < 0f) fn = -fn;
+                tr.macroN = fn.sqrMagnitude > 1e-10f ? fn.normalized : Vector3.up;
+                surfTris[sIdx][ti] = tr;
+            }
+        }
+        var posMacro = new List<Vector3>(pos);
+
+        // STAGE B: Hierarchical Sub-Facet Subdivision (~1.55-4.8m) inheriting exact parent macro normals
+        var nearPasses = new (float limX, float minZ, float maxZ, float maxEdge, bool includeBank)[]
+        {
+            (118f, -112f, 78f, 4.8f, true),
+            (88f,  -96f,  56f, 2.5f, true),
+            (76f,  -92f,  56f, 1.55f, true),
+        };
+        foreach (var np in nearPasses)
+        {
+            float minYGate = np.includeBank ? -1.78f : -0.15f;
+            var splitEdges = new Dictionary<ulong, int>();
+            int GetMidB(int ia, int ib)
+            {
+                ulong k = TriEdgeKey(ia, ib);
+                if (splitEdges.TryGetValue(k, out int nid)) return nid;
+                nid = pos.Count;
+                pos.Add((pos[ia] + pos[ib]) * 0.5f);
+                posMacro.Add((posMacro[ia] + posMacro[ib]) * 0.5f);
+                col.Add(Color.Lerp(col[ia], col[ib], 0.5f));
+                uv.Add((uv[ia] + uv[ib]) * 0.5f);
+                splitEdges[k] = nid;
+                return nid;
+            }
+            foreach (var tri in surfTris[0])
+            {
+                Vector3 pa = pos[tri.a], pb = pos[tri.b], pc = pos[tri.c];
+                Vector3 cent = (pa + pb + pc) / 3f;
+                if (Mathf.Abs(cent.x) < np.limX && cent.z > np.minZ && cent.z < np.maxZ)
                 {
-                    float lvlT = SmoothStep(2.15f, 0.82f, rn) * 0.62f;
-                    baseResY = Mathf.Lerp(baseResY, puddleBasinY[pi], lvlT);
-                    if (rn < 1.05f)
+                    bool inLakeZone = np.includeBank && Mathf.Abs(cent.x) < 68f && cent.z > -56f && cent.z < 42f;
+                    float mg = inLakeZone ? -2.65f : minYGate;
+                    if (pa.y > mg && pb.y > mg && pc.y > mg)
                     {
-                        float bowl = Mathf.Cos(Mathf.Clamp01(rn / 1.05f) * Mathf.PI * 0.5f);
-                        puddleDrop = Mathf.Max(puddleDrop, pd.depth * bowl * bowl);
+                        float lab = inLakeZone ? Vector3.Distance(pa, pb) : Vector2.Distance(new Vector2(pa.x, pa.z), new Vector2(pb.x, pb.z));
+                        float lbc = inLakeZone ? Vector3.Distance(pb, pc) : Vector2.Distance(new Vector2(pb.x, pb.z), new Vector2(pc.x, pc.z));
+                        float lca = inLakeZone ? Vector3.Distance(pc, pa) : Vector2.Distance(new Vector2(pc.x, pc.z), new Vector2(pa.x, pa.z));
+                        if (lab > np.maxEdge) GetMidB(tri.a, tri.b);
+                        if (lbc > np.maxEdge) GetMidB(tri.b, tri.c);
+                        if (lca > np.maxEdge) GetMidB(tri.c, tri.a);
                     }
                 }
             }
-            float finalY = baseResY - puddleDrop;
-            float concavity = Mathf.Clamp01(puddleDrop / 0.16f + SmoothStep(1.2f, -2.5f, finalY) * 0.45f);
-            extraMask = new Vector4(puddleDrop / 0.19f, concavity, 1f - roadSafe, SmoothStep(10f, 0f, Mathf.Max(0f, sd)));
-            return finalY;
+            if (np.includeBank)
+            {
+                foreach (var tri in surfTris[1])
+                {
+                    Vector3 pa = pos[tri.a], pb = pos[tri.b], pc = pos[tri.c];
+                    Vector3 cent = (pa + pb + pc) / 3f;
+                    if (Mathf.Abs(cent.x) < Mathf.Min(np.limX, 68f) && cent.z > Mathf.Max(np.minZ, -56f) && cent.z < Mathf.Min(np.maxZ, 42f) &&
+                        Mathf.Max(pa.y, Mathf.Max(pb.y, pc.y)) > -2.95f)
+                    {
+                        if (Vector3.Distance(pa, pb) > np.maxEdge) GetMidB(tri.a, tri.b);
+                        if (Vector3.Distance(pb, pc) > np.maxEdge) GetMidB(tri.b, tri.c);
+                        if (Vector3.Distance(pc, pa) > np.maxEdge) GetMidB(tri.c, tri.a);
+                    }
+                }
+            }
+            surfTris[0] = SubdivideIndexedRedGreen(surfTris[0], splitEdges);
+            surfTris[1] = SubdivideIndexedRedGreen(surfTris[1], splitEdges);
         }
 
-        // First jitter & sculpt all vertices while estimating each puddle's rim surfaceY
-        var tmpTris = new List<(Vector3 s0, Vector3 s1, Vector3 s2, Vector4 e0, Vector4 e1, Vector4 e2, TerrainTri raw)>(tris.Count);
-        foreach (var tr in tris)
+        // Targeted road-shoulder refinement (0.95m) so sculpted half-buried sand drifts lap outer curb cleanly
         {
-            Vector3 jp0 = JitterXZ(tr.p0), jp1 = JitterXZ(tr.p1), jp2 = JitterXZ(tr.p2);
-            float y0 = SculptRawHeight(jp0, out var e0);
-            float y1 = SculptRawHeight(jp1, out var e1);
-            float y2 = SculptRawHeight(jp2, out var e2);
-            tmpTris.Add((new Vector3(jp0.x, y0, jp0.z), new Vector3(jp1.x, y1, jp1.z), new Vector3(jp2.x, y2, jp2.z), e0, e1, e2, tr));
+            var reSplits = new Dictionary<ulong, int>();
+            int GetMidR(int ia, int ib)
+            {
+                ulong k = TriEdgeKey(ia, ib);
+                if (reSplits.TryGetValue(k, out int nid)) return nid;
+                nid = pos.Count;
+                pos.Add((pos[ia] + pos[ib]) * 0.5f);
+                posMacro.Add((posMacro[ia] + posMacro[ib]) * 0.5f);
+                col.Add(Color.Lerp(col[ia], col[ib], 0.5f));
+                uv.Add((uv[ia] + uv[ib]) * 0.5f);
+                reSplits[k] = nid;
+                return nid;
+            }
+            foreach (var tri in surfTris[0])
+            {
+                Vector3 pa = pos[tri.a], pb = pos[tri.b], pc = pos[tri.c];
+                Vector3 cent = (pa + pb + pc) / 3f;
+                if (Mathf.Abs(cent.x) < 140f && cent.z > -135f && cent.z < 145f && pa.y > -0.15f && pb.y > -0.15f && pc.y > -0.15f &&
+                    roadGrid.MinDistSq(cent.x, cent.z) < 4.5f * 4.5f)
+                {
+                    if (Vector2.Distance(new Vector2(pa.x, pa.z), new Vector2(pb.x, pb.z)) > 0.95f) GetMidR(tri.a, tri.b);
+                    if (Vector2.Distance(new Vector2(pb.x, pb.z), new Vector2(pc.x, pc.z)) > 0.95f) GetMidR(tri.b, tri.c);
+                    if (Vector2.Distance(new Vector2(pc.x, pc.z), new Vector2(pa.x, pa.z)) > 0.95f) GetMidR(tri.c, tri.a);
+                }
+            }
+            surfTris[0] = SubdivideIndexedRedGreen(surfTris[0], reSplits);
+            surfTris[1] = SubdivideIndexedRedGreen(surfTris[1], reSplits);
         }
 
-        // Fit puddle surfaceY cleanly below minimum sculpted rim height
-        var prePuddleSampler = new SpatialTriGridXZ(10f);
-        foreach (var tt in tmpTris) prePuddleSampler.AddTri(tt.s0, tt.s1, tt.s2);
+        // Dense shoreline contour from all Mat_LakeBed boundary edges around the lake
+        var shoreGrid = new SpatialPtGridXZ(12f);
+        {
+            var bedWmap = new Dictionary<long, int>();
+            var bedWpos = new List<Vector3>();
+            var bedEcnt = new Dictionary<ulong, int>();
+            int GetBedW(Vector3 p)
+            {
+                int ix = Mathf.RoundToInt(p.x * 100f), iy = Mathf.RoundToInt(p.y * 100f), iz = Mathf.RoundToInt(p.z * 100f);
+                long wk = ((long)ix << 42) ^ ((long)(iy & 0xFFFFF) << 21) ^ (uint)iz;
+                if (bedWmap.TryGetValue(wk, out int id)) return id;
+                id = bedWpos.Count; bedWpos.Add(p); bedWmap[wk] = id; return id;
+            }
+            foreach (var tri in surfTris[1])
+            {
+                int w0 = GetBedW(pos[tri.a]), w1 = GetBedW(pos[tri.b]), w2 = GetBedW(pos[tri.c]);
+                foreach (ulong ek in new[] { TriEdgeKey(w0, w1), TriEdgeKey(w1, w2), TriEdgeKey(w2, w0) })
+                    bedEcnt[ek] = bedEcnt.TryGetValue(ek, out int c) ? c + 1 : 1;
+            }
+            foreach (var kv in bedEcnt)
+            {
+                if (kv.Value != 1) continue;
+                int ea = (int)(kv.Key >> 32), eb = (int)(kv.Key & 0xffffffff);
+                Vector3 p0 = bedWpos[ea], p1 = bedWpos[eb], mid = (p0 + p1) * 0.5f;
+                if (Mathf.Abs(mid.x) < 65f && mid.z > -56f && mid.z < 42f)
+                {
+                    Vector2 a2 = new Vector2(p0.x, p0.z), b2 = new Vector2(p1.x, p1.z);
+                    int steps = Mathf.Clamp(Mathf.CeilToInt(Vector2.Distance(a2, b2) / 0.35f), 1, 16);
+                    for (int s = 0; s <= steps; s++) shoreGrid.Add(Vector2.Lerp(a2, b2, s / (float)steps));
+                }
+            }
+        }
+
+        // Fine shoreline 1.25m refinement across BOTH DesertSand & LakeBed so sandy beach has zero brick-wall polygons
+        if (!shoreGrid.IsEmpty)
+        {
+            var shSplits = new Dictionary<ulong, int>();
+            int GetMidS(int ia, int ib)
+            {
+                ulong k = TriEdgeKey(ia, ib);
+                if (shSplits.TryGetValue(k, out int nid)) return nid;
+                nid = pos.Count;
+                pos.Add((pos[ia] + pos[ib]) * 0.5f);
+                posMacro.Add((posMacro[ia] + posMacro[ib]) * 0.5f);
+                col.Add(Color.Lerp(col[ia], col[ib], 0.5f));
+                uv.Add((uv[ia] + uv[ib]) * 0.5f);
+                shSplits[k] = nid;
+                return nid;
+            }
+            for (int si = 0; si < 2; si++)
+            {
+                foreach (var tri in surfTris[si])
+                {
+                    Vector3 pa = pos[tri.a], pb = pos[tri.b], pc = pos[tri.c];
+                    Vector3 cent = (pa + pb + pc) / 3f;
+                    if (Mathf.Abs(cent.x) < 68f && cent.z > -58f && cent.z < 44f && shoreGrid.MinDistSq(cent.x, cent.z) < 6.5f * 6.5f)
+                    {
+                        if (Vector3.Distance(pa, pb) > 1.25f) GetMidS(tri.a, tri.b);
+                        if (Vector3.Distance(pb, pc) > 1.25f) GetMidS(tri.b, tri.c);
+                        if (Vector3.Distance(pc, pa) > 1.25f) GetMidS(tri.c, tri.a);
+                    }
+                }
+            }
+            surfTris[0] = SubdivideIndexedRedGreen(surfTris[0], shSplits);
+            surfTris[1] = SubdivideIndexedRedGreen(surfTris[1], shSplits);
+        }
+
+        MarkSets();
+
+        // Post-subdivision unified organic beach slope + lakebed basin (eliminates brick wall rim cleanly)
+        for (int i = 0; i < pos.Count; i++)
+        {
+            Vector3 p = pos[i];
+            if (!shoreGrid.IsEmpty && Mathf.Abs(p.x) < 75f && p.z > -64f && p.z < 48f)
+            {
+                float dSh = Mathf.Sqrt(shoreGrid.MinDistSq(p.x, p.z));
+                if (dSh < 6.2f)
+                {
+                    float dRoad = Mathf.Sqrt(roadGrid.MinDistSq(p.x, p.z));
+                    if (dRoad > 0.45f)
+                    {
+                        float roadGuard = SmoothStep(0.45f, 1.55f, dRoad);
+                        bool isInner = isBedV[i] && !isSandV[i];
+                        float sd = isInner ? -dSh : dSh;
+                        float wobW = (1.0f - SmoothStep(1.0f, 5.8f, dSh)) * roadGuard;
+                        float wxOff = (SignedFbm(p.x * 0.00105f + 0.24f, p.z * 0.00105f - 0.11f, 2, 801821) * 1.15f +
+                                       SignedFbm(p.x * 0.00315f - 0.05f, p.z * 0.00315f + 0.14f, 2, 801841) * 0.42f) * wobW;
+                        float wzOff = (SignedFbm(p.x * 0.00105f - 0.14f, p.z * 0.00105f + 0.32f, 2, 801863) * 1.15f +
+                                       SignedFbm(p.x * 0.00315f + 0.17f, p.z * 0.00315f - 0.09f, 2, 801887) * 0.42f) * wobW;
+                        p.x += wxOff; p.z += wzOff;
+                        float beachN = DuneBroadWarped(p.x * 0.55f + 11.4f, p.z * 0.55f - 7.2f) * 0.48f +
+                                       DuneBroadWarped(p.x * 1.65f - 5.1f, p.z * 1.65f + 8.3f) * 0.18f;
+                        float targetY = Mathf.Lerp(-2.95f, 0.25f, SmoothStep(-5.8f, 4.2f, sd + beachN));
+                        float shoreBlend = sd > 0f ? (1.0f - SmoothStep(2.4f, 5.2f, dSh)) : (1.0f - SmoothStep(3.8f, 6.2f, dSh));
+                        p.y = Mathf.Lerp(p.y, targetY, shoreBlend * roadGuard);
+                        pos[i] = p;
+                        posMacro[i] = p;
+                    }
+                }
+            }
+            if (isBedV[i] && !isSandV[i] && p.y < -1.72f)
+            {
+                float dWRim = Mathf.Sqrt(waterGrid.MinDistSq(p.x, p.z));
+                float depthN = 0.5f + 0.5f * DuneBroadWarped(p.x * 2.2f, p.z * 2.2f);
+                float basinDepth = Mathf.Lerp(-1.85f, -5.45f, SmoothStep(0.5f, 16.0f, dWRim)) - depthN * 0.55f;
+                if (!shoreGrid.IsEmpty)
+                {
+                    float dSh2 = Mathf.Sqrt(shoreGrid.MinDistSq(p.x, p.z));
+                    p.y = Mathf.Lerp(p.y, Mathf.Min(p.y, basinDepth), SmoothStep(4.0f, 7.5f, dSh2));
+                }
+                else p.y = Mathf.Min(p.y, basinDepth);
+                pos[i] = p;
+                posMacro[i] = p;
+            }
+        }
+
+        // Watertight 0.65m outward shoreline apron on Mat_LakeBed tucked -5cm underneath Mat_DesertSand
+        {
+            var bedWmap2 = new Dictionary<long, int>();
+            var bedEcnt2 = new Dictionary<ulong, int>();
+            var bedEdges2 = new Dictionary<ulong, (int va, int vb, int vc, int wa, int wb)>();
+            int GetBedW2(Vector3 p)
+            {
+                int ix = Mathf.RoundToInt(p.x * 100f), iy = Mathf.RoundToInt(p.y * 100f), iz = Mathf.RoundToInt(p.z * 100f);
+                long wk = ((long)ix << 42) ^ ((long)(iy & 0xFFFFF) << 21) ^ (uint)iz;
+                if (bedWmap2.TryGetValue(wk, out int id)) return id;
+                id = bedWmap2.Count; bedWmap2[wk] = id; return id;
+            }
+            foreach (var tri in surfTris[1])
+            {
+                int[] v = { tri.a, tri.b, tri.c };
+                int[] w = { GetBedW2(pos[tri.a]), GetBedW2(pos[tri.b]), GetBedW2(pos[tri.c]) };
+                int[,] eps = { { 0, 1, 2 }, { 1, 2, 0 }, { 2, 0, 1 } };
+                for (int e = 0; e < 3; e++)
+                {
+                    int wa = w[eps[e, 0]], wb = w[eps[e, 1]];
+                    ulong ek = TriEdgeKey(wa, wb);
+                    bedEcnt2[ek] = bedEcnt2.TryGetValue(ek, out int c) ? c + 1 : 1;
+                    bedEdges2[ek] = (v[eps[e, 0]], v[eps[e, 1]], v[eps[e, 2]], wa, wb);
+                }
+            }
+            var vOutDir = new Dictionary<int, Vector2>();
+            var vRepVid = new Dictionary<int, int>();
+            var lakeBEdges = new List<(int va, int vb, int wa, int wb)>();
+            foreach (var kv in bedEcnt2)
+            {
+                if (kv.Value != 1) continue;
+                var ed = bedEdges2[kv.Key];
+                Vector3 pa = pos[ed.va], pb = pos[ed.vb], pc = pos[ed.vc];
+                Vector3 mid = (pa + pb) * 0.5f;
+                if (Mathf.Abs(mid.x) < 65f && mid.z > -56f && mid.z < 42f)
+                {
+                    Vector2 e2 = new Vector2(pb.x - pa.x, pb.z - pa.z);
+                    if (e2.sqrMagnitude < 1e-8f) continue;
+                    Vector2 perp = new Vector2(-e2.y, e2.x).normalized;
+                    if (Vector2.Dot(perp, new Vector2(pc.x - mid.x, pc.z - mid.z)) > 0f) perp = -perp;
+                    vOutDir[ed.wa] = (vOutDir.TryGetValue(ed.wa, out var pA) ? pA : Vector2.zero) + perp;
+                    vOutDir[ed.wb] = (vOutDir.TryGetValue(ed.wb, out var pB) ? pB : Vector2.zero) + perp;
+                    vRepVid[ed.wa] = ed.va;
+                    vRepVid[ed.wb] = ed.vb;
+                    lakeBEdges.Add((ed.va, ed.vb, ed.wa, ed.wb));
+                }
+            }
+            var outVid = new Dictionary<int, int>();
+            foreach (var kv in vOutDir)
+            {
+                Vector2 od = kv.Value.sqrMagnitude > 1e-8f ? kv.Value.normalized : Vector2.right;
+                int vi = vRepVid[kv.Key];
+                Vector3 pOut = pos[vi] + new Vector3(od.x * 0.65f, 0f, od.y * 0.65f);
+                float beachNOut = DuneBroadWarped(pOut.x * 0.55f + 11.4f, pOut.z * 0.55f - 7.2f) * 0.48f +
+                                  DuneBroadWarped(pOut.x * 1.65f - 5.1f, pOut.z * 1.65f + 8.3f) * 0.18f;
+                pOut.y = Mathf.Lerp(-2.95f, 0.25f, SmoothStep(-5.8f, 4.2f, 0.65f + beachNOut)) - 0.05f;
+                int oid = pos.Count;
+                pos.Add(pOut); posMacro.Add(pOut); col.Add(col[vi]); uv.Add(uv[vi]);
+                outVid[kv.Key] = oid;
+            }
+            foreach (var lbe in lakeBEdges)
+            {
+                int va = lbe.va, vb = lbe.vb, oa = outVid[lbe.wa], ob = outVid[lbe.wb];
+                int[][] qts = { new[] { va, vb, ob }, new[] { va, ob, oa } };
+                foreach (var qt in qts)
+                {
+                    int t0 = qt[0], t1 = qt[1], t2 = qt[2];
+                    Vector3 qn = Vector3.Cross(pos[t1] - pos[t0], pos[t2] - pos[t0]);
+                    if (qn.y < 0f) { int sw = t1; t1 = t2; t2 = sw; qn = -qn; }
+                    surfTris[1].Add(new IndexedTri { a = t0, b = t1, c = t2, macroN = qn.sqrMagnitude > 1e-10f ? qn.normalized : Vector3.up });
+                }
+            }
+        }
+        MarkSets();
+
+        bool InsideCuratedPuddle(float px, float pz, float margin, PuddleSpec[] pSpecs)
+        {
+            foreach (var ps in pSpecs)
+            {
+                float rx = ps.rx + margin, rz = ps.rz + margin;
+                float dx = px - ps.cx, dz = pz - ps.cz;
+                float ca = Mathf.Cos(ps.angleRad), sa = Mathf.Sin(ps.angleRad);
+                float lx = dx * ca + dz * sa, lz = -dx * sa + dz * ca;
+                if ((lx / rx) * (lx / rx) + (lz / rz) * (lz / rz) < 1f) return true;
+            }
+            return false;
+        }
+
+        // Near-field facet perturbation + half-buried roadside curb sand drifts (outside asphalt/curb lip only)
+        for (int i = 0; i < pos.Count; i++)
+        {
+            if (isBedV[i] || pos[i].y < -0.15f) continue;
+            Vector3 p = pos[i];
+            if (Mathf.Abs(p.x) > 140f || p.z < -135f || p.z > 145f) continue;
+
+            float dRoad = Mathf.Sqrt(roadGrid.MinDistSq(p.x, p.z));
+            float dTrack = Mathf.Sqrt(trackGrid.MinDistSq(p.x, p.z));
+            float dWater = Mathf.Sqrt(waterGrid.MinDistSq(p.x, p.z));
+            float dHero = Vector2.Distance(new Vector2(p.x, p.z), new Vector2(heroPos.x, heroPos.z));
+            float dRig = Vector2.Distance(new Vector2(p.x, p.z), new Vector2(rigPos.x, rigPos.z));
+            float dShore = !shoreGrid.IsEmpty ? Mathf.Sqrt(shoreGrid.MinDistSq(p.x, p.z)) : 999f;
+
+            float shoreGuard = SmoothStep(0.6f, 3.0f, dShore);
+            float nfW = (1.0f - SmoothStep(55f, 110f, Vector2.Distance(new Vector2(p.x, p.z), new Vector2(0f, -18f))))
+                        * SmoothStep(1.35f, 2.8f, dRoad) * SmoothStep(1.6f, 3.4f, dWater)
+                        * SmoothStep(5.5f, 10.0f, dHero) * SmoothStep(5.0f, 9.5f, dRig) * shoreGuard;
+            float warpGuard = SmoothStep(3.0f, 6.0f, dWater) * SmoothStep(2.4f, 4.4f, dRoad) * shoreGuard;
+            float subY = (SignedFbm(p.x * 0.13f, p.z * 0.13f, 2, 801947) * 0.24f + SignedFbm(p.x * 0.32f, p.z * 0.32f, 1, 801973) * 0.11f) * nfW;
+            float warpX = SignedFbm((p.x + 71.3f) * 0.13f, (p.z - 29.1f) * 0.13f, 2, 801947) * 0.62f * nfW * warpGuard;
+            float warpZ = SignedFbm((p.x - 43.7f) * 0.13f, (p.z + 88.5f) * 0.13f, 2, 801947) * 0.62f * nfW * warpGuard;
+
+            float curbBand = (1.0f - SmoothStep(1.5f, 3.8f, dRoad)) * SmoothStep(1.45f, 2.25f, dTrack)
+                             * SmoothStep(2.2f, 4.0f, dWater) * SmoothStep(2.4f, 4.2f, dHero) * SmoothStep(4.2f, 7.0f, dRig) * shoreGuard;
+            if (curbBand > 0.001f && InsideCuratedPuddle(p.x, p.z, 0.5f, puddles)) curbBand = 0f;
+            float dn = Mathf.Clamp01(0.5f + 0.5f * SignedFbm((p.x * 1.45f + 19.3f) * 0.13f, (p.z * 1.45f - 11.7f) * 0.13f, 2, 801947)
+                                     + 0.16f * SignedFbm(p.x * 0.35f, p.z * 0.35f, 1, 801973));
+            float driftLift = Mathf.Lerp(-0.02f, 0.11f, SmoothStep(0.24f, 0.82f, dn)) * curbBand;
+
+            float tmLift = 0f;
+            if (!treeGrid.IsEmpty)
+            {
+                float dTSq = treeGrid.MinDistSq(p.x, p.z);
+                if (dTSq < 4.84f) tmLift = 0.08f * Mathf.Exp(-dTSq / 1.45f) * SmoothStep(2.2f, 4.0f, dRoad);
+            }
+            if (nfW > 0.005f || tmLift > 0.002f || Mathf.Abs(driftLift) > 0.002f)
+            {
+                p.x += warpX; p.z += warpZ;
+                p.y = Mathf.Max(p.y + subY + tmLift + driftLift, -0.95f);
+                pos[i] = p;
+                Vector3 pm = posMacro[i];
+                pm.y = Mathf.Max(pm.y + tmLift + driftLift, -0.95f);
+                posMacro[i] = pm;
+            }
+        }
+
+        // Clamp terrain vertices lying under RoadTrack (not outer curb slope!) below roadbed (zero SE leg Z-fighting, smooth shoulder)
+        if (roadTriGrid != null)
+        {
+            for (int i = 0; i < pos.Count; i++)
+            {
+                Vector3 p = pos[i];
+                if (Mathf.Abs(p.x) > 145f || p.z < -140f || p.z > 165f) continue;
+                if (roadTriGrid.SampleHeight(p.x, p.z, out float roadY, out _))
+                {
+                    float capY = roadY - 0.045f;
+                    if (p.y > capY) { p.y = capY; pos[i] = p; }
+                    Vector3 pm = posMacro[i];
+                    if (pm.y > capY) { pm.y = capY; posMacro[i] = pm; }
+                }
+            }
+        }
+
+        // Lock Geomorph within 6.5m of shoreline or 6m of lake water so Mat_DesertSand and Mat_LakeBed never crack apart at LOD transitions
+        for (int i = 0; i < pos.Count; i++)
+        {
+            if (Mathf.Abs(pos[i].x) < 75f && pos[i].z > -64f && pos[i].z < 48f)
+            {
+                bool lockSh = !shoreGrid.IsEmpty && shoreGrid.MinDistSq(pos[i].x, pos[i].z) < 6.5f * 6.5f;
+                if (lockSh || waterGrid.MinDistSq(pos[i].x, pos[i].z) < 6.0f * 6.0f)
+                    posMacro[i] = pos[i];
+            }
+        }
+
+        // Track downward-only puddle basin depths & lock geomorph over puddle basins
+        var puddleDropPerV = new float[pos.Count];
         for (int pi = 0; pi < puddles.Length; pi++)
         {
             var pd = puddles[pi];
-            float rimMin = float.MaxValue;
-            float cosA = Mathf.Cos(pd.angleRad), sinA = Mathf.Sin(pd.angleRad);
-            for (int k = 0; k < 12; k++)
+            float depthDrop = pi == 0 ? 0.165f : 0.105f;
+            float limR = Mathf.Max(pd.rx, pd.rz) * 1.45f;
+            if (Mathf.Sqrt(roadGrid.MinDistSq(pd.cx, pd.cz)) < Mathf.Max(pd.rx, pd.rz) + 0.55f ||
+                Mathf.Sqrt(waterGrid.MinDistSq(pd.cx, pd.cz)) < Mathf.Max(pd.rx, pd.rz) + 0.85f) continue;
+
+            float sumY = 0f, sumW = 0f, minRimY = 1e9f;
+            var candIdxs = new List<int>();
+            float ca = Mathf.Cos(pd.angleRad), sa = Mathf.Sin(pd.angleRad);
+            for (int i = 0; i < pos.Count; i++)
             {
-                float a = (k / 12f) * Mathf.PI * 2f;
-                float lx = Mathf.Cos(a) * pd.rx * 0.92f, lz = Mathf.Sin(a) * pd.rz * 0.92f;
-                float wx = pd.cx + lx * cosA - lz * sinA, wz = pd.cz + lx * sinA + lz * cosA;
-                if (prePuddleSampler.SampleHeight(wx, wz, out float ry, out _) && ry < rimMin) rimMin = ry;
+                if (isBedV[i] || pos[i].y < -0.95f) continue;
+                float dx = pos[i].x - pd.cx, dz = pos[i].z - pd.cz;
+                if (Mathf.Abs(dx) > limR || Mathf.Abs(dz) > limR) continue;
+                float d2 = dx * dx + dz * dz;
+                if (d2 < limR * limR)
+                {
+                    candIdxs.Add(i);
+                    float w = 1.0f / (1.0f + d2);
+                    sumY += pos[i].y * w; sumW += w;
+                    float lx = dx * ca + dz * sa, lz = -dx * sa + dz * ca;
+                    float ed = Mathf.Sqrt((lx / pd.rx) * (lx / pd.rx) + (lz / pd.rz) * (lz / pd.rz));
+                    if (ed >= 0.90f && ed <= 1.35f) minRimY = Mathf.Min(minRimY, pos[i].y);
+                }
             }
-            if (prePuddleSampler.SampleHeight(pd.cx, pd.cz, out float cy, out _))
-                puddles[pi].surfaceY = Mathf.Min(rimMin - 0.012f, cy + pd.depth * 0.72f);
+            if (candIdxs.Count == 0 || sumW <= 0f) continue;
+            float avgY = sumY / sumW;
+            float refY = minRimY < 1e8f ? minRimY : avgY;
+            float floorY = Mathf.Max(Mathf.Min(refY, avgY) - depthDrop, -0.94f);
+            foreach (int i in candIdxs)
+            {
+                Vector3 p = pos[i];
+                float dR = Mathf.Sqrt(roadGrid.MinDistSq(p.x, p.z)), dW = Mathf.Sqrt(waterGrid.MinDistSq(p.x, p.z));
+                if (dR < 1.35f || dW < 1.75f) continue;
+                float rGuard = SmoothStep(1.35f, 2.35f, dR) * SmoothStep(1.75f, 2.75f, dW);
+                float dx = p.x - pd.cx, dz = p.z - pd.cz;
+                float lx = dx * ca + dz * sa, lz = -dx * sa + dz * ca;
+                float ed = Mathf.Sqrt((lx / pd.rx) * (lx / pd.rx) + (lz / pd.rz) * (lz / pd.rz));
+                float dy = 0f;
+                if (ed < 0.98f)
+                {
+                    float bw = (1.0f - SmoothStep(0.32f, 0.98f, ed)) * 0.96f * rGuard;
+                    float newY = Mathf.Max(Mathf.Lerp(p.y, Mathf.Min(p.y, floorY), bw), -0.95f);
+                    dy = newY - p.y;
+                    puddleDropPerV[i] = Mathf.Max(puddleDropPerV[i], -dy);
+                    p.y = newY;
+                    pos[i] = p;
+                }
+                if (ed < 1.35f)
+                {
+                    Vector3 pm = posMacro[i];
+                    pm.y = Mathf.Max(Mathf.Lerp(pm.y + dy, pos[i].y, 1.0f - SmoothStep(1.0f, 1.35f, ed)), -0.95f);
+                    posMacro[i] = pm;
+                }
+            }
         }
 
-        var outPos = new List<Vector3>(tmpTris.Count * 3);
-        var outNorm = new List<Vector3>(tmpTris.Count * 3);
-        var outCol0 = new List<Color>(tmpTris.Count * 3);
-        var outUv0 = new List<Vector2>(tmpTris.Count * 3);
-        var outUv1 = new List<Vector4>(tmpTris.Count * 3); // COLOR_1
-        var outUv2 = new List<Vector4>(tmpTris.Count * 3); // (puddleHollowDepth, concavity, roadWeight, shoreSmooth)
-        var subLists = new[] { new List<int>(), new List<int>() };
-
-        sculptedSampler = new SpatialTriGridXZ(12f);
-        foreach (var tt in tmpTris)
+        // Compute true 1-ring geometric terrain concavity
+        var nbSum = new float[pos.Count];
+        var nbCnt = new int[pos.Count];
+        foreach (var tri in surfTris[0])
         {
-            Vector3 sp0 = tt.s0, sp1 = tt.s1, sp2 = tt.s2;
-            Vector3 fn = Vector3.Cross(sp1 - sp0, sp2 - sp0).normalized;
-            if (fn.sqrMagnitude < 1e-6f) fn = Vector3.up;
-            if (fn.y < 0f) fn = -fn;
-
-            int o = outPos.Count;
-            outPos.Add(sp0); outPos.Add(sp1); outPos.Add(sp2);
-            outNorm.Add(fn); outNorm.Add(fn); outNorm.Add(fn);
-            outCol0.Add(tt.raw.c0); outCol0.Add(tt.raw.c1); outCol0.Add(tt.raw.c2);
-            outUv0.Add(tt.raw.uv0); outUv0.Add(tt.raw.uv1); outUv0.Add(tt.raw.uv2);
-            outUv1.Add(tt.raw.m0); outUv1.Add(tt.raw.m1); outUv1.Add(tt.raw.m2);
-            outUv2.Add(tt.e0); outUv2.Add(tt.e1); outUv2.Add(tt.e2);
-            int sm = Mathf.Clamp(tt.raw.submesh, 0, 1);
-            subLists[sm].Add(o); subLists[sm].Add(o + 1); subLists[sm].Add(o + 2);
-            sculptedSampler.AddTri(sp0, sp1, sp2);
+            nbSum[tri.a] += pos[tri.b].y + pos[tri.c].y; nbCnt[tri.a] += 2;
+            nbSum[tri.b] += pos[tri.a].y + pos[tri.c].y; nbCnt[tri.b] += 2;
+            nbSum[tri.c] += pos[tri.a].y + pos[tri.b].y; nbCnt[tri.c] += 2;
         }
+        var concavity = new float[pos.Count];
+        for (int i = 0; i < pos.Count; i++)
+        {
+            if (nbCnt[i] > 0)
+            {
+                float lap = (nbSum[i] / nbCnt[i]) - pos[i].y;
+                concavity[i] = SmoothStep(-0.005f, 0.085f, lap);
+            }
+        }
+
+        // Emit Dual-LOD Flat-Faceted Geomorph Terrain Mesh
+        int totalTris = surfTris[0].Count + surfTris[1].Count;
+        var outPos = new List<Vector3>(totalTris * 3);
+        var outNorm = new List<Vector3>(totalTris * 3);
+        var outCol = new List<Color>(totalTris * 3);
+        var outUv0 = new List<Vector2>(totalTris * 3);
+        var outUv1 = new List<Vector4>(totalTris * 3); // deltaMacro = posMacro - posNear
+        var outUv2 = new List<Vector4>(totalTris * 3); // (fnMacro.xyz, concavity)
+        var outUv3 = new List<Vector4>(totalTris * 3); // (puddleDropNorm, shoreProx, 0, 0)
+        var subLists = new[] { new List<int>(surfTris[0].Count * 3), new List<int>(surfTris[1].Count * 3) };
+
+        var localSampler = new SpatialTriGridXZ(12f);
+
+        void EmitFlatTerrainTriList(List<IndexedTri> list, int subIdx, float facetJitter, bool isGeomorph)
+        {
+            foreach (var tri in list)
+            {
+                int i0 = tri.a, i1 = tri.b, i2 = tri.c;
+                Vector3 p0 = pos[i0], p1 = pos[i1], p2 = pos[i2];
+                Vector3 fnNear = Vector3.Cross(p1 - p0, p2 - p0);
+                if (fnNear.sqrMagnitude < 1e-10f) continue;
+                if (fnNear.y < 0f)
+                {
+                    int sw = i1; i1 = i2; i2 = sw;
+                    var sp = p1; p1 = p2; p2 = sp;
+                    fnNear = -fnNear;
+                }
+                fnNear.Normalize();
+                Vector3 fnMacro = isGeomorph ? tri.macroN : Vector3.zero;
+                if (isGeomorph && Vector3.Dot(fnMacro, fnNear) < 0f) fnMacro = -fnMacro;
+
+                Vector3 cent = (p0 + p1 + p2) * 0.333333f;
+                float hf = Mathf.Repeat(Mathf.Sin(cent.x * 12.9898f + cent.z * 78.233f) * 43758.5453f, 1.0f);
+                float fMul = 1.0f + (hf - 0.5f) * 2.0f * facetJitter;
+                float fWarm = 1.0f + (Mathf.Repeat(hf * 3.7f, 1.0f) - 0.5f) * facetJitter;
+
+                int[] vis = { i0, i1, i2 };
+                int baseO = outPos.Count;
+                for (int k = 0; k < 3; k++)
+                {
+                    int vi = vis[k];
+                    Color bc = col[vi];
+                    Color cMod = new Color(
+                        Mathf.Clamp01(bc.r * fMul * fWarm),
+                        Mathf.Clamp01(bc.g * fMul),
+                        Mathf.Clamp01(bc.b * fMul / Mathf.Max(fWarm, 0.8f)),
+                        bc.a);
+                    Vector3 dm = isGeomorph ? (posMacro[vi] - pos[vi]) : Vector3.zero;
+                    float shProx = !shoreGrid.IsEmpty ? SmoothStep(10f, 0f, Mathf.Sqrt(shoreGrid.MinDistSq(pos[vi].x, pos[vi].z))) : 0f;
+                    outPos.Add(pos[vi]);
+                    outNorm.Add(fnNear);
+                    outCol.Add(cMod);
+                    outUv0.Add(uv[vi]);
+                    outUv1.Add(new Vector4(dm.x, dm.y, dm.z, 0f));
+                    outUv2.Add(new Vector4(fnMacro.x, fnMacro.y, fnMacro.z, concavity[vi]));
+                    outUv3.Add(new Vector4(puddleDropPerV[vi] / 0.165f, shProx, 0f, 0f));
+                    subLists[subIdx].Add(baseO + k);
+                }
+                localSampler.AddTri(p0, p1, p2);
+            }
+        }
+
+        EmitFlatTerrainTriList(surfTris[0], 0, 0.022f, true);
+        EmitFlatTerrainTriList(surfTris[1], 1, 0.020f, false);
+        sculptedSampler = localSampler;
 
         sculptedTerrainMesh = new Mesh { name = "Terrain_DesertChassis_Sculpted" };
         if (outPos.Count > 65000) sculptedTerrainMesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
         sculptedTerrainMesh.SetVertices(outPos);
         sculptedTerrainMesh.SetNormals(outNorm);
-        sculptedTerrainMesh.SetColors(outCol0);
+        sculptedTerrainMesh.SetColors(outCol);
         sculptedTerrainMesh.SetUVs(0, outUv0);
         sculptedTerrainMesh.SetUVs(1, outUv1);
         sculptedTerrainMesh.SetUVs(2, outUv2);
+        sculptedTerrainMesh.SetUVs(3, outUv3);
         sculptedTerrainMesh.subMeshCount = subLists[1].Count > 0 ? 2 : 1;
         sculptedTerrainMesh.SetTriangles(subLists[0], 0);
         if (subLists[1].Count > 0) sculptedTerrainMesh.SetTriangles(subLists[1], 1);
         sculptedTerrainMesh.RecalculateBounds();
 
-        // Build far horizon extension skirt so no black sky gap appears at horizon
-        horizonSkirtMesh = BuildHorizonSkirtMesh();
+        // Build 5-ring undulating horizon skirt matching Godot (-z flipped -> center Z = +450)
+        Color avgEdgeCol = new Color(0.61f, 0.15f, 0.045f, 1.0f);
+        if (outerCols.Count > 0)
+        {
+            float sr = 0f, sg = 0f, sb = 0f;
+            foreach (var oc in outerCols) { sr += oc.r; sg += oc.g; sb += oc.b; }
+            avgEdgeCol = new Color(sr / outerCols.Count, sg / outerCols.Count, sb / outerCols.Count, 1.0f);
+        }
+        horizonSkirtMesh = BuildHorizonSkirtMesh(avgEdgeCol);
     }
 
-    struct VKeyXZ : IEquatable<VKeyXZ>
+    static Mesh BuildHorizonSkirtMesh(Color avgEdgeCol)
     {
-        public int x, z;
-        public VKeyXZ(Vector3 p) { x = Mathf.RoundToInt(p.x * 200f); z = Mathf.RoundToInt(p.z * 200f); }
-        public bool Equals(VKeyXZ o) => x == o.x && z == o.z;
-        public override int GetHashCode() => (x * 73856093) ^ (z * 83492791);
-    }
+        float[] rings = { 860f, 1280f, 1850f, 2700f, 4400f };
+        const int segs = 48;
+        var ringVerts = new List<Vector3[]>(rings.Length);
+        for (int rIdx = 0; rIdx < rings.Length; rIdx++)
+        {
+            float rr = rings[rIdx];
+            var rlist = new Vector3[segs];
+            for (int aIdx = 0; aIdx < segs; aIdx++)
+            {
+                float ang = (Mathf.PI * 2f) * aIdx / segs;
+                float vx = Mathf.Cos(ang) * rr * 1.45f;
+                float vz = 450.0f + Mathf.Sin(ang) * rr * 1.25f;
+                bool insideChassis = Mathf.Abs(vx) < 1560f && vz > -860f && vz < 1760f;
+                float baseY = insideChassis ? -0.8f : Mathf.Lerp(2.5f, -1.5f, rIdx / (float)(rings.Length - 1));
+                float duneFar = (Mathf.Sin(vx * 0.0055f + vz * 0.0042f) * 5.8f +
+                                 Mathf.Cos(vx * 0.0031f - vz * 0.0068f) * 4.5f +
+                                 Mathf.Sin(vx * 0.011f - vz * 0.009f) * 2.2f) * Mathf.Clamp01(rIdx / 2.2f);
+                rlist[aIdx] = new Vector3(vx, baseY + duneFar, vz);
+            }
+            ringVerts.Add(rlist);
+        }
 
-    static ulong EdgeKeyXZ(Vector3 a, Vector3 b)
-    {
-        int ha = new VKeyXZ(a).GetHashCode(), hb = new VKeyXZ(b).GetHashCode();
-        int lo = Mathf.Min(ha, hb), hi = Mathf.Max(ha, hb);
-        return ((ulong)(uint)lo << 32) | (uint)hi;
+        var pos = new List<Vector3>();
+        var norm = new List<Vector3>();
+        var col = new List<Color>();
+        var uv0 = new List<Vector2>();
+        var uv1 = new List<Vector4>();
+        var uv2 = new List<Vector4>();
+        var uv3 = new List<Vector4>();
+        var tris = new List<int>();
+
+        for (int rIdx = 0; rIdx < rings.Length - 1; rIdx++)
+        {
+            var cur = ringVerts[rIdx];
+            var nxt = ringVerts[rIdx + 1];
+            for (int aIdx = 0; aIdx < segs; aIdx++)
+            {
+                int na = (aIdx + 1) % segs;
+                Vector3 p00 = cur[aIdx], p10 = cur[na], p01 = nxt[aIdx], p11 = nxt[na];
+                void AddTri(Vector3 a, Vector3 b, Vector3 c)
+                {
+                    Vector3 n = Vector3.Cross(b - a, c - a);
+                    if (n.y < 0f) { var sw = b; b = c; c = sw; n = -n; }
+                    n = n.sqrMagnitude > 1e-8f ? n.normalized : Vector3.up;
+                    int o = pos.Count;
+                    pos.Add(a); pos.Add(b); pos.Add(c);
+                    norm.Add(n); norm.Add(n); norm.Add(n);
+                    col.Add(avgEdgeCol); col.Add(avgEdgeCol); col.Add(avgEdgeCol);
+                    uv0.Add(new Vector2(a.x * 0.01f, a.z * 0.01f));
+                    uv0.Add(new Vector2(b.x * 0.01f, b.z * 0.01f));
+                    uv0.Add(new Vector2(c.x * 0.01f, c.z * 0.01f));
+                    uv1.Add(Vector4.zero); uv1.Add(Vector4.zero); uv1.Add(Vector4.zero);
+                    uv2.Add(Vector4.zero); uv2.Add(Vector4.zero); uv2.Add(Vector4.zero);
+                    uv3.Add(Vector4.zero); uv3.Add(Vector4.zero); uv3.Add(Vector4.zero);
+                    tris.Add(o); tris.Add(o + 1); tris.Add(o + 2);
+                }
+                AddTri(p00, p01, p11);
+                AddTri(p00, p11, p10);
+            }
+        }
+
+        var mesh = new Mesh { name = "Terrain_HorizonSkirt" };
+        mesh.SetVertices(pos); mesh.SetNormals(norm); mesh.SetColors(col);
+        mesh.SetUVs(0, uv0); mesh.SetUVs(1, uv1); mesh.SetUVs(2, uv2); mesh.SetUVs(3, uv3);
+        mesh.SetTriangles(tris, 0);
+        mesh.RecalculateBounds();
+        return mesh;
     }
 
     /// <summary>
-    /// Red-Green conforming refinement: splits tagged triangles 1->4 AND bisects any neighbor triangle sharing split edges (0 T-junction cracks!).
+    /// Godot-matched Lake Water: 1->4 midpoint subdivision + outer rim pushed +1.8m into sloped beach
+    /// + interior organic XZ jitter +-0.42m. Keep ALL normals strictly +Y.
     /// </summary>
-    static List<TerrainTri> RedGreenSubdivide(List<TerrainTri> src, Func<TerrainTri, bool> predicate)
+    public static Mesh BuildSubdividedLakeWaterMesh(Stage8FGlbData.MeshData rawWater)
     {
-        var wantFullSplit = new bool[src.Count];
-        var splitEdges = new HashSet<ulong>();
-        for (int i = 0; i < src.Count; i++)
+        var prim = rawWater.primitives[0];
+        var pos = new List<Vector3>();
+        var col = new List<Color>();
+        var uv = new List<Vector2>();
+        var vmap = new Dictionary<long, int>();
+        var tris = new List<IndexedTri>();
+
+        int AddV(Vector3 p, Color c, Vector2 u)
         {
-            if (!predicate(src[i])) continue;
-            wantFullSplit[i] = true;
-            splitEdges.Add(EdgeKeyXZ(src[i].p0, src[i].p1));
-            splitEdges.Add(EdgeKeyXZ(src[i].p1, src[i].p2));
-            splitEdges.Add(EdgeKeyXZ(src[i].p2, src[i].p0));
+            int ix = Mathf.RoundToInt(p.x * 1000f), iy = Mathf.RoundToInt(p.y * 1000f), iz = Mathf.RoundToInt(p.z * 1000f);
+            long k = ((long)ix << 42) ^ ((long)(iy & 0xFFFFF) << 21) ^ (uint)iz;
+            if (vmap.TryGetValue(k, out int eid) && (pos[eid] - p).sqrMagnitude < 1e-6f) return eid;
+            int nid = pos.Count;
+            pos.Add(p); col.Add(c); uv.Add(u); vmap[k] = nid; return nid;
         }
 
-        TerrainTri MakeMid(TerrainTri tr, out Vector3 p01, out Vector3 p12, out Vector3 p20,
-            out Color c01, out Color c12, out Color c20,
-            out Vector4 m01, out Vector4 m12, out Vector4 m20,
-            out Vector2 u01, out Vector2 u12, out Vector2 u20)
+        Vector3 gSum = Vector3.zero;
+        for (int t = 0; t + 2 < prim.indices.Length; t += 3)
+            gSum += Vector3.Cross(prim.positions[prim.indices[t + 1]] - prim.positions[prim.indices[t]],
+                                  prim.positions[prim.indices[t + 2]] - prim.positions[prim.indices[t]]);
+        bool flip = gSum.y < -0.05f;
+        for (int t = 0; t + 2 < prim.indices.Length; t += 3)
         {
-            p01 = 0.5f * (tr.p0 + tr.p1); p12 = 0.5f * (tr.p1 + tr.p2); p20 = 0.5f * (tr.p2 + tr.p0);
-            c01 = Color.Lerp(tr.c0, tr.c1, 0.5f); c12 = Color.Lerp(tr.c1, tr.c2, 0.5f); c20 = Color.Lerp(tr.c2, tr.c0, 0.5f);
-            m01 = 0.5f * (tr.m0 + tr.m1); m12 = 0.5f * (tr.m1 + tr.m2); m20 = 0.5f * (tr.m2 + tr.m0);
-            u01 = 0.5f * (tr.uv0 + tr.uv1); u12 = 0.5f * (tr.uv1 + tr.uv2); u20 = 0.5f * (tr.uv2 + tr.uv0);
-            return tr;
+            int i0 = prim.indices[t];
+            int i1 = flip ? prim.indices[t + 2] : prim.indices[t + 1];
+            int i2 = flip ? prim.indices[t + 1] : prim.indices[t + 2];
+            int a = AddV(prim.positions[i0], prim.hasColor0 ? prim.color0[i0] : new Color(0.08f, 0.56f, 0.56f, 1f), prim.uv0 != null ? prim.uv0[i0] : Vector2.zero);
+            int b = AddV(prim.positions[i1], prim.hasColor0 ? prim.color0[i1] : new Color(0.08f, 0.56f, 0.56f, 1f), prim.uv0 != null ? prim.uv0[i1] : Vector2.zero);
+            int c = AddV(prim.positions[i2], prim.hasColor0 ? prim.color0[i2] : new Color(0.08f, 0.56f, 0.56f, 1f), prim.uv0 != null ? prim.uv0[i2] : Vector2.zero);
+            if (a != b && b != c && c != a) tris.Add(new IndexedTri { a = a, b = b, c = c });
         }
 
-        var dst = new List<TerrainTri>(src.Count * 2);
-        for (int i = 0; i < src.Count; i++)
+        // 1 pass 1->4 midpoint subdivision
+        var edges = new Dictionary<ulong, int>();
+        var nextTris = new List<IndexedTri>(tris.Count * 4);
+        int GetMid(int ia, int ib)
         {
-            var tr = src[i];
-            bool e01 = splitEdges.Contains(EdgeKeyXZ(tr.p0, tr.p1));
-            bool e12 = splitEdges.Contains(EdgeKeyXZ(tr.p1, tr.p2));
-            bool e20 = splitEdges.Contains(EdgeKeyXZ(tr.p2, tr.p0));
-            int sCount = (e01 ? 1 : 0) + (e12 ? 1 : 0) + (e20 ? 1 : 0);
+            ulong k = TriEdgeKey(ia, ib);
+            if (edges.TryGetValue(k, out int id)) return id;
+            id = pos.Count;
+            pos.Add((pos[ia] + pos[ib]) * 0.5f);
+            col.Add(Color.Lerp(col[ia], col[ib], 0.5f));
+            uv.Add((uv[ia] + uv[ib]) * 0.5f);
+            edges[k] = id; return id;
+        }
+        foreach (var tr in tris)
+        {
+            int mab = GetMid(tr.a, tr.b), mbc = GetMid(tr.b, tr.c), mca = GetMid(tr.c, tr.a);
+            nextTris.Add(new IndexedTri { a = tr.a, b = mab, c = mca });
+            nextTris.Add(new IndexedTri { a = mab, b = tr.b, c = mbc });
+            nextTris.Add(new IndexedTri { a = mca, b = mbc, c = tr.c });
+            nextTris.Add(new IndexedTri { a = mab, b = mbc, c = mca });
+        }
+        tris = nextTris;
 
-            if (sCount == 0) { dst.Add(tr); continue; }
+        var ec = new Dictionary<ulong, int>();
+        foreach (var tr in tris)
+        {
+            foreach (ulong k in new[] { TriEdgeKey(tr.a, tr.b), TriEdgeKey(tr.b, tr.c), TriEdgeKey(tr.c, tr.a) })
+                ec[k] = ec.TryGetValue(k, out int c) ? c + 1 : 1;
+        }
+        var boundaryV = new bool[pos.Count];
+        foreach (var kv in ec)
+            if (kv.Value == 1) { boundaryV[(int)(kv.Key >> 32)] = true; boundaryV[(int)(kv.Key & 0xffffffff)] = true; }
 
-            MakeMid(tr, out var p01, out var p12, out var p20,
-                out var c01, out var c12, out var c20,
-                out var m01, out var m12, out var m20,
-                out var u01, out var u12, out var u20);
-
-            if (wantFullSplit[i] || sCount >= 3)
+        for (int vi = 0; vi < pos.Count; vi++)
+        {
+            Vector3 wp = pos[vi];
+            if (boundaryV[vi])
             {
-                dst.Add(new TerrainTri { p0 = tr.p0, p1 = p01, p2 = p20, c0 = tr.c0, c1 = c01, c2 = c20, m0 = tr.m0, m1 = m01, m2 = m20, uv0 = tr.uv0, uv1 = u01, uv2 = u20, submesh = tr.submesh });
-                dst.Add(new TerrainTri { p0 = p01, p1 = tr.p1, p2 = p12, c0 = c01, c1 = tr.c1, c2 = c12, m0 = m01, m1 = tr.m1, m2 = m12, uv0 = u01, uv1 = tr.uv1, uv2 = u12, submesh = tr.submesh });
-                dst.Add(new TerrainTri { p0 = p20, p1 = p12, p2 = tr.p2, c0 = c20, c1 = c12, c2 = tr.c2, m0 = m20, m1 = m12, m2 = tr.m2, uv0 = u20, uv1 = u12, uv2 = tr.uv2, submesh = tr.submesh });
-                dst.Add(new TerrainTri { p0 = p01, p1 = p12, p2 = p20, c0 = c01, c1 = c12, c2 = c20, m0 = m01, m1 = m12, m2 = m20, uv0 = u01, uv1 = u12, uv2 = u20, submesh = tr.submesh });
+                // Push outer shoreline ring +1.8m into sloped sand beach (Unity lake center (-11.0, -6.7))
+                Vector2 radV = new Vector2(wp.x + 11.0f, wp.z + 6.7f);
+                if (radV.magnitude > 12.0f)
+                {
+                    Vector2 push = radV.normalized * 1.8f;
+                    pos[vi] = new Vector3(wp.x + push.x, wp.y, wp.z + push.y);
+                }
+                else if (radV.magnitude > 0.1f)
+                {
+                    Vector2 pushIn = -radV.normalized * 1.2f;
+                    pos[vi] = new Vector3(wp.x + pushIn.x, wp.y, wp.z + pushIn.y);
+                }
+                continue;
             }
-            else if (sCount == 1)
+            float jx = (Mathf.Repeat(Mathf.Sin(wp.x * 17.31f + wp.z * 61.7f) * 43758.5453f, 1f) - 0.5f) * 0.84f;
+            float jz = (Mathf.Repeat(Mathf.Sin(wp.x * 41.9f + wp.z * 23.17f) * 24634.6345f, 1f) - 0.5f) * 0.84f;
+            pos[vi] = new Vector3(wp.x + jx, wp.y, wp.z + jz);
+        }
+
+        var outPos = new List<Vector3>(tris.Count * 3);
+        var outNorm = new List<Vector3>(tris.Count * 3);
+        var outCol = new List<Color>(tris.Count * 3);
+        var outUv0 = new List<Vector2>(tris.Count * 3);
+        var outUv1 = new List<Vector4>(tris.Count * 3);
+        var indices = new int[tris.Count * 3];
+
+        for (int i = 0; i < tris.Count; i++)
+        {
+            var tr = tris[i];
+            int i0 = tr.a, i1 = tr.b, i2 = tr.c;
+            Vector3 p0 = pos[i0], p1 = pos[i1], p2 = pos[i2];
+            Vector3 fn = Vector3.Cross(p1 - p0, p2 - p0);
+            if (fn.y < 0f) { int sw = i1; i1 = i2; i2 = sw; }
+            int o = outPos.Count;
+            int[] vis = { i0, i1, i2 };
+            for (int k = 0; k < 3; k++)
             {
-                if (e01)
-                {
-                    dst.Add(new TerrainTri { p0 = tr.p0, p1 = p01, p2 = tr.p2, c0 = tr.c0, c1 = c01, c2 = tr.c2, m0 = tr.m0, m1 = m01, m2 = tr.m2, uv0 = tr.uv0, uv1 = u01, uv2 = tr.uv2, submesh = tr.submesh });
-                    dst.Add(new TerrainTri { p0 = p01, p1 = tr.p1, p2 = tr.p2, c0 = c01, c1 = tr.c1, c2 = tr.c2, m0 = m01, m1 = tr.m1, m2 = tr.m2, uv0 = u01, uv1 = tr.uv1, uv2 = tr.uv2, submesh = tr.submesh });
-                }
-                else if (e12)
-                {
-                    dst.Add(new TerrainTri { p0 = tr.p0, p1 = tr.p1, p2 = p12, c0 = tr.c0, c1 = tr.c1, c2 = c12, m0 = tr.m0, m1 = tr.m1, m2 = m12, uv0 = tr.uv0, uv1 = tr.uv1, uv2 = u12, submesh = tr.submesh });
-                    dst.Add(new TerrainTri { p0 = tr.p0, p1 = p12, p2 = tr.p2, c0 = tr.c0, c1 = c12, c2 = tr.c2, m0 = tr.m0, m1 = m12, m2 = tr.m2, uv0 = tr.uv0, uv1 = u12, uv2 = tr.uv2, submesh = tr.submesh });
-                }
-                else
-                {
-                    dst.Add(new TerrainTri { p0 = tr.p0, p1 = tr.p1, p2 = p20, c0 = tr.c0, c1 = tr.c1, c2 = c20, m0 = tr.m0, m1 = tr.m1, m2 = m20, uv0 = tr.uv0, uv1 = tr.uv1, uv2 = u20, submesh = tr.submesh });
-                    dst.Add(new TerrainTri { p0 = p20, p1 = tr.p1, p2 = tr.p2, c0 = c20, c1 = tr.c1, c2 = tr.c2, m0 = m20, m1 = tr.m1, m2 = tr.m2, uv0 = u20, uv1 = tr.uv1, uv2 = tr.uv2, submesh = tr.submesh });
-                }
-            }
-            else // sCount == 2: rotate vertices so unsplit edge is (p1, p2) -> split (p0,p1) & (p2,p0) cleanly into 3 triangles
-            {
-                if (!e12)
-                {
-                    dst.Add(new TerrainTri { p0 = tr.p0, p1 = p01, p2 = p20, c0 = tr.c0, c1 = c01, c2 = c20, m0 = tr.m0, m1 = m01, m2 = m20, uv0 = tr.uv0, uv1 = u01, uv2 = u20, submesh = tr.submesh });
-                    dst.Add(new TerrainTri { p0 = p01, p1 = tr.p1, p2 = tr.p2, c0 = c01, c1 = tr.c1, c2 = tr.c2, m0 = m01, m1 = tr.m1, m2 = tr.m2, uv0 = u01, uv1 = tr.uv1, uv2 = tr.uv2, submesh = tr.submesh });
-                    dst.Add(new TerrainTri { p0 = p01, p1 = tr.p2, p2 = p20, c0 = c01, c1 = tr.c2, c2 = c20, m0 = m01, m1 = tr.m2, m2 = m20, uv0 = u01, uv1 = tr.uv2, uv2 = u20, submesh = tr.submesh });
-                }
-                else if (!e20)
-                {
-                    dst.Add(new TerrainTri { p0 = tr.p1, p1 = p12, p2 = p01, c0 = tr.c1, c1 = c12, c2 = c01, m0 = tr.m1, m1 = m12, m2 = m01, uv0 = tr.uv1, uv1 = u12, uv2 = u01, submesh = tr.submesh });
-                    dst.Add(new TerrainTri { p0 = p12, p1 = tr.p2, p2 = tr.p0, c0 = c12, c1 = tr.c2, c2 = tr.c0, m0 = m12, m1 = tr.m2, m2 = tr.m0, uv0 = u12, uv1 = tr.uv2, uv2 = tr.uv0, submesh = tr.submesh });
-                    dst.Add(new TerrainTri { p0 = p12, p1 = tr.p0, p2 = p01, c0 = c12, c1 = tr.c0, c2 = c01, m0 = m12, m1 = tr.m0, m2 = m01, uv0 = u12, uv1 = tr.uv0, uv2 = u01, submesh = tr.submesh });
-                }
-                else // !e01
-                {
-                    dst.Add(new TerrainTri { p0 = tr.p2, p1 = p20, p2 = p12, c0 = tr.c2, c1 = c20, c2 = c12, m0 = tr.m2, m1 = m20, m2 = m12, uv0 = tr.uv2, uv1 = u20, uv2 = u12, submesh = tr.submesh });
-                    dst.Add(new TerrainTri { p0 = p20, p1 = tr.p0, p2 = tr.p1, c0 = c20, c1 = tr.c0, c2 = tr.c1, m0 = m20, m1 = tr.m0, m2 = tr.m1, uv0 = u20, uv1 = tr.uv0, uv2 = tr.uv1, submesh = tr.submesh });
-                    dst.Add(new TerrainTri { p0 = p20, p1 = tr.p1, p2 = p12, c0 = c20, c1 = tr.c1, c2 = c12, m0 = m20, m1 = tr.m1, m2 = m12, uv0 = u20, uv1 = tr.uv1, uv2 = u12, submesh = tr.submesh });
-                }
+                int vi = vis[k];
+                outPos.Add(pos[vi]);
+                outNorm.Add(Vector3.up);
+                outCol.Add(col[vi]);
+                outUv0.Add(uv[vi]);
+                outUv1.Add(new Vector4(0.3f, boundaryV[vi] ? 0.08f : 1.0f, 0f, 1f));
+                indices[o + k] = o + k;
             }
         }
-        return dst;
+
+        var mesh = new Mesh { name = "Lake_WaterPlane_Subdivided" };
+        mesh.SetVertices(outPos); mesh.SetNormals(outNorm); mesh.SetColors(outCol);
+        mesh.SetUVs(0, outUv0); mesh.SetUVs(1, outUv1);
+        mesh.SetTriangles(indices, 0);
+        mesh.RecalculateBounds();
+        return mesh;
     }
 
-    static List<TerrainTri> SubdivideTriangles(List<TerrainTri> src, Func<TerrainTri, bool> predicate) => RedGreenSubdivide(src, predicate);
-
-    static Mesh BuildHorizonSkirtMesh()
+    /// <summary>
+    /// Godot-matched Radial Terrain-Raymarched Contour-Fitted Low-Poly Puddles:
+    /// finds exact spill elevation h_spill and exact contour crossing r_cross + 0.38m tucked into sculpted earth bank!
+    /// </summary>
+    public static Mesh BuildCuratedPuddlesMesh(
+        ref PuddleSpec[] puddles,
+        SpatialTriGridXZ sculptedSampler,
+        List<Vector2> waterPts,
+        List<Vector2> roadPts)
     {
-        // Seamless outer desert floor collar starting well inside (-900m) terrain edge so V4 sees zero sky holes
-        const int segs = 40;
-        const float rInner = 740f, rOuter = 2950f, yInner = -0.82f, yOuter = -0.35f;
+        var roadGrid = new SpatialPtGridXZ(12f); roadGrid.AddRange(roadPts);
+        var waterGrid = new SpatialPtGridXZ(12f); waterGrid.AddRange(waterPts);
+
         var pos = new List<Vector3>();
         var norm = new List<Vector3>();
         var col = new List<Color>();
@@ -969,213 +1657,99 @@ public static class Stage8FTerrainAndScatter
         var uv1 = new List<Vector4>();
         var tris = new List<int>();
 
-        for (int i = 0; i < segs; i++)
-        {
-            float a0 = (i / (float)segs) * Mathf.PI * 2f;
-            float a1 = ((i + 1) / (float)segs) * Mathf.PI * 2f;
-            Vector3 i0 = new Vector3(Mathf.Cos(a0) * rInner, yInner, Mathf.Sin(a0) * rInner);
-            Vector3 i1 = new Vector3(Mathf.Cos(a1) * rInner, yInner, Mathf.Sin(a1) * rInner);
-            Vector3 o0 = new Vector3(Mathf.Cos(a0) * rOuter, yOuter, Mathf.Sin(a0) * rOuter);
-            Vector3 o1 = new Vector3(Mathf.Cos(a1) * rOuter, yOuter, Mathf.Sin(a1) * rOuter);
-
-            void AddFlat(Vector3 a, Vector3 b, Vector3 c)
-            {
-                Vector3 n = Vector3.Cross(b - a, c - a).normalized;
-                if (n.y < 0f) { var tmp = b; b = c; c = tmp; n = -n; }
-                int idx = pos.Count;
-                pos.Add(a); pos.Add(b); pos.Add(c);
-                norm.Add(n); norm.Add(n); norm.Add(n);
-                col.Add(Color.black); col.Add(Color.black); col.Add(Color.black);
-                uv0.Add(new Vector2(a.x * 0.01f, a.z * 0.01f));
-                uv0.Add(new Vector2(b.x * 0.01f, b.z * 0.01f));
-                uv0.Add(new Vector2(c.x * 0.01f, c.z * 0.01f));
-                uv1.Add(Vector4.zero); uv1.Add(Vector4.zero); uv1.Add(Vector4.zero);
-                tris.Add(idx); tris.Add(idx + 1); tris.Add(idx + 2);
-            }
-            AddFlat(i0, o0, o1);
-            AddFlat(i0, o1, i1);
-        }
-
-        var mesh = new Mesh { name = "Terrain_HorizonSkirt" };
-        mesh.SetVertices(pos);
-        mesh.SetNormals(norm);
-        mesh.SetColors(col);
-        mesh.SetUVs(0, uv0);
-        mesh.SetUVs(1, uv1);
-        mesh.SetTriangles(tris, 0);
-        mesh.RecalculateBounds();
-        return mesh;
-    }
-
-    public static Mesh BuildSubdividedLakeWaterMesh(Stage8FGlbData.MeshData rawWater)
-    {
-        var tris = new List<TerrainTri>();
-        var prim = rawWater.primitives[0];
-        int[] idx = (int[])prim.indices.Clone();
-        Vector3 gSum = Vector3.zero;
-        for (int t = 0; t + 2 < idx.Length; t += 3)
-            gSum += Vector3.Cross(prim.positions[idx[t + 1]] - prim.positions[idx[t]], prim.positions[idx[t + 2]] - prim.positions[idx[t]]);
-        bool flip = gSum.y < -0.05f;
-        for (int t = 0; t + 2 < idx.Length; t += 3)
-        {
-            int i0 = idx[t], i1 = flip ? idx[t + 2] : idx[t + 1], i2 = flip ? idx[t + 1] : idx[t + 2];
-            tris.Add(new TerrainTri
-            {
-                p0 = prim.positions[i0], p1 = prim.positions[i1], p2 = prim.positions[i2],
-                c0 = prim.hasColor0 ? prim.color0[i0] : Color.white,
-                c1 = prim.hasColor0 ? prim.color0[i1] : Color.white,
-                c2 = prim.hasColor0 ? prim.color0[i2] : Color.white,
-                m0 = prim.hasColor1 ? (Vector4)prim.color1[i0] : new Vector4(0.3f, 1f, 0f, 1f),
-                m1 = prim.hasColor1 ? (Vector4)prim.color1[i1] : new Vector4(0.3f, 1f, 0f, 1f),
-                m2 = prim.hasColor1 ? (Vector4)prim.color1[i2] : new Vector4(0.3f, 1f, 0f, 1f),
-                uv0 = prim.uv0 != null ? prim.uv0[i0] : Vector2.zero,
-                uv1 = prim.uv0 != null ? prim.uv0[i1] : Vector2.zero,
-                uv2 = prim.uv0 != null ? prim.uv0[i2] : Vector2.zero,
-                submesh = 0
-            });
-        }
-
-        // Subdivide 1->4 once for crisp Low Poly facet wave & rain ripple resolution (172 -> 688 tris)
-        // Also tuck outer boundary rim vertices +1.4m radially outward so water meets graded sandy beach seamlessly!
-        var rimEdgeCnt = new Dictionary<ulong, int>();
-        foreach (var tr in tris)
-        {
-            ulong k0 = EdgeKeyXZ(tr.p0, tr.p1), k1 = EdgeKeyXZ(tr.p1, tr.p2), k2 = EdgeKeyXZ(tr.p2, tr.p0);
-            rimEdgeCnt[k0] = (rimEdgeCnt.TryGetValue(k0, out int c0) ? c0 : 0) + 1;
-            rimEdgeCnt[k1] = (rimEdgeCnt.TryGetValue(k1, out int c1) ? c1 : 0) + 1;
-            rimEdgeCnt[k2] = (rimEdgeCnt.TryGetValue(k2, out int c2) ? c2 : 0) + 1;
-        }
-        var rimKeys = new HashSet<VKeyXZ>();
-        Vector3 lakeCenter = Vector3.zero;
-        int cntC = 0;
-        foreach (var tr in tris) { lakeCenter += tr.p0 + tr.p1 + tr.p2; cntC += 3; }
-        if (cntC > 0) lakeCenter /= cntC;
-        foreach (var tr in tris)
-        {
-            if (rimEdgeCnt[EdgeKeyXZ(tr.p0, tr.p1)] == 1) { rimKeys.Add(new VKeyXZ(tr.p0)); rimKeys.Add(new VKeyXZ(tr.p1)); }
-            if (rimEdgeCnt[EdgeKeyXZ(tr.p1, tr.p2)] == 1) { rimKeys.Add(new VKeyXZ(tr.p1)); rimKeys.Add(new VKeyXZ(tr.p2)); }
-            if (rimEdgeCnt[EdgeKeyXZ(tr.p2, tr.p0)] == 1) { rimKeys.Add(new VKeyXZ(tr.p2)); rimKeys.Add(new VKeyXZ(tr.p0)); }
-        }
-        Vector3 ExpandRim(Vector3 p, Vector4 m)
-        {
-            if (rimKeys.Contains(new VKeyXZ(p)))
-            {
-                Vector2 dir = new Vector2(p.x - lakeCenter.x, p.z - lakeCenter.z);
-                if (dir.sqrMagnitude > 1e-4f) dir.Normalize();
-                p.x += dir.x * 1.45f;
-                p.z += dir.y * 1.45f;
-            }
-            return p;
-        }
-        for (int ti = 0; ti < tris.Count; ti++)
-        {
-            var tr = tris[ti];
-            tr.p0 = ExpandRim(tr.p0, tr.m0);
-            tr.p1 = ExpandRim(tr.p1, tr.m1);
-            tr.p2 = ExpandRim(tr.p2, tr.m2);
-            tris[ti] = tr;
-        }
-        tris = SubdivideTriangles(tris, _ => true);
-
-        var pos = new List<Vector3>(tris.Count * 3);
-        var norm = new List<Vector3>(tris.Count * 3);
-        var col = new List<Color>(tris.Count * 3);
-        var uv0 = new List<Vector2>(tris.Count * 3);
-        var uv1 = new List<Vector4>(tris.Count * 3);
-        var indices = new int[tris.Count * 3];
-
-        for (int i = 0; i < tris.Count; i++)
-        {
-            var tr = tris[i];
-            int o = i * 3;
-            pos.Add(tr.p0); pos.Add(tr.p1); pos.Add(tr.p2);
-            norm.Add(Vector3.up); norm.Add(Vector3.up); norm.Add(Vector3.up);
-            col.Add(tr.c0); col.Add(tr.c1); col.Add(tr.c2);
-            uv0.Add(tr.uv0); uv0.Add(tr.uv1); uv0.Add(tr.uv2);
-            uv1.Add(tr.m0); uv1.Add(tr.m1); uv1.Add(tr.m2);
-            indices[o] = o; indices[o + 1] = o + 1; indices[o + 2] = o + 2;
-        }
-
-        var mesh = new Mesh { name = "Lake_WaterPlane_Subdivided" };
-        mesh.SetVertices(pos);
-        mesh.SetNormals(norm);
-        mesh.SetColors(col);
-        mesh.SetUVs(0, uv0);
-        mesh.SetUVs(1, uv1);
-        mesh.SetTriangles(indices, 0);
-        mesh.RecalculateBounds();
-        return mesh;
-    }
-
-    public static Mesh BuildCuratedPuddlesMesh(PuddleSpec[] puddles, SpatialTriGridXZ terrainSampler)
-    {
-        var pos = new List<Vector3>();
-        var norm = new List<Vector3>();
-        var col = new List<Color>();
-        var uv0 = new List<Vector2>();
-        var uv1 = new List<Vector4>(); // x=edgeFactor [0 center..1 outer], y=hollowDepth, z=puddleId, w=scaleRef
-        var tris = new List<int>();
-
         for (int pid = 0; pid < puddles.Length; pid++)
         {
             var pd = puddles[pid];
-            float yWater = pd.surfaceY;
-            Vector3 center = new Vector3(pd.cx, yWater, pd.cz);
-            float cosA = Mathf.Cos(pd.angleRad), sinA = Mathf.Sin(pd.angleRad);
+            if (!sculptedSampler.SampleHeight(pd.cx, pd.cz, out float hCenter, out _)) continue;
+            var rng = new System.Random(pd.seed * 7919);
+            float hMin = hCenter;
+            float ca = Mathf.Cos(pd.angleRad), sa = Mathf.Sin(pd.angleRad);
 
-            // Inner core ring (0.55R) + outer perimeter ring (1.06R) overlapping terrain slope cleanly
-            int sides = pd.sides;
-            var midRing = new Vector3[sides];
-            var outRing = new Vector3[sides];
-            for (int s = 0; s < sides; s++)
+            var rayDirs = new Vector2[pd.sides];
+            var rayMaxR = new float[pd.sides];
+            var rayProfiles = new List<(float r, float y)>[pd.sides];
+            var rayMaxY = new float[pd.sides];
+
+            for (int si = 0; si < pd.sides; si++)
             {
-                float a = (s / (float)sides) * Mathf.PI * 2f;
-                float jit = 0.86f + 0.24f * Hash2(pd.seed + s * 7, pid * 31 + s);
-                float lx = Mathf.Cos(a) * pd.rx * jit;
-                float lz = Mathf.Sin(a) * pd.rz * jit;
-                float wx = pd.cx + lx * cosA - lz * sinA;
-                float wz = pd.cz + lx * sinA + lz * cosA;
-                midRing[s] = new Vector3(pd.cx + (wx - pd.cx) * 0.52f, yWater, pd.cz + (wz - pd.cz) * 0.52f);
-                outRing[s] = new Vector3(pd.cx + (wx - pd.cx) * 0.94f, yWater, pd.cz + (wz - pd.cz) * 0.94f);
+                float th = (Mathf.PI * 2f) * si / pd.sides + ((float)rng.NextDouble() * 0.24f - 0.12f);
+                float jr = 0.86f + (float)rng.NextDouble() * 0.26f;
+                float lx = Mathf.Cos(th) * pd.rx * jr, lz = Mathf.Sin(th) * pd.rz * jr;
+                float vx = lx * ca - lz * sa, vz = lx * sa + lz * ca;
+                float rDir = Mathf.Sqrt(vx * vx + vz * vz);
+                Vector2 dirU = new Vector2(vx, vz) / Mathf.Max(rDir, 0.001f);
+                rayDirs[si] = dirU; rayMaxR[si] = rDir;
+                var prof = new List<(float r, float y)>(14);
+                float rPeak = -1e9f;
+
+                for (int stepK = 1; stepK <= 14; stepK++)
+                {
+                    float frac = Mathf.Lerp(0.25f, 1.25f, (stepK - 1) / 13.0f);
+                    float rr = rDir * frac;
+                    float px = pd.cx + dirU.x * rr, pz = pd.cz + dirU.y * rr;
+                    if (Mathf.Sqrt(roadGrid.MinDistSq(px, pz)) < 0.95f ||
+                        Mathf.Sqrt(waterGrid.MinDistSq(px, pz)) < 1.15f) break;
+                    if (!sculptedSampler.SampleHeight(px, pz, out float sy, out _)) break;
+                    if (frac <= 0.56f) hMin = Mathf.Min(hMin, sy);
+                    rPeak = Mathf.Max(rPeak, sy);
+                    prof.Add((rr, sy));
+                }
+                rayProfiles[si] = prof;
+                rayMaxY[si] = rPeak;
             }
 
-            void EmitTri(Vector3 a, Vector3 b, Vector3 c, Vector4 va, Vector4 vb, Vector4 vc)
+            float hSpill = 1e9f;
+            foreach (float pk in rayMaxY) if (pk > -1e8f) hSpill = Mathf.Min(hSpill, pk);
+            float yWater = (hSpill > hMin + 0.018f && hSpill < 1e8f)
+                ? Mathf.Clamp(hSpill - 0.008f, hMin + 0.048f, hMin + 0.135f)
+                : (hMin + pd.depth * 0.65f);
+            puddles[pid].surfaceY = yWater;
+
+            var ringPts = new Vector2[pd.sides];
+            for (int si = 0; si < pd.sides; si++)
             {
-                Vector3 n = Vector3.Cross(b - a, c - a).normalized;
-                if (n.y < 0f) { var t = b; b = c; c = t; var vt = vb; vb = vc; vc = vt; }
-                int idx = pos.Count;
-                pos.Add(a); pos.Add(b); pos.Add(c);
+                var prof = rayProfiles[si];
+                float rCross = rayMaxR[si];
+                bool foundCross = false;
+                foreach (var entry in prof)
+                {
+                    if (entry.y >= yWater) { rCross = entry.r; foundCross = true; break; }
+                }
+                if (!foundCross && prof.Count > 0) rCross = prof[prof.Count - 1].r;
+                float rOut = rCross + 0.38f;
+                for (int cl = 0; cl < 6; cl++)
+                {
+                    float tx = pd.cx + rayDirs[si].x * rOut, tz = pd.cz + rayDirs[si].y * rOut;
+                    if (Mathf.Sqrt(roadGrid.MinDistSq(tx, tz)) >= 0.80f &&
+                        Mathf.Sqrt(waterGrid.MinDistSq(tx, tz)) >= 1.0f) break;
+                    rOut *= 0.88f;
+                }
+                ringPts[si] = new Vector2(pd.cx + rayDirs[si].x * rOut, pd.cz + rayDirs[si].y * rOut);
+            }
+
+            Vector3 cPos = new Vector3(pd.cx, yWater, pd.cz);
+            for (int si = 0; si < pd.sides; si++)
+            {
+                Vector2 pA = ringPts[si], pB = ringPts[(si + 1) % pd.sides];
+                Vector3 v1 = new Vector3(pA.x, yWater, pA.y), v2 = new Vector3(pB.x, yWater, pB.y);
+                Vector3 n = Vector3.Cross(v1 - cPos, v2 - cPos);
+                if (n.y < 0f) { var sw = v1; v1 = v2; v2 = sw; }
+                int o = pos.Count;
+                pos.Add(cPos); pos.Add(v1); pos.Add(v2);
                 norm.Add(Vector3.up); norm.Add(Vector3.up); norm.Add(Vector3.up);
                 col.Add(Color.white); col.Add(Color.white); col.Add(Color.white);
-                uv0.Add(new Vector2(a.x, a.z)); uv0.Add(new Vector2(b.x, b.z)); uv0.Add(new Vector2(c.x, c.z));
-                uv1.Add(va); uv1.Add(vb); uv1.Add(vc);
-                tris.Add(idx); tris.Add(idx + 1); tris.Add(idx + 2);
+                uv0.Add(new Vector2(cPos.x, cPos.z)); uv0.Add(new Vector2(v1.x, v1.z)); uv0.Add(new Vector2(v2.x, v2.z));
+                uv1.Add(new Vector4(0f, pd.depth, pid, pd.rx));
+                uv1.Add(new Vector4(1f, 0f, pid, pd.rx));
+                uv1.Add(new Vector4(1f, 0f, pid, pd.rx));
+                tris.Add(o); tris.Add(o + 1); tris.Add(o + 2);
             }
-
-            for (int s = 0; s < sides; s++)
-            {
-                int ns = (s + 1) % sides;
-                EmitTri(center, midRing[s], midRing[ns],
-                    new Vector4(0.0f, pd.depth, pid, pd.rx),
-                    new Vector4(0.45f, pd.depth * 0.7f, pid, pd.rx),
-                    new Vector4(0.45f, pd.depth * 0.7f, pid, pd.rx));
-                EmitTri(midRing[s], outRing[s], outRing[ns],
-                    new Vector4(0.45f, pd.depth * 0.7f, pid, pd.rx),
-                    new Vector4(1.0f, 0.0f, pid, pd.rx),
-                    new Vector4(1.0f, 0.0f, pid, pd.rx));
-                EmitTri(midRing[s], outRing[ns], midRing[ns],
-                    new Vector4(0.45f, pd.depth * 0.7f, pid, pd.rx),
-                    new Vector4(1.0f, 0.0f, pid, pd.rx),
-                    new Vector4(0.45f, pd.depth * 0.7f, pid, pd.rx));
-            }
+            Debug.Log($"[Stage8F] LOWPOLY_PUDDLE #{pid} center=({pd.cx:0.0},{pd.cz:0.0}) y_w={yWater:0.###} h_min={hMin:0.###} h_spill={hSpill:0.###}");
         }
 
         var mesh = new Mesh { name = "LowPolyPuddles" };
-        mesh.SetVertices(pos);
-        mesh.SetNormals(norm);
-        mesh.SetColors(col);
-        mesh.SetUVs(0, uv0);
-        mesh.SetUVs(1, uv1);
+        mesh.SetVertices(pos); mesh.SetNormals(norm); mesh.SetColors(col);
+        mesh.SetUVs(0, uv0); mesh.SetUVs(1, uv1);
         mesh.SetTriangles(tris, 0);
         mesh.RecalculateBounds();
         return mesh;
@@ -1215,7 +1789,6 @@ public static class Stage8FTerrainAndScatter
             uv1.Add(new Vector4(0f, 0.5f, 0.65f, 1f));
             uv1.Add(new Vector4(1f, 1.0f, 1.0f, 1f));
             tris.Add(o); tris.Add(o + 1); tris.Add(o + 2);
-            // Back side for wind angles
             int ob = pos.Count;
             pos.Add(b1); pos.Add(b0); pos.Add(tip);
             norm.Add(-n); norm.Add(-n); norm.Add(-n);
@@ -1237,7 +1810,6 @@ public static class Stage8FTerrainAndScatter
 
     public static Mesh BuildLowPolyPebbleMesh(string name, int seed, float radius)
     {
-        // Faceted octahedron-like desert talus stone with flat bottom
         Vector3[] v =
         {
             new Vector3(0f, radius * 0.55f, 0f),
@@ -1250,10 +1822,7 @@ public static class Stage8FTerrainAndScatter
         for (int i = 0; i < v.Length; i++)
             v[i] += new Vector3((Hash2(seed + i, 3) - 0.5f) * radius * 0.28f, 0f, (Hash2(seed + i, 9) - 0.5f) * radius * 0.28f);
 
-        int[] idx = {
-            0,1,2, 0,2,3, 0,3,4, 0,4,1,
-            5,2,1, 5,3,2, 5,4,3, 5,1,4
-        };
+        int[] idx = { 0,1,2, 0,2,3, 0,3,4, 0,4,1, 5,2,1, 5,3,2, 5,4,3, 5,1,4 };
         var pos = new List<Vector3>();
         var norm = new List<Vector3>();
         var col = new List<Color>();
@@ -1280,44 +1849,27 @@ public static class Stage8FTerrainAndScatter
         return m;
     }
 
+    /// <summary>
+    /// Godot-matched 1500m x 1500m high-altitude procedural cloud shadow canopy centered at (120, 200, +80) in Unity.
+    /// ShadowsOnly caster with alpha-clip noise in Stage8F_CloudShadow.shader creates natural cloud dapples & storm breaks.
+    /// </summary>
     public static Mesh BuildCloudCanopyMesh()
     {
-        // Sparse stylized low-poly desert cloud billboards high overhead for real directional cloud shadow breaking (shadow-only caster)
-        var pos = new List<Vector3>();
-        var norm = new List<Vector3>();
-        var tris = new List<int>();
-        var clouds = new[]
+        const float halfW = 750f;
+        const float cx = 120f, cy = 200f, cz = 80f;
+        var pos = new[]
         {
-            new Vector4(-85f, 210f, 32f, 52f),
-            new Vector4(42f, 225f, -15f, 64f),
-            new Vector4(-22f, 205f, -72f, 44f),
-            new Vector4(115f, 240f, 75f, 70f),
-            new Vector4(-140f, 235f, -35f, 62f),
+            new Vector3(cx - halfW, cy, cz - halfW),
+            new Vector3(cx + halfW, cy, cz - halfW),
+            new Vector3(cx + halfW, cy, cz + halfW),
+            new Vector3(cx - halfW, cy, cz + halfW),
         };
-        foreach (var cl in clouds)
-        {
-            float r = cl.w;
-            Vector3 c = new Vector3(cl.x, cl.y, cl.z);
-            int seg = 7;
-            int baseV = pos.Count;
-            pos.Add(c);
-            norm.Add(Vector3.down);
-            for (int i = 0; i < seg; i++)
-            {
-                float a = (i / (float)seg) * Mathf.PI * 2f;
-                float rr = r * (0.72f + 0.35f * Hash2(i, Mathf.RoundToInt(cl.x)));
-                pos.Add(c + new Vector3(Mathf.Cos(a) * rr, 0f, Mathf.Sin(a) * rr * 0.68f));
-                norm.Add(Vector3.down);
-            }
-            for (int i = 0; i < seg; i++)
-            {
-                int n = (i + 1) % seg;
-                // Facing down toward ground so shadow casts cleanly downward from sun
-                tris.Add(baseV); tris.Add(baseV + 1 + n); tris.Add(baseV + 1 + i);
-            }
-        }
+        var norm = new[] { Vector3.down, Vector3.down, Vector3.down, Vector3.down };
+        var uv = new[] { new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0, 1) };
+        int[] tris = { 0, 1, 2, 0, 2, 3 };
         var m = new Mesh { name = "CloudShadowCanopy" };
-        m.SetVertices(pos); m.SetNormals(norm); m.SetTriangles(tris, 0); m.RecalculateBounds();
+        m.SetVertices(pos); m.SetNormals(norm); m.SetUVs(0, uv); m.SetTriangles(tris, 0);
+        m.RecalculateBounds();
         return m;
     }
 
@@ -1329,16 +1881,25 @@ public static class Stage8FTerrainAndScatter
         Vector3 heroPos,
         Vector3 rigPos,
         List<(Vector2 pos, float rad)> obstacles,
+        List<(float wx, float wz, float rad, float rockH)> rockFootprints,
         List<Vector2> treePositions,
+        List<Vector2> boulderPositions,
+        List<Vector2> waterPts,
+        out List<Matrix4x4> oasisBushTransforms,
+        out List<Matrix4x4> aridScrubTransforms,
         out List<Matrix4x4> grassTransforms,
         out List<Matrix4x4> talusTransforms,
         out List<Matrix4x4> microPebbleTransforms,
         out List<Matrix4x4> stressTankTransforms)
     {
-        grassTransforms = new List<Matrix4x4>(480);
+        oasisBushTransforms = new List<Matrix4x4>(155);
+        aridScrubTransforms = new List<Matrix4x4>(110);
+        grassTransforms = new List<Matrix4x4>(540);
         talusTransforms = new List<Matrix4x4>(180);
-        microPebbleTransforms = new List<Matrix4x4>(300);
+        microPebbleTransforms = new List<Matrix4x4>(340);
         stressTankTransforms = new List<Matrix4x4>(499);
+
+        var treePtGrid = new SpatialPtGridXZ(18f); treePtGrid.AddRange(treePositions);
 
         bool IsClearOfPuddles(float x, float z, float margin)
         {
@@ -1356,99 +1917,164 @@ public static class Stage8FTerrainAndScatter
         bool IsClearOfObstacles(float x, float z, float extra)
         {
             if (Vector2.Distance(new Vector2(x, z), new Vector2(heroPos.x, heroPos.z)) < 5.5f + extra) return false;
-            if (Vector2.Distance(new Vector2(x, z), new Vector2(rigPos.x, rigPos.z)) < 5.2f + extra) return false;
+            if (Vector2.Distance(new Vector2(x, z), new Vector2(rigPos.x, rigPos.z)) < 4.8f + extra) return false;
             foreach (var ob in obstacles)
                 if (Vector2.Distance(new Vector2(x, z), ob.pos) < ob.rad + extra) return false;
             return true;
         }
 
-        // 1) Grass tufts near lake shore & oasis zone
-        var rng = new System.Random(20261123);
-        int attempts = 0;
-        while (grassTransforms.Count < 380 && attempts++ < 8000)
+        bool CheckValidGround(float px, float pz, float roadClear, out float gy, out Vector3 gn)
         {
-            float x = Mathf.Lerp(-85f, 80f, (float)rng.NextDouble());
-            float z = Mathf.Lerp(-72f, 65f, (float)rng.NextDouble());
-            float wd = waterGrid.MinDistXZ(x, z, 28f);
-            if (wd < 0.7f || wd > 24f) continue;
-            if (roadGrid.MinDistXZ(x, z, 6f) < 2.2f) continue;
-            if (!IsClearOfPuddles(x, z, 0.55f) || !IsClearOfObstacles(x, z, 0.5f)) continue;
-            if (!terrainSampler.SampleHeight(x, z, out float y, out Vector3 n)) continue;
-            if (y < -1.55f || n.y < 0.72f) continue;
-            float sc = 0.55f + (float)rng.NextDouble() * 0.65f;
-            float yaw = (float)rng.NextDouble() * 360f;
-            grassTransforms.Add(Matrix4x4.TRS(new Vector3(x, y - 0.03f, z), Quaternion.FromToRotation(Vector3.up, n) * Quaternion.Euler(0f, yaw, 0f), new Vector3(sc, sc * (0.85f + 0.35f * (float)rng.NextDouble()), sc)));
+            gy = 0f; gn = Vector3.up;
+            if (!terrainSampler.SampleHeight(px, pz, out gy, out gn)) return false;
+            if (gy < -1.15f || gn.y < 0.84f) return false;
+            if (waterGrid.SampleHeight(px, pz, out _, out _) || waterGrid.MinDistXZ(px, pz, 2f) < 0.85f) return false;
+            if (roadGrid.MinDistXZ(px, pz, roadClear + 1f) < roadClear) return false;
+            if (Vector2.Distance(new Vector2(px, pz), new Vector2(heroPos.x, heroPos.z)) < 5.5f) return false;
+            if (Vector2.Distance(new Vector2(px, pz), new Vector2(rigPos.x, rigPos.z)) < 4.8f) return false;
+            if (!IsClearOfPuddles(px, pz, 0.25f)) return false;
+            return true;
         }
 
-        // 1b) Dedicated tree root-collar grass tufts & micro-pebbles breaking every tree trunk seam
-        if (treePositions != null && treePositions.Count > 0)
+        var rng = new System.Random(20261123);
+
+        // 1a) ~155 Oasis inner bushes clustering around tree trunks (Bush_Oasis_B)
+        foreach (var tp in treePositions)
         {
-            for (int ti = 0; ti < treePositions.Count; ti++)
+            int countHere = rng.Next(2, 4);
+            for (int k = 0; k < countHere && oasisBushTransforms.Count < 155; k++)
             {
-                Vector2 tp = treePositions[ti];
-                for (int k = 0; k < 2; k++)
-                {
-                    float a = (float)rng.NextDouble() * Mathf.PI * 2f;
-                    float rad = 0.55f + (float)rng.NextDouble() * 1.05f;
-                    float gx = tp.x + Mathf.Cos(a) * rad, gz = tp.y + Mathf.Sin(a) * rad;
-                    if (roadGrid.MinDistXZ(gx, gz, 4f) < 1.8f || waterGrid.MinDistXZ(gx, gz, 3f) < 0.7f || !IsClearOfPuddles(gx, gz, 0.45f)) continue;
-                    if (!terrainSampler.SampleHeight(gx, gz, out float gy, out Vector3 gn) || gy < -1.55f) continue;
-                    float gsc = 0.48f + (float)rng.NextDouble() * 0.55f;
-                    grassTransforms.Add(Matrix4x4.TRS(new Vector3(gx, gy - 0.04f, gz), Quaternion.FromToRotation(Vector3.up, gn) * Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f), new Vector3(gsc, gsc * 0.9f, gsc)));
-                }
-                for (int k = 0; k < 2; k++)
-                {
-                    float a = (float)rng.NextDouble() * Mathf.PI * 2f;
-                    float rad = 0.50f + (float)rng.NextDouble() * 1.15f;
-                    float px = tp.x + Mathf.Cos(a) * rad, pz = tp.y + Mathf.Sin(a) * rad;
-                    if (roadGrid.MinDistXZ(px, pz, 4f) < 1.8f || waterGrid.MinDistXZ(px, pz, 3f) < 0.7f || !IsClearOfPuddles(px, pz, 0.35f)) continue;
-                    if (!terrainSampler.SampleHeight(px, pz, out float py, out _) || py < -1.55f) continue;
-                    float psc = 0.16f + (float)rng.NextDouble() * 0.24f;
-                    microPebbleTransforms.Add(Matrix4x4.TRS(new Vector3(px, py - 0.02f, pz), Quaternion.Euler((float)rng.NextDouble() * 16f, (float)rng.NextDouble() * 360f, (float)rng.NextDouble() * 16f), new Vector3(psc, psc * 0.65f, psc * 0.92f)));
-                }
+                float ang = (float)rng.NextDouble() * Mathf.PI * 2f;
+                float dist = Mathf.Lerp(0.8f, 3.8f, (float)rng.NextDouble());
+                float px = tp.x + Mathf.Cos(ang) * dist, pz = tp.y + Mathf.Sin(ang) * dist;
+                if (!CheckValidGround(px, pz, 3.8f, out float gy, out _)) continue;
+                float s = Mathf.Lerp(0.70f, 1.38f, (float)rng.NextDouble());
+                Vector3 sc = new Vector3(s * Mathf.Lerp(0.95f, 1.25f, (float)rng.NextDouble()), s * Mathf.Lerp(0.62f, 0.98f, (float)rng.NextDouble()), s * Mathf.Lerp(0.95f, 1.25f, (float)rng.NextDouble()));
+                oasisBushTransforms.Add(Matrix4x4.TRS(new Vector3(px, gy - 0.16f, pz), Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f), sc));
             }
         }
 
-        // 2) Talus pebbles near rock bases & foreground
-        attempts = 0;
-        while (talusTransforms.Count < 180 && attempts++ < 6000)
+        // 1b) ~110 Gradual outer arid desert-scrub bushes (r = 4.2..13.5m around grove) tapering into dry sand (Bush_Oasis_A)
+        int attempts = 0;
+        while (aridScrubTransforms.Count < 110 && attempts++ < 2400 && treePositions.Count > 0)
         {
-            float x = Mathf.Lerp(-120f, 125f, (float)rng.NextDouble());
-            float z = Mathf.Lerp(-95f, 165f, (float)rng.NextDouble());
-            if (waterGrid.MinDistXZ(x, z, 4f) < 1.8f || roadGrid.MinDistXZ(x, z, 5f) < 2.6f) continue;
-            if (!IsClearOfPuddles(x, z, 0.5f) || !IsClearOfObstacles(x, z, 0.8f)) continue;
-            if (!terrainSampler.SampleHeight(x, z, out float y, out Vector3 n)) continue;
-            float sc = 0.45f + (float)rng.NextDouble() * 1.15f;
-            talusTransforms.Add(Matrix4x4.TRS(new Vector3(x, y - 0.04f, z), Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f), new Vector3(sc, sc * 0.72f, sc * 0.9f)));
+            var tp = treePositions[rng.Next(treePositions.Count)];
+            float ang = (float)rng.NextDouble() * Mathf.PI * 2f;
+            float dist = Mathf.Lerp(4.2f, 13.5f, (float)rng.NextDouble());
+            float px = tp.x + Mathf.Cos(ang) * dist, pz = tp.y + Mathf.Sin(ang) * dist;
+            if (Mathf.Sqrt(treePtGrid.MinDistSq(px, pz)) < 3.6f) continue;
+            if (!CheckValidGround(px, pz, 3.6f, out float gy, out _)) continue;
+            float fadeS = Mathf.Lerp(1.05f, 0.48f, Mathf.Clamp01((dist - 4.2f) / 9.3f)) * Mathf.Lerp(0.85f, 1.15f, (float)rng.NextDouble());
+            aridScrubTransforms.Add(Matrix4x4.TRS(new Vector3(px, gy - 0.12f, pz), Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f),
+                new Vector3(fadeS * 1.15f, fadeS * 0.68f, fadeS * 1.15f)));
         }
 
-        // 3) Near micro-pebbles around V3 foreground & roadside
-        attempts = 0;
-        while (microPebbleTransforms.Count < 300 && attempts++ < 6000)
+        // 1c) ~520 Organic grass tufts tapering out from tree roots, grove & eastern shore
+        foreach (var tp in treePositions)
         {
-            float x = Mathf.Lerp(-25f, 65f, (float)rng.NextDouble());
-            float z = Mathf.Lerp(-78f, -18f, (float)rng.NextDouble());
-            if (waterGrid.MinDistXZ(x, z, 3f) < 1.2f || roadGrid.MinDistXZ(x, z, 4f) < 1.9f) continue;
-            if (!IsClearOfPuddles(x, z, 0.35f) || !IsClearOfObstacles(x, z, 0.4f)) continue;
-            if (!terrainSampler.SampleHeight(x, z, out float y, out _)) continue;
-            float sc = 0.14f + (float)rng.NextDouble() * 0.24f;
-            microPebbleTransforms.Add(Matrix4x4.TRS(new Vector3(x, y - 0.015f, z), Quaternion.Euler((float)rng.NextDouble() * 20f, (float)rng.NextDouble() * 360f, (float)rng.NextDouble() * 20f), new Vector3(sc, sc * 0.65f, sc * 0.95f)));
+            int nRoot = rng.Next(2, 4);
+            for (int rk = 0; rk < nRoot; rk++)
+            {
+                float ang = (float)rng.NextDouble() * Mathf.PI * 2f;
+                float r = Mathf.Lerp(0.42f, 1.05f, (float)rng.NextDouble());
+                float px = tp.x + Mathf.Cos(ang) * r, pz = tp.y + Mathf.Sin(ang) * r;
+                if (!CheckValidGround(px, pz, 3.2f, out float gy, out Vector3 gn)) continue;
+                float sr = Mathf.Lerp(0.65f, 1.25f, (float)rng.NextDouble());
+                grassTransforms.Add(Matrix4x4.TRS(new Vector3(px, gy - 0.04f, pz), Quaternion.FromToRotation(Vector3.up, gn) * Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f),
+                    new Vector3(sr * 1.15f, sr * 0.72f, sr * 1.15f)));
+            }
+        }
+        attempts = 0;
+        while (grassTransforms.Count < 520 && attempts++ < 5500)
+        {
+            float px, pz;
+            if (attempts < 4000 && treePositions.Count > 0)
+            {
+                var tp = treePositions[rng.Next(treePositions.Count)];
+                float ang = (float)rng.NextDouble() * Mathf.PI * 2f, r = Mathf.Lerp(0.4f, 12.0f, (float)rng.NextDouble());
+                px = tp.x + Mathf.Cos(ang) * r; pz = tp.y + Mathf.Sin(ang) * r;
+            }
+            else if (waterPts.Count > 0)
+            {
+                var wp = waterPts[rng.Next(waterPts.Count)];
+                float ang = (float)rng.NextDouble() * Mathf.PI * 2f, r = Mathf.Lerp(0.8f, 4.2f, (float)rng.NextDouble());
+                px = wp.x + Mathf.Cos(ang) * r; pz = wp.y + Mathf.Sin(ang) * r;
+            }
+            else break;
+            if (!CheckValidGround(px, pz, 3.5f, out float gy, out Vector3 gn)) continue;
+            float s = Mathf.Lerp(0.60f, 1.45f, (float)rng.NextDouble());
+            grassTransforms.Add(Matrix4x4.TRS(new Vector3(px, gy - 0.05f, pz), Quaternion.FromToRotation(Vector3.up, gn) * Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f),
+                new Vector3(s * Mathf.Lerp(0.9f, 1.3f, (float)rng.NextDouble()), s * Mathf.Lerp(0.62f, 1.0f, (float)rng.NextDouble()), s * Mathf.Lerp(0.9f, 1.3f, (float)rng.NextDouble()))));
         }
 
-        // 4) 499 shadow-casting stress tanks distributed in open desert basin & flanks around V1/V2/V4 sightlines
+        // 2) ~180 Angular Desert Pebbles / Talus Scree around mesa & boulder pediments
+        var nearRocks = new List<(float x, float z, float rad)>();
+        foreach (var rf in rockFootprints)
+            if (Mathf.Abs(rf.wx) < 280f && rf.wz > -240f && rf.wz < 320f)
+                nearRocks.Add((rf.wx, rf.wz, rf.rad));
+
+        attempts = 0;
+        while (talusTransforms.Count < 180 && attempts++ < 3200)
+        {
+            float px, pz;
+            if (attempts % 3 == 0 && nearRocks.Count > 0)
+            {
+                var rf = nearRocks[rng.Next(nearRocks.Count)];
+                float ang = (float)rng.NextDouble() * Mathf.PI * 2f, r = rf.rad * Mathf.Lerp(0.92f, 1.45f, (float)rng.NextDouble());
+                px = rf.x + Mathf.Cos(ang) * r; pz = rf.z + Mathf.Sin(ang) * r;
+            }
+            else if (attempts % 3 == 1 && boulderPositions.Count > 0)
+            {
+                var bp = boulderPositions[rng.Next(boulderPositions.Count)];
+                float ang = (float)rng.NextDouble() * Mathf.PI * 2f, r = Mathf.Lerp(1.6f, 6.0f, (float)rng.NextDouble());
+                px = bp.x + Mathf.Cos(ang) * r; pz = bp.y + Mathf.Sin(ang) * r;
+            }
+            else
+            {
+                px = Mathf.Lerp(-130f, 130f, (float)rng.NextDouble());
+                pz = Mathf.Lerp(-105f, 115f, (float)rng.NextDouble());
+            }
+            if (!CheckValidGround(px, pz, 3.8f, out float y, out _) || !IsClearOfObstacles(px, pz, 0.8f)) continue;
+            float sc = Mathf.Lerp(0.45f, 1.35f, (float)rng.NextDouble());
+            talusTransforms.Add(Matrix4x4.TRS(new Vector3(px, y - 0.04f, pz),
+                Quaternion.Euler(Mathf.Lerp(-16f, 16f, (float)rng.NextDouble()), (float)rng.NextDouble() * 360f, Mathf.Lerp(-16f, 16f, (float)rng.NextDouble())),
+                new Vector3(sc, sc * 0.72f, sc * 0.9f)));
+        }
+
+        // 3) ~320 Close-range micro-pebbles around V3 / tank / shore / tree collars
+        foreach (var tp in treePositions)
+        {
+            float ang = (float)rng.NextDouble() * Mathf.PI * 2f, r = Mathf.Lerp(0.55f, 1.15f, (float)rng.NextDouble());
+            float px = tp.x + Mathf.Cos(ang) * r, pz = tp.y + Mathf.Sin(ang) * r;
+            if (!CheckValidGround(px, pz, 2.8f, out float y, out _)) continue;
+            float sn = Mathf.Lerp(0.14f, 0.34f, (float)rng.NextDouble());
+            microPebbleTransforms.Add(Matrix4x4.TRS(new Vector3(px, y - 0.02f, pz),
+                Quaternion.Euler(Mathf.Lerp(-16f, 16f, (float)rng.NextDouble()), (float)rng.NextDouble() * 360f, Mathf.Lerp(-16f, 16f, (float)rng.NextDouble())),
+                new Vector3(sn * 1.25f, sn * 0.55f, sn * 1.15f)));
+        }
+        attempts = 0;
+        while (microPebbleTransforms.Count < 320 && attempts++ < 4000)
+        {
+            float px = Mathf.Lerp(-42f, 72f, (float)rng.NextDouble());
+            float pz = Mathf.Lerp(-82f, 10f, (float)rng.NextDouble());
+            if (!CheckValidGround(px, pz, 2.4f, out float y, out _) || !IsClearOfObstacles(px, pz, 0.4f)) continue;
+            float sn = Mathf.Lerp(0.14f, 0.32f, (float)rng.NextDouble());
+            microPebbleTransforms.Add(Matrix4x4.TRS(new Vector3(px, y - 0.015f, pz),
+                Quaternion.Euler(Mathf.Lerp(-14f, 14f, (float)rng.NextDouble()), (float)rng.NextDouble() * 360f, Mathf.Lerp(-14f, 14f, (float)rng.NextDouble())),
+                new Vector3(sn, sn * 0.65f, sn * 0.95f)));
+        }
+
+        // 4) 499 shadow-casting stress tanks grounded on sculpted terrain
         var placedTankXZ = new List<Vector2>(500) { new Vector2(heroPos.x, heroPos.z) };
         attempts = 0;
-        while (stressTankTransforms.Count < 499 && attempts++ < 25000)
+        while (stressTankTransforms.Count < 499 && attempts++ < 30000)
         {
-            // Cover both canyon basin and wider desert perimeter so 500 tanks read clearly in V1, V2, V4 without crowding V3 closeup
             bool nearWave = stressTankTransforms.Count < 160;
-            float x = nearWave ? Mathf.Lerp(-135f, 145f, (float)rng.NextDouble()) : Mathf.Lerp(-260f, 260f, (float)rng.NextDouble());
-            float z = nearWave ? Mathf.Lerp(-98f, 185f, (float)rng.NextDouble()) : Mathf.Lerp(-135f, 340f, (float)rng.NextDouble());
+            float x = nearWave ? Mathf.Lerp(-135f, 145f, (float)rng.NextDouble()) : Mathf.Lerp(-240f, 240f, (float)rng.NextDouble());
+            float z = nearWave ? Mathf.Lerp(-110f, 185f, (float)rng.NextDouble()) : Mathf.Lerp(-130f, 280f, (float)rng.NextDouble());
 
-            // Never intrude into V1/V3 immediate camera foreground or LookDev rig view cone
-            if (Mathf.Abs(x - 2f) < 16f && z < -120f) continue;
+            if (Vector2.Distance(new Vector2(x, z), new Vector2(2f, -152f)) < 18f) continue;
             if (x > 16f && x < 50f && z > -92f && z < -32f) continue;
-
             if (waterGrid.MinDistXZ(x, z, 8f) < 6.2f) continue;
             if (roadGrid.MinDistXZ(x, z, 8f) < 6.0f) continue;
             if (!IsClearOfPuddles(x, z, 2.5f) || !IsClearOfObstacles(x, z, 3.8f)) continue;
@@ -1456,16 +2082,13 @@ public static class Stage8FTerrainAndScatter
             bool tooClose = false;
             var p2 = new Vector2(x, z);
             for (int ti = 0; ti < placedTankXZ.Count; ti++)
-            {
                 if ((placedTankXZ[ti] - p2).sqrMagnitude < 7.5f * 7.5f) { tooClose = true; break; }
-            }
             if (tooClose) continue;
 
             if (!terrainSampler.SampleHeight(x, z, out float y, out Vector3 n)) continue;
-            if (n.y < 0.80f || y < -1.2f) continue;
+            if (n.y < 0.80f || y < -1.0f) continue;
 
             placedTankXZ.Add(p2);
-            // Slightly fanned desert convoy/formation heading toward canyon north/east
             float yaw = -95f + ((float)rng.NextDouble() - 0.5f) * 48f;
             Quaternion q = Quaternion.FromToRotation(Vector3.up, n) * Quaternion.Euler(0f, yaw, 0f);
             stressTankTransforms.Add(Matrix4x4.TRS(new Vector3(x, y, z), q, Vector3.one));

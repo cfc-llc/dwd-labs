@@ -85,28 +85,52 @@ Shader "Stage8F/Road"
             float4 shadowCoord = TransformWorldToShadowCoord(posWS);
             float closeDetail = 1.0 - smoothstep(6.0, 22.0, viewDist);
 
-            // Sample baked 1024x1024 8SSEDT road soil mask (R=outerDist, G=asymDrift, B=outerCurbMask, A=wear)
+            // Sample baked 1024x1024 8SSEDT road soil mask (R=dEdge/4.5, GB=toSand*0.5+0.5, A=outerCurbMask)
             float2 maskUV = (posWS.xz - _RoadSoilRect.xy) / max(_RoadSoilRect.zw - _RoadSoilRect.xy, 1.0);
             float inMask = step(0.0, maskUV.x) * step(maskUV.x, 1.0) * step(0.0, maskUV.y) * step(maskUV.y, 1.0);
-            float4 rsm = SAMPLE_TEXTURE2D(_RoadSoilMask, sampler_RoadSoilMask, saturate(maskUV)) * inMask;
+            float4 rsm = inMask > 0.5 ? SAMPLE_TEXTURE2D(_RoadSoilMask, sampler_RoadSoilMask, saturate(maskUV)) : float4(0.35, 0.5, 0.5, _IsCurb);
 
-            float isOuterCurb = _IsCurb * rsm.b;
+            float isOuterCurb = _IsCurb * smoothstep(0.42, 0.76, rsm.a);
+            float interiorFlatten = _IsCurb * (1.0 - smoothstep(0.42, 0.76, rsm.a));
+            wn = normalize(lerp(wn, float3(0.0, 1.0, 0.0), interiorFlatten * 0.92));
             float aggNoise = Stage8Fbm3(posWS.xz * 0.45);
-            float windTongue = Stage8Fbm3(posWS.xz * 0.22 + float2(5.1, -3.7)) * 0.68 + Stage8ValueNoise(posWS.xz * 0.68) * 0.32;
-            float3 baseConcrete = lerp(_BaseColor.rgb, lerp(_CurbColor.rgb, _DriftSandColor.rgb * 0.88, windTongue * 0.55), isOuterCurb);
             float rf1, rf2;
             float2 rCell;
             Stage8Voronoi(posWS.xz * 0.65, 29u, rf1, rf2, rCell);
+            float3 baseConcrete = lerp(_BaseColor.rgb, _CurbColor.rgb, isOuterCurb);
             baseConcrete *= lerp(0.92, 1.08, aggNoise) * lerp(0.94, 1.06, rCell.x);
 
-            // Light tire tread darkening along track centerline (zero lingering brown paint inside dry shelter!)
-            float wear = rsm.a * (1.0 - isOuterCurb);
-            baseConcrete = lerp(baseConcrete, baseConcrete * 0.80, wear * 0.38);
+            // Directional windblown desert sand tongues & wispy edge drifts (~65% bare concrete curb/shoulder)
+            float dEdge = rsm.r * 4.5;
+            float2 toSand = normalize(rsm.gb * 2.0 - 1.0 + float2(1e-4, 0.0));
+            float2 windDir = normalize(float2(0.84, -0.54)); // Unity Z-flipped from Godot (0.84, 0.54)
+            float2 windPerp = float2(-windDir.y, windDir.x);
+            float windward = clamp(dot(toSand, windDir), -1.0, 1.0);
 
-            // Asymmetric windblown desert sand tongues strictly along outer curbs/shoulders (keeps concrete track gray!)
-            float outerDriftWeight = saturate(rsm.g * (0.14 + 0.86 * isOuterCurb) * lerp(0.55, 1.35, windTongue)) * lerp(0.55, 1.0, _Stage8OptSeamBevel);
-            float3 driftCol = lerp(_DriftSandColor.rgb * lerp(0.92, 1.06, aggNoise), _DriftSandColor.rgb * float3(0.45, 0.35, 0.30), _Stage8Wetness * 0.85);
-            float3 albedo = lerp(baseConcrete, driftCol, outerDriftWeight * 0.72);
+            float2 warpXZ = posWS.xz + float2(
+                Stage8ValueNoise(posWS.xz * 0.11 + float2(1.3, 4.7)) - 0.5,
+                Stage8ValueNoise(posWS.xz * 0.11 + float2(-5.2, 2.1)) - 0.5) * 5.2;
+            float wAlong = dot(warpXZ, windDir);
+            float wAcross = dot(warpXZ, windPerp);
+            float gustLo = Stage8ValueNoise(float2(wAcross * 0.068, wAlong * 0.036) + float2(2.4, -1.8));
+            float gustMd = Stage8ValueNoise(float2(wAcross * 0.16,  wAlong * 0.085) - float2(4.7,  3.2));
+            float streakFine = Stage8ValueNoise(float2(wAcross * 0.72, wAlong * 0.20) + float2(6.1, -2.9));
+            float mudGrit = Stage8ValueNoise(posWS.xz * 3.1) * 0.58 + Stage8ValueNoise(posWS.xz * 7.8) * 0.42;
+
+            float driftRaw = gustLo * 0.64 + gustMd * 0.36 + windward * 0.13;
+            float driftTongue = smoothstep(0.46, 0.84, driftRaw);
+            float reachM = lerp(0.16, 2.85, driftTongue * driftTongue) * lerp(0.70, 1.34, streakFine);
+            float lipKiss = (1.0 - smoothstep(0.04, 0.56 * lerp(0.22, 1.35, gustMd), dEdge)) * smoothstep(0.34, 0.78, gustMd * 0.65 + streakFine * 0.35);
+            float driftFill = (1.0 - smoothstep(reachM * 0.22, max(reachM, 0.08), dEdge)) * smoothstep(0.05, 0.40, driftTongue);
+            float dustVeil = (1.0 - smoothstep(reachM * 0.52, max(reachM * 1.48, 0.15), dEdge)) * driftTongue * smoothstep(0.28, 0.80, streakFine) * 0.42;
+            float rawDirt = max(max(driftFill * lerp(0.68, 1.0, mudGrit), dustVeil), lipKiss * 0.85);
+            float curbCatch = lerp(0.88, 1.08, isOuterCurb);
+            float dirtCov = saturate(rawDirt * curbCatch) * lerp(0.55, 1.0, _Stage8OptSeamBevel);
+            if (_IsCurb > 0.5) dirtCov *= lerp(0.15, 1.0, smoothstep(0.42, 0.76, rsm.a)); // Suppress sand seams on interior T-junction curbs!
+
+            float3 dryDustCol = _DriftSandColor.rgb * lerp(0.88, 1.12, mudGrit);
+            float3 wetMudCol = _DriftSandColor.rgb * float3(0.40, 0.32, 0.27) * lerp(0.84, 1.16, mudGrit);
+            float3 albedo = lerp(baseConcrete, dryDustCol, dirtCov * 0.86);
 
             float3 nMacro = UnpackNormal(SAMPLE_TEXTURE2D(_SandNormalTex, sampler_SandNormalTex, posWS.xz * 0.14));
             float3 nMicro = UnpackNormal(SAMPLE_TEXTURE2D(_SandMicroNormalTex, sampler_SandMicroNormalTex, posWS.xz * 0.55));
@@ -118,10 +142,11 @@ Shader "Stage8F/Road"
             float puddleFbm = Stage8Fbm3(posWS.xz * 0.14 + float2(3.7, -2.9));
             float puddlesOnTrack = smoothstep(0.50, 0.78, puddleFbm) * (1.0 - isOuterCurb) * _Stage8Wetness * exposed;
             float wetFactor = saturate(_Stage8Wetness * exposed * (0.70 + 0.30 * aggNoise));
-            albedo *= lerp(1.0, 0.48, max(wetFactor * 0.86, puddlesOnTrack * 0.94));
+            albedo = lerp(albedo, lerp(baseConcrete * 0.44, wetMudCol, dirtCov * 0.88), wetFactor);
+            albedo = lerp(albedo, albedo * 0.60, puddlesOnTrack * 0.90);
 
-            float roughness = lerp(0.80, 0.88, 1.0 - wear * 0.35);
-            roughness = lerp(roughness, 0.46, wetFactor * 0.82);
+            float roughness = lerp(0.84, 0.92, dirtCov);
+            roughness = lerp(roughness, 0.44, wetFactor * 0.82);
             roughness = lerp(roughness, 0.06, puddlesOnTrack * 0.92);
 
             float clearCoat = saturate(wetFactor * 0.22 + puddlesOnTrack * 0.96);

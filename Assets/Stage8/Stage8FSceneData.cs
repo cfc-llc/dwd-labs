@@ -14,6 +14,8 @@ public class Stage8FSceneData : ScriptableObject
     public Vector4 roadSoilRect;
     public Vector4 oasisBiomeRect;
     public PuddleInfo[] puddles;
+    public Matrix4x4[] oasisBushMatrices;
+    public Matrix4x4[] aridScrubMatrices;
     public Matrix4x4[] grassMatrices;
     public Matrix4x4[] talusMatrices;
     public Matrix4x4[] microPebbleMatrices;

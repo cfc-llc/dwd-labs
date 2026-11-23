@@ -181,24 +181,27 @@ Shader "Stage8F/Water"
                 float lightScale = saturate(dot(float3(0, 1, 0), normalize(sun.direction)) * 0.55 + 0.45) * lerp(0.55, 1.0, sun.shadowAttenuation);
                 float3 skyAmb = SampleSH(float3(0.0, 1.0, 0.0));
                 float3 waterIrradiance = max(sun.color * lightScale * 0.85 + skyAmb * 0.90, float3(0.015, 0.015, 0.015));
-                float3 waterVolCoeff = lerp(float3(0.018, 0.054, 0.068), float3(0.022, 0.026, 0.030), isRain);
+                float3 waterVolCoeff = lerp(float3(0.016, 0.095, 0.104), float3(0.020, 0.026, 0.032), isRain);
                 float3 scatterCol = waterVolCoeff * waterIrradiance * (1.0 - transmittance);
                 float3 refracted = bedCol * transmittance + scatterCol;
 
-                // Real Sky + Terrain + Mesas + Aurora planar reflection (depth-damped perturbation eliminates clipped shore sky leak!)
+                // Real Sky + Terrain + Mesas + Aurora planar reflection (border-safe damping eliminates clipped corner UV smear!)
                 float3 reflCol = skyAmb * 0.45;
                 if (_Stage8PlanarValid > 0.5)
                 {
-                    float reflPerturb = lerp(0.12, 1.15, saturate(vertDepthM * 0.55));
+                    float4 baseClip = mul(_Stage8PlanarVP, float4(posWS, 1.0));
+                    float2 baseUV = baseClip.xy / max(baseClip.w, 1e-4) * 0.5 + 0.5;
+                    float edgeSafe = saturate(min(min(baseUV.x, 1.0 - baseUV.x), min(baseUV.y, 1.0 - baseUV.y)) * 10.0);
+                    float reflPerturb = lerp(0.10, 0.95, saturate(vertDepthM * 0.55)) * edgeSafe;
                     float3 perturbedWS = posWS + float3(wn.x * reflPerturb, 0.0, wn.z * reflPerturb);
                     float4 rClip = mul(_Stage8PlanarVP, float4(perturbedWS, 1.0));
-                    float2 rUV = saturate(rClip.xy / max(rClip.w, 1e-4) * 0.5 + 0.5);
+                    float2 rUV = clamp(rClip.xy / max(rClip.w, 1e-4) * 0.5 + 0.5, float2(0.004, 0.004), float2(0.996, 0.996));
                     reflCol = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, rUV).rgb * _ReflBoost;
                 }
 
                 // Schlick Fresnel F0 = 0.025 damped cleanly across very shallow shoreline rim
                 float NoV = saturate(dot(wn, viewDir));
-                float shoreReflFade = smoothstep(0.025, 0.34, vertDepthM);
+                float shoreReflFade = smoothstep(0.045, 0.52, vertDepthM);
                 float fresnel = (0.025 + 0.82 * pow(1.0 - NoV, 4.8)) * shoreReflFade;
                 fresnel = lerp(fresnel, saturate(max(fresnel, 0.22) * shoreReflFade), isRain);
                 fresnel = lerp(fresnel, saturate(max(fresnel, 0.34) * 1.22 * shoreReflFade), isAurora);
@@ -209,8 +212,8 @@ Shader "Stage8F/Water"
                 if (_Stage8WeatherMode < 0.5 || _Stage8WeatherMode > 1.5)
                 {
                     float3 hVec = normalize(sun.direction + viewDir);
-                    float glintPow = _Stage8WeatherMode < 0.5 ? 260.0 : 120.0;
-                    float glintAmp = _Stage8WeatherMode < 0.5 ? 0.95 : 0.04;
+                    float glintPow = _Stage8WeatherMode < 0.5 ? 240.0 : 120.0;
+                    float glintAmp = _Stage8WeatherMode < 0.5 ? 1.45 : 0.04;
                     sunSpec = pow(saturate(dot(wn, hVec)), glintPow) * sun.shadowAttenuation * glintAmp;
                 }
 

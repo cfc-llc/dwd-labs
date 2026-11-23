@@ -117,24 +117,24 @@ Shader "Stage8F/Puddle"
                 float3 wn = normalize(float3(-rGrad.x, 1.0, -rGrad.y));
 
                 // Crystal-clear transparent glass attenuation revealing refracted wet red soil beneath + crisp sky reflection
-                float2 refractUV = saturate(screenUV + float2(wn.x, wn.z) * 0.012 * saturate(depthM * 8.0));
+                float2 refractUV = saturate(screenUV + float2(wn.x, wn.z) * 0.014 * saturate(depthM * 8.0));
                 float3 groundCol = SampleSceneColor(refractUV);
-                float3 tintedGround = groundCol * exp(-depthM * float3(2.8, 2.0, 1.8));
+                float3 tintedGround = groundCol * exp(-depthM * float3(4.2, 3.3, 2.9));
 
-                float3 reflCol = float3(0.22, 0.26, 0.31);
+                float3 reflCol = float3(0.20, 0.24, 0.28);
                 if (_Stage8PlanarValid > 0.5)
                 {
-                    float3 pw = posWS + float3(wn.x * 1.1, 0.0, wn.z * 1.1);
+                    float3 pw = posWS + float3(wn.x * 0.9, 0.0, wn.z * 0.9);
                     float4 rClip = mul(_Stage8PlanarVP, float4(pw, 1.0));
-                    float2 rUV = saturate(rClip.xy / max(rClip.w, 1e-4) * 0.5 + 0.5);
+                    float2 rUV = clamp(rClip.xy / max(rClip.w, 1e-4) * 0.5 + 0.5, float2(0.004, 0.004), float2(0.996, 0.996));
                     reflCol = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, rUV).rgb;
                 }
 
                 float NoV = saturate(dot(wn, viewDir));
-                float fresnel = saturate(0.07 + 0.88 * pow(1.0 - NoV, 3.3));
+                float fresnel = saturate(0.025 + 0.85 * pow(1.0 - NoV, 4.4));
                 float depthReflScale = smoothstep(0.004, 0.024, depthM);
 
-                float3 col = lerp(tintedGround, reflCol * 0.94, fresnel * depthReflScale);
+                float3 col = lerp(tintedGround, reflCol * 0.80, fresnel * depthReflScale);
                 return half4(max(col, 0.0), saturate(depthAlpha * 0.97));
             }
             ENDHLSL

@@ -65,6 +65,6 @@ Material:
     - _LakeBedColor: {r: 0.36, g: 0.22, b: 0.15, a: 1}
     - _LitterColor: {r: 0.34, g: 0.24, b: 0.16, a: 1}
     - _MossColor: {r: 0.3, g: 0.36, b: 0.19, a: 1}
-    - _OasisBiomeRect: {r: -160, g: -160, b: 160, a: 160}
+    - _OasisBiomeRect: {r: -220, g: -180, b: 220, a: 260}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

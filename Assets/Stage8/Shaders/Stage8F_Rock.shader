@@ -122,8 +122,9 @@ Shader "Stage8F/Rock"
             float3 albedo = lerp(_BaseColor.rgb, _CreviceColor.rgb, saturate((1.0 - strataA) * 0.44 + (1.0 - strataB) * 0.18));
             albedo *= lerp(0.93, 1.07, vCell.x);
 
-            // Vertex color subtly modulates strata hues where encoded
-            float3 colMix = lerp(float3(1, 1, 1), saturate(input.color0.rgb * 1.15), 0.35);
+            // Sculpted mesa summit drainage basin depth stored in color0.b
+            float basinDepth = saturate(input.color0.b);
+            float colMix = lerp(0.94, 1.06, saturate(input.color0.r));
             albedo *= colMix;
 
             // Bevel edge mineral wear & crevice darkening ([X] Seam/Bevel)
@@ -137,14 +138,17 @@ Shader "Stage8F/Rock"
             float talusBlend = smoothstep(0.14, 0.0, hNorm) * smoothstep(-0.2, 0.7, wn.y) * _Stage8OptSeamBevel * (1.0 - _IsPebble);
             albedo = lerp(albedo, float3(0.73, 0.37, 0.21), talusBlend * 0.56);
 
-            // Deep saturated wet terracotta cliffs + upward orientation-gated horizontal micro-puddle gloss (no aluminum V2 top glare!)
+            // Deep saturated wet terracotta cliffs + orientation-gated summit micro-puddle pockets & basin rims
             float shelter = Stage8SampleRainShelter(posWS);
             float exposed = 1.0 - shelter * 0.85;
             float vertWall = 1.0 - abs(wn.y);
             float rainStreak = saturate(stainMask.r * (0.45 + 0.55 * vertWall) * _Stage8Wetness * exposed);
-            float upPuddle = smoothstep(0.76, 0.94, wn.y) * smoothstep(0.46, 0.76, patinaN) * _Stage8Wetness * exposed;
+            float upPitDir = smoothstep(0.88, 0.97, wn.y);
+            float upPuddle = smoothstep(0.36, 0.16, rao.b * 0.4 + microHr.b * 0.6) * upPitDir * _Stage8Wetness * exposed * (1.0 - smoothstep(36.0, 95.0, viewDist));
+            float wetRim = smoothstep(0.22, 0.56, basinDepth) * _Stage8Wetness * smoothstep(0.75, 0.92, wn.y);
             float totalWet = saturate(max(_Stage8Wetness * exposed * (0.55 + 0.45 * wn.y), rainStreak));
             albedo *= lerp(1.0, 0.54, totalWet * 0.85);
+            albedo *= lerp(1.0, 0.76, wetRim);
 
             float3 litNormal = normalize(wn + (macroSlope * 0.22 * midDetail + microSlope * 0.16 * closeDetail * _Stage8OptMicroOptics + stainSlope * (0.24 * rainStreak)));
             float roughness = lerp(0.80, 0.94, rao.r) * lerp(1.0, 0.88, microHr.g * closeDetail * _Stage8OptMicroOptics);
