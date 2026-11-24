@@ -910,8 +910,8 @@ public static class Stage8FBuilder
             ctrl.lookdevReflectionProbe = probe;
         }
 
-        // Bake Static Overhead RainOcclusion Texture (RFloat)
-        ctrl.staticRainOcclusionTex = BakeStaticRainOcclusion(occTriangles);
+        // Bake Static Overhead RainOcclusion Texture (512x512 RGBAHalf soft penumbra + slant rain shelter)
+        ctrl.staticRainOcclusionTex = BakeStaticRainOcclusion(occTriangles, terrainSampler);
 
         // Cloud Shadow Canopy (shadow-only overhead stylized cloud cards)
         var cloudMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/CloudShadowCanopy.asset");
@@ -969,54 +969,188 @@ public static class Stage8FBuilder
         return sp;
     }
 
-    static Texture2D BakeStaticRainOcclusion(List<(Vector3 a, Vector3 b, Vector3 c)> tris)
+    static Texture2D BakeStaticRainOcclusion(
+        List<(Vector3 a, Vector3 b, Vector3 c)> tris,
+        Stage8FTerrainAndScatter.SpatialTriGridXZ terrainSampler)
     {
-        const int S = 256;
+        const int S = 512;
         const float minXZ = -110f, maxXZ = 110f;
         float invScale = S / (maxXZ - minXZ);
-        var buf = new float[S * S];
-        for (int i = 0; i < buf.Length; i++) buf[i] = -999f;
+        int N = S * S;
 
-        foreach (var (a, b, c) in tris)
+        var groundY = new float[N];
+        var roofBuf = new float[N];
+        var slantRoofBuf = new float[N];
+        for (int iz = 0; iz < S; iz++)
         {
-            float maxY = Mathf.Max(a.y, Mathf.Max(b.y, c.y));
-            if (maxY < -1.0f) continue;
-            int x0 = Mathf.Clamp(Mathf.FloorToInt((Mathf.Min(a.x, Mathf.Min(b.x, c.x)) - minXZ) * invScale), 0, S - 1);
-            int x1 = Mathf.Clamp(Mathf.CeilToInt((Mathf.Max(a.x, Mathf.Max(b.x, c.x)) - minXZ) * invScale), 0, S - 1);
-            int z0 = Mathf.Clamp(Mathf.FloorToInt((Mathf.Min(a.z, Mathf.Min(b.z, c.z)) - minXZ) * invScale), 0, S - 1);
-            int z1 = Mathf.Clamp(Mathf.CeilToInt((Mathf.Max(a.z, Mathf.Max(b.z, c.z)) - minXZ) * invScale), 0, S - 1);
+            float wz = minXZ + (iz + 0.5f) / invScale;
+            for (int ix = 0; ix < S; ix++)
+            {
+                float wx = minXZ + (ix + 0.5f) / invScale;
+                float gy = 0f;
+                if (terrainSampler != null && terrainSampler.SampleHeight(wx, wz, out float sy, out _))
+                    gy = sy;
+                int k = iz * S + ix;
+                groundY[k] = gy;
+                roofBuf[k] = -100f;
+                slantRoofBuf[k] = -100f;
+            }
+        }
+
+        void RasterizeTri(Vector3 va, Vector3 vb, Vector3 vc, Vector2 p2a, Vector2 p2b, Vector2 p2c, float[] dst)
+        {
+            float minX = Mathf.Min(p2a.x, Mathf.Min(p2b.x, p2c.x));
+            float maxX = Mathf.Max(p2a.x, Mathf.Max(p2b.x, p2c.x));
+            float minZ = Mathf.Min(p2a.y, Mathf.Min(p2b.y, p2c.y));
+            float maxZ = Mathf.Max(p2a.y, Mathf.Max(p2b.y, p2c.y));
+            int x0 = Mathf.Clamp(Mathf.FloorToInt((minX - minXZ) * invScale), 0, S - 1);
+            int x1 = Mathf.Clamp(Mathf.CeilToInt((maxX - minXZ) * invScale), 0, S - 1);
+            int z0 = Mathf.Clamp(Mathf.FloorToInt((minZ - minXZ) * invScale), 0, S - 1);
+            int z1 = Mathf.Clamp(Mathf.CeilToInt((maxZ - minXZ) * invScale), 0, S - 1);
+            float denom = (p2b.y - p2c.y) * (p2a.x - p2c.x) + (p2c.x - p2b.x) * (p2a.y - p2c.y);
+            float maxY = Mathf.Max(va.y, Mathf.Max(vb.y, vc.y));
+
             for (int iz = z0; iz <= z1; iz++)
             {
                 float wz = minXZ + (iz + 0.5f) / invScale;
                 for (int ix = x0; ix <= x1; ix++)
                 {
                     float wx = minXZ + (ix + 0.5f) / invScale;
-                    float d1 = (wx - b.x) * (a.z - b.z) - (a.x - b.x) * (wz - b.z);
-                    float d2 = (wx - c.x) * (b.z - c.z) - (b.x - c.x) * (wz - c.z);
-                    float d3 = (wx - a.x) * (c.z - a.z) - (c.x - a.x) * (wz - a.z);
-                    if (!((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0)))
+                    float d1 = (wx - p2b.x) * (p2a.y - p2b.y) - (p2a.x - p2b.x) * (wz - p2b.y);
+                    float d2 = (wx - p2c.x) * (p2b.y - p2c.y) - (p2b.x - p2c.x) * (wz - p2c.y);
+                    float d3 = (wx - p2a.x) * (p2c.y - p2a.y) - (p2c.x - p2a.x) * (wz - p2a.y);
+                    if (!((d1 < 0f || d2 < 0f || d3 < 0f) && (d1 > 0f || d2 > 0f || d3 > 0f)))
                     {
-                        float denom = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
                         float y = maxY;
                         if (Mathf.Abs(denom) > 1e-6f)
                         {
-                            float l1 = ((b.z - c.z) * (wx - c.x) + (c.x - b.x) * (wz - c.z)) / denom;
-                            float l2 = ((c.z - a.z) * (wx - c.x) + (a.x - c.x) * (wz - c.z)) / denom;
+                            float l1 = ((p2b.y - p2c.y) * (wx - p2c.x) + (p2c.x - p2b.x) * (wz - p2c.y)) / denom;
+                            float l2 = ((p2c.y - p2a.y) * (wx - p2c.x) + (p2a.x - p2c.x) * (wz - p2c.y)) / denom;
                             float l3 = 1f - l1 - l2;
-                            y = l1 * a.y + l2 * b.y + l3 * c.y;
+                            y = l1 * va.y + l2 * vb.y + l3 * vc.y;
                         }
                         int k = iz * S + ix;
-                        if (y > buf[k]) buf[k] = y;
+                        if (y > dst[k]) dst[k] = y;
                     }
                 }
             }
         }
 
-        var cols = new Color[S * S];
-        for (int i = 0; i < buf.Length; i++) cols[i] = new Color(buf[i], 0f, 0f, 1f);
+        Vector3 rainDir = new Vector3(-0.34f, -1.0f, -0.06f).normalized;
+        float shiftX = rainDir.x / -rainDir.y;
+        float shiftZ = rainDir.z / -rainDir.y;
+
+        foreach (var (a, b, c) in tris)
+        {
+            float maxY = Mathf.Max(a.y, Mathf.Max(b.y, c.y));
+            if (maxY < -1.0f) continue;
+
+            RasterizeTri(a, b, c, new Vector2(a.x, a.z), new Vector2(b.x, b.z), new Vector2(c.x, c.z), roofBuf);
+
+            Vector3 cen = (a + b + c) / 3f;
+            float triGy = 0f;
+            if (terrainSampler != null && terrainSampler.SampleHeight(cen.x, cen.z, out float cgy, out _))
+                triGy = cgy;
+            Vector2 pa = new Vector2(a.x + shiftX * Mathf.Max(a.y - triGy, 0f), a.z + shiftZ * Mathf.Max(a.y - triGy, 0f));
+            Vector2 pb = new Vector2(b.x + shiftX * Mathf.Max(b.y - triGy, 0f), b.z + shiftZ * Mathf.Max(b.y - triGy, 0f));
+            Vector2 pc = new Vector2(c.x + shiftX * Mathf.Max(c.y - triGy, 0f), c.z + shiftZ * Mathf.Max(c.y - triGy, 0f));
+            RasterizeTri(a, b, c, pa, pb, pc, slantRoofBuf);
+        }
+
+        float SmoothStepLocal(float e0, float e1, float x)
+        {
+            float t = Mathf.Clamp01((x - e0) / (e1 - e0));
+            return t * t * (3f - 2f * t);
+        }
+
+        var softShelter = new float[N];
+        var softAO = new float[N];
+        var rawMaxRoof = new float[N];
+        for (int k = 0; k < N; k++)
+        {
+            softShelter[k] = SmoothStepLocal(0.30f, 0.90f, slantRoofBuf[k] - groundY[k]);
+            float hVert = roofBuf[k] - groundY[k];
+            softAO[k] = SmoothStepLocal(0.35f, 1.45f, hVert) * Mathf.Exp(-Mathf.Max(hVert - 2.0f, 0f) * 0.055f);
+            rawMaxRoof[k] = Mathf.Max(roofBuf[k], slantRoofBuf[k]);
+        }
+
+        void BoxBlurH(float[] src, float[] dst, int rad)
+        {
+            int win = rad * 2 + 1;
+            for (int z = 0; z < S; z++)
+            {
+                int row = z * S;
+                float sum = 0f;
+                for (int k = -rad; k <= rad; k++)
+                    sum += src[row + Mathf.Clamp(k, 0, S - 1)];
+                for (int x = 0; x < S; x++)
+                {
+                    dst[row + x] = sum / win;
+                    sum += src[row + Mathf.Min(x + rad + 1, S - 1)] - src[row + Mathf.Max(x - rad, 0)];
+                }
+            }
+        }
+
+        void BoxBlurV(float[] src, float[] dst, int rad)
+        {
+            int win = rad * 2 + 1;
+            for (int x = 0; x < S; x++)
+            {
+                float sum = 0f;
+                for (int k = -rad; k <= rad; k++)
+                    sum += src[Mathf.Clamp(k, 0, S - 1) * S + x];
+                for (int z = 0; z < S; z++)
+                {
+                    dst[z * S + x] = sum / win;
+                    sum += src[Mathf.Min(z + rad + 1, S - 1) * S + x] - src[Mathf.Max(z - rad, 0) * S + x];
+                }
+            }
+        }
+
+        var blurTmp = new float[N];
+        for (int pass = 0; pass < 3; pass++)
+        {
+            BoxBlurH(softShelter, blurTmp, 3);
+            BoxBlurV(blurTmp, softShelter, 3);
+        }
+        for (int pass = 0; pass < 3; pass++)
+        {
+            BoxBlurH(softAO, blurTmp, 5);
+            BoxBlurV(blurTmp, softAO, 5);
+        }
+
+        var maxTmp = new float[N];
+        var dilatedRoof = new float[N];
+        const int maxRad = 4;
+        for (int z = 0; z < S; z++)
+        {
+            int row = z * S;
+            for (int x = 0; x < S; x++)
+            {
+                float mx = -100f;
+                for (int k = -maxRad; k <= maxRad; k++)
+                    mx = Mathf.Max(mx, rawMaxRoof[row + Mathf.Clamp(x + k, 0, S - 1)]);
+                maxTmp[row + x] = mx;
+            }
+        }
+        for (int x = 0; x < S; x++)
+        {
+            for (int z = 0; z < S; z++)
+            {
+                float mx = -100f;
+                for (int k = -maxRad; k <= maxRad; k++)
+                    mx = Mathf.Max(mx, maxTmp[Mathf.Clamp(z + k, 0, S - 1) * S + x]);
+                dilatedRoof[z * S + x] = mx;
+            }
+        }
+
+        var cols = new Color[N];
+        for (int i = 0; i < N; i++)
+            cols[i] = new Color(dilatedRoof[i], Mathf.Clamp01(softShelter[i]), Mathf.Clamp01(softAO[i]), groundY[i]);
+
         string assetPath = $"{Stage8FGeometryTools.GenDir}/Stage8F_RainOcc.asset";
         var existing = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
-        if (existing != null && existing.width == S && existing.format == TextureFormat.RFloat)
+        if (existing != null && existing.width == S && existing.format == TextureFormat.RGBAHalf)
         {
             existing.SetPixels(cols);
             existing.Apply(false, false);
@@ -1024,7 +1158,7 @@ public static class Stage8FBuilder
             return existing;
         }
         if (existing != null) AssetDatabase.DeleteAsset(assetPath);
-        var tex = new Texture2D(S, S, TextureFormat.RFloat, false, true)
+        var tex = new Texture2D(S, S, TextureFormat.RGBAHalf, false, true)
         {
             name = "Stage8F_RainOcc",
             wrapMode = TextureWrapMode.Clamp,

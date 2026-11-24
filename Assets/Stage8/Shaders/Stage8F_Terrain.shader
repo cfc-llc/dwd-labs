@@ -175,7 +175,7 @@ Shader "Stage8F/Terrain"
             Light mainLight = GetMainLight();
             float3 lDir = SafeNormalize(mainLight.direction);
 
-            // 1. Crisp Monument Valley terracotta sand directly matching Godot v13r1301 (zero FFT/grid-blur wash)
+            // 1. Dual Far/Near Monument Valley terracotta sand (Far Macro Color+Normals <-> Near Ripples+Faceted Micro)
             float3 vtxSand = (dot(input.color0.rgb, 1.0) > 0.02) ? input.color0.rgb : _BaseColor.rgb;
             float3 baseSand = vtxSand * float3(1.02, 0.96, 0.92);
             float soilMacro = PcgNoise2(xz * 0.014 + float2(4.2, -1.7));
@@ -187,18 +187,41 @@ Shader "Stage8F/Terrain"
 
             float effLakebed = _IsLakeBed * (1.0 - smoothstep(-1.75, -0.95, posWS.y));
             float2 warpVec = float2(PcgNoise2(xz * 0.025), PcgNoise2(xz * 0.025 + float2(5.1, 2.7))) - 0.5;
-            float farW = smoothstep(28.0, 92.0, distCam);
+            float farW = smoothstep(26.0, 88.0, distCam);
             float nearW = 1.0 - smoothstep(16.0, 56.0, distCam);
             float3 pat = SAMPLE_TEXTURE2D(_SandPatinaTex, sampler_SandPatinaTex, xz * 0.040 + warpVec * 0.14).rgb / 0.90;
-            sandCol *= lerp(float3(1.0, 1.0, 1.0), pat, lerp(0.32, 0.48, farW) * (1.0 - effLakebed * 0.45));
+            sandCol *= lerp(float3(1.0, 1.0, 1.0), pat, lerp(0.32, 0.18, farW) * (1.0 - effLakebed * 0.45));
+
+            // Far Macro Base-Color Set (wind-swept Monument Valley terracotta/rust/ochre mottling surviving far mipmaps)
+            float2 windDir = normalize(float2(0.84, -0.54));
+            float2 windPerp = float2(-windDir.y, windDir.x);
+            float2 macroWarp = float2(PcgNoise2(xz * 0.0085 + float2(7.3, -3.1)), PcgNoise2(xz * 0.0085 + float2(-4.8, 9.2))) - 0.5;
+            float2 wXZ = xz + macroWarp * 28.0;
+            float macBand = PcgNoise2(float2(dot(wXZ, windPerp) * 0.011, dot(wXZ, windDir) * 0.0055) + float2(2.1, -5.4));
+            float macPatch = PcgNoise2(wXZ * 0.022 + float2(-6.3, 3.8)) * 0.62 + PcgNoise2(wXZ * 0.052 - float2(1.9, 7.2)) * 0.38;
+            float3 patMac = SAMPLE_TEXTURE2D(_SandPatinaTex, sampler_SandPatinaTex, xz * 0.011 + macroWarp * 0.22).rgb / 0.90;
+            float3 patMacBoost = clamp(1.0 + (patMac - 1.0) * 2.2, 0.76, 1.18);
+            float3 deepRust = baseSand * float3(0.76, 0.63, 0.58);
+            float3 paleOchre = baseSand * float3(1.20, 1.13, 1.00);
+            float3 macroSandCol = lerp(deepRust, paleOchre, smoothstep(0.18, 0.82, macBand * 0.58 + macPatch * 0.42))
+                                * lerp(float3(1.0, 1.0, 1.0), patMacBoost, 0.65);
+            sandCol = lerp(sandCol, macroSandCol, lerp(0.42, 0.92, farW) * (1.0 - effLakebed * 0.65));
 
             float microMult = lerp(0.35, 1.0, _Stage8OptMicroOptics);
             float fineFade = 1.0 - smoothstep(50.0, 145.0, distCam);
-            float distFade = 1.0 - smoothstep(420.0, 780.0, distCam);
+            float farNormFade = 1.0 - smoothstep(780.0, 1450.0, distCam);
+            float distFade = 1.0 - smoothstep(820.0, 1450.0, distCam);
 
-            // Far Macro & Mid Aeolian Wind Ripples (clear macro normal relief from distant views)
-            float2 uvFar = xz * 0.024 + warpVec * 0.16;
-            float2 nFar = UnpackNormal(SAMPLE_TEXTURE2D(_SandNormalTex, sampler_SandNormalTex, uvFar)).xy;
+            // Far Macro Normal Set (anti-mipmapped wind-scoured mega-ridges + meso dunes + low-freq normal map)
+            float2 pMega = float2(dot(wXZ, windPerp) * 0.042, dot(wXZ, windDir) * 0.016) + float2(3.7, -1.9);
+            float3 gMega = PcgNoise2Grad(pMega, 41u);
+            float2 megaGrad = (windPerp * (gMega.y * 0.042) + windDir * (gMega.z * 0.016)) * (11.5 * TerrainNyquistAA(pMega));
+            float2 pMeso = xz * 0.085 + macroWarp * 1.8;
+            float3 gMeso = PcgNoise2Grad(pMeso, 83u);
+            float2 mesoGrad = gMeso.yz * (0.28 * TerrainNyquistAA(pMeso));
+            float2 nFarTex = UnpackNormal(SAMPLE_TEXTURE2D(_SandNormalTex, sampler_SandNormalTex, xz * 0.0115 + macroWarp * 0.25)).xy;
+            float2 slopeMacro = (megaGrad * 0.34 + mesoGrad * 0.24 + nFarTex * 0.36) * microMult * farNormFade;
+
             float2 uvRip = xz * 0.072 + warpVec * 0.26;
             float2 nRip = UnpackNormal(SAMPLE_TEXTURE2D(_SandNormalTex, sampler_SandNormalTex, uvRip)).xy;
             float3 raoRip = SAMPLE_TEXTURE2D(_SandRoughAoTex, sampler_SandRoughAoTex, uvRip).rgb;
@@ -206,7 +229,7 @@ Shader "Stage8F/Terrain"
             float sandRoughTex = raoRip.r;
             float sandAoTex = raoRip.g;
             float sandH = raoRip.b;
-            float2 slopeSand = (nFar * (0.28 * farW) + nRip * 0.22) * microMult;
+            float2 slopeNear = nRip * (0.22 * microMult);
 
             // Near Close-Up Set: clean rotated grain + gentle micro-albedo tint (zero stacked Voronoi black blotches)
             if (distCam < 96.0 && _Stage8OptMicroOptics > 0.5)
@@ -225,13 +248,14 @@ Shader "Stage8F/Terrain"
                 float2 nmClose = UnpackNormal(SAMPLE_TEXTURE2D(_SandMicroNormalTex, sampler_SandMicroNormalTex, uvClose)).xy;
                 float3 mhrClose = SAMPLE_TEXTURE2D(_SandMicroHrTex, sampler_SandMicroHrTex, uvClose).rgb;
 
-                slopeSand += mul(rot23T, nmMid) * (0.34 * midW) + mul(rot67T, nmClose) * (0.24 * closeW);
+                slopeNear += mul(rot23T, nmMid) * (0.34 * midW) + mul(rot67T, nmClose) * (0.24 * closeW);
                 float microTint = lerp(mhrMid.g, mhrClose.g, closeW * 0.6);
                 sandCol *= lerp(1.0, lerp(0.90, 1.07, microTint), nearW * 0.58 * (1.0 - effLakebed * 0.45));
                 sandRoughTex = lerp(sandRoughTex, lerp(mhrMid.r, mhrClose.r, closeW * 0.5), midW * 0.45);
             }
+            float2 slopeSand = slopeMacro * lerp(0.32, 1.0, farW) + slopeNear;
             float sandSlopeLen = length(slopeSand);
-            slopeSand *= (0.46 / max(0.46, sandSlopeLen + 0.10));
+            slopeSand *= (0.50 / max(0.50, sandSlopeLen + 0.10));
 
             // 2. Oasis & Pediment Map (khakis, sage moss & canopy humus matching Godot v13r1301)
             float2 biomeUV = (xz - _OasisBiomeRect.xy) / max(_OasisBiomeRect.zw - _OasisBiomeRect.xy, 1.0);
@@ -258,8 +282,8 @@ Shader "Stage8F/Terrain"
             col = lerp(col, humusCol * 0.85, saturate(bSample.g * 0.38) * (1.0 - effLakebed));
 
             float2 sunXZDir = normalize(lDir.xz + float2(1e-4, 0.0));
-            float ripSlopeAlongSun = dot(nRip * 0.12, sunXZDir);
-            float horizonShd = clamp(1.0 + ripSlopeAlongSun * 1.15, 0.90, 1.04);
+            float ripSlopeAlongSun = dot(nRip * 0.12 * (1.0 - farW) + megaGrad * 0.38 * farW, sunXZDir);
+            float horizonShd = clamp(1.0 + ripSlopeAlongSun * 1.15, 0.86, 1.05);
             col *= lerp(1.0, horizonShd, _Stage8OptMicroOptics * (1.0 - _Stage8Wetness) * (1.0 - mossW * 0.7) * distFade);
 
             float2 slopeTurf = 0.0;
@@ -323,7 +347,7 @@ Shader "Stage8F/Terrain"
                     stNrm = UnpackNormal(SAMPLE_TEXTURE2D(_WaterStainNormalTex, sampler_WaterStainNormalTex, stUV)).xy;
             }
 
-            float canopyCreep = smoothstep(0.32, 0.78, stMask.r) * 0.24 * (1.0 - rainOcc);
+            float canopyCreep = smoothstep(0.18, 0.76, stMask.r * 0.65 + stB * 0.35) * 0.34 * (1.0 - rainOcc);
             float localWet = saturate(max(rainOcc * faceToRain, canopyCreep) * _Stage8Wetness);
             float organicStain = smoothstep(0.28, 0.76, stMask.r * 0.60 + stB * 0.40) * localWet;
             float flatMask = smoothstep(0.980, 0.996, wn.y) * (1.0 - effLakebed) * smoothstep(0.10, 0.60, aboveWater) * (1.0 - smoothstep(90.0, 260.0, distCam));
@@ -333,20 +357,24 @@ Shader "Stage8F/Terrain"
             float hollowScore = input.concavity * 0.48 + (pN1 * 0.62 + pN2 * 0.38) * 0.44 + (1.0 - sandH) * 0.10 + bSample.b * 0.14;
             float puddleHalo = smoothstep(0.24, 0.56, hollowScore) * flatMask * smoothstep(0.22, 0.65, rainOcc) * _Stage8PuddleLevel;
 
-            // World-space-locked irregular wet sand sheen patches (rain damp swales without camera-following rings)
-            float sheenA = PcgNoise2(xz * 0.042 + warpVec * 0.78 + float2(1.9, -4.3));
-            float sheenB = PcgNoise2(xz * 0.125 - warpVec * 0.52 + float2(-3.7, 2.6));
-            float sheenC = PcgNoise2(xz * 0.31 + float2(6.1, -1.4));
-            float sheenField = sheenA * 0.46 + sheenB * 0.36 + sheenC * 0.18 + input.concavity * 0.28 + organicStain * 0.22;
-            float sheenDistFade = 1.0 - smoothstep(65.0, 185.0, distCam);
-            float wetSheenMask = smoothstep(0.62, 0.80, sheenField)
-                               * localWet
-                               * smoothstep(0.86, 0.97, wn.y)
-                               * smoothstep(0.32, 0.75, rainOcc)
-                               * (1.0 - mossW * 0.85)
-                               * (1.0 - effLakebed)
-                               * (1.0 - submerged)
-                               * sheenDistFade;
+            // World-space-locked irregular wet sand sheen patches with soft multi-scale grain-feathered border
+            float sheenA = PcgNoise2(xz * 0.038 + warpVec * 0.82 + float2(1.9, -4.3));
+            float sheenB = PcgNoise2(xz * 0.115 - warpVec * 0.55 + float2(-3.7, 2.6));
+            float sheenC = PcgNoise2(xz * 0.29 + float2(6.1, -1.4));
+            float sheenGrain = stMask.r * 0.55 + PcgNoise2(xz * 0.92 + float2(-2.1, 5.4)) * 0.28 + PcgNoise2(xz * 2.35) * 0.17;
+            float sheenField = sheenA * 0.42 + sheenB * 0.32 + sheenC * 0.14 + sheenGrain * 0.16
+                             + input.concavity * 0.24 + organicStain * 0.18;
+            float sheenDistFade = 1.0 - smoothstep(65.0, 195.0, distCam);
+            float sheenGate = localWet
+                            * smoothstep(0.84, 0.97, wn.y)
+                            * smoothstep(0.28, 0.78, rainOcc)
+                            * (1.0 - mossW * 0.85)
+                            * (1.0 - effLakebed)
+                            * (1.0 - submerged)
+                            * sheenDistFade;
+            float wetHalo = smoothstep(0.42, 0.80, sheenField) * sheenGate;
+            float wetSheenRaw = smoothstep(0.56, 0.94, sheenField) * sheenGate;
+            float wetSheenMask = wetSheenRaw * wetSheenRaw * (3.0 - 2.0 * wetSheenRaw);
 
             float rivDistFade = 1.0 - smoothstep(70.0, 200.0, distCam);
             float slopeSteep = smoothstep(0.72, 0.935, wn.y) * (1.0 - smoothstep(0.86, 0.945, wn.y)) * smoothstep(0.15, 0.72, localWet) * (1.0 - effLakebed);
@@ -367,7 +395,7 @@ Shader "Stage8F/Terrain"
             }
 
             float rimZone = 4.0 * localWet * (1.0 - localWet) * (1.0 - smoothstep(45.0, 115.0, distCam));
-            float2 finalSlope = (slopeXZ * lerp(1.0, 0.45, wetSheenMask * 0.75)) * (distFade * _Stage8MicroNormalStrength * (1.0 - shoreWet * 0.45))
+            float2 finalSlope = (slopeXZ * lerp(1.0, 0.48, wetSheenMask * 0.72)) * (distFade * _Stage8MicroNormalStrength * (1.0 - shoreWet * 0.45))
                 + stNrm * (0.28 * rimZone * localWet)
                 + rivGrad * (0.08 * slopeSteep * (0.4 + rivFlow * 0.8));
             float3 litNormal = Stage8PerturbNormalWS(wn, finalSlope);
@@ -380,12 +408,13 @@ Shader "Stage8F/Terrain"
             col = lerp(col, wetCol, damp);
             col *= lerp(1.0, 0.80, organicStain * 0.55);
             col *= lerp(1.0, 0.86, puddleHalo * 0.55);
-            col *= lerp(1.0, 0.72, wetSheenMask * 0.75);
+            col *= lerp(1.0, 0.86, wetHalo * 0.55);
+            col *= lerp(1.0, 0.80, wetSheenRaw * 0.55);
             col *= lerp(1.0, 0.68, smoothstep(0.35, 0.85, input.concavity) * localWet);
             col = lerp(col, col * 0.88, rivFlow * 0.30);
 
             // Anchor trees & tank into overcast sky hemisphere occlusion contact shadows
-            float canopyShadow = lerp(1.0, skyAO, saturate(_Stage8Wetness * 0.94 + 0.18));
+            float canopyShadow = lerp(1.0, skyAO, saturate(_Stage8Wetness * 0.78 + 0.16));
             col *= canopyShadow;
 
             float NdotV = max(dot(litNormal, viewDir), 0.0);
@@ -401,14 +430,16 @@ Shader "Stage8F/Terrain"
             float rainFilmRough = lerp(0.84, 0.70, organicStain);
             float wetRough = lerp(dryRough, rainFilmRough, localWet);
             wetRough = lerp(wetRough, 0.64, rivFlow * 0.35);
-            wetRough = lerp(wetRough, lerp(0.38, 0.26, organicStain), wetSheenMask);
+            wetRough = lerp(wetRough, 0.56, wetHalo * 0.65);
+            wetRough = lerp(wetRough, lerp(0.38, 0.25, organicStain), wetSheenMask);
             wetRough = lerp(wetRough, 0.30, shoreWet * (1.0 - mossW * 0.6) * (1.0 - localWet * 0.5));
             float finalRough = clamp(lerp(wetRough, 0.92, (1.0 - skyAO) * _Stage8Wetness * 0.65), 0.034, 0.98);
 
             float ao = lerp(0.84, 1.0, sandAoTex) * lerp(1.0, 0.86, input.concavity * 0.45);
             half clearCoat = 0.0h;
             float sheenGrazingDamp = lerp(0.36, 1.0, smoothstep(0.08, 0.40, NdotV));
-            half sandSpecScale = (half)(lerp(lerp(0.16, 0.22, localWet), 0.56 * sheenGrazingDamp, wetSheenMask) * lerp(0.12, 1.0, skyAO * skyAO));
+            float baseSpec = lerp(lerp(0.16, 0.22, localWet), 0.34 * sheenGrazingDamp, wetHalo * 0.65);
+            half sandSpecScale = (half)(lerp(baseSpec, 0.58 * sheenGrazingDamp, pow(wetSheenRaw, 1.35)) * lerp(0.12, 1.0, skyAO * skyAO));
 
             return half4(Stage8EvaluateLitPBR(
                 posWS, litNormal, viewDir, shadowCoord, screenUV,

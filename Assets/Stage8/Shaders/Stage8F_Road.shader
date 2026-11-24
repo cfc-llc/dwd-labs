@@ -142,7 +142,7 @@ Shader "Stage8F/Road"
             float closeR = lerp(0.90, 1.10, closeHr.r) * lerp(0.94, 1.06, macroWeather);
             float closeAO = lerp(0.84, 1.04, closeHr.g * closeFade + (1.0 - closeFade)) * lerp(0.92, 1.06, macroWeather);
 
-            float canopyCreep = smoothstep(0.30, 0.78, raoTex.b) * 0.25 * (1.0 - rainOcc);
+            float canopyCreep = smoothstep(0.18, 0.76, raoTex.b) * 0.30 * (1.0 - rainOcc);
             float localWet = saturate(max(rainOcc * faceToRain, canopyCreep) * _Stage8Wetness);
             float fade = 1.0 - smoothstep(140.0, 320.0, viewDist);
 

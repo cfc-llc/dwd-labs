@@ -369,13 +369,32 @@ public class Stage8Capture : MonoBehaviour
             yield break;
         }
 
+        // Find an oasis tree near the lake/road edge (e.g. near (25, 0, -15)) to inspect rain canopy penumbra
+        Vector3 oasisTreeBase = new Vector3(24.0f, 0.0f, -15.0f);
+        float bestOasisDist = float.MaxValue;
+        Vector3 refTarget = new Vector3(25.0f, 0.0f, -15.0f);
+        foreach (var mr in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
+        {
+            if (mr.gameObject.name.StartsWith("Tree_"))
+            {
+                float d = Vector2.Distance(new Vector2(mr.bounds.center.x, mr.bounds.center.z), new Vector2(refTarget.x, refTarget.z));
+                if (d < bestOasisDist)
+                {
+                    bestOasisDist = d;
+                    oasisTreeBase = new Vector3(mr.bounds.center.x, mr.bounds.min.y, mr.bounds.center.z);
+                }
+            }
+        }
+
         var shots = new (string file, string state, Vector3 pos, Vector3 look, float fov)[]
         {
-            ("diag_mesa_rain.png",         "rain",   new Vector3(42.0f,   4.5f,  -52.0f), new Vector3(64.0f,  18.0f, -14.0f), 50f),
-            ("diag_horizon_high_rain.png", "rain",   new Vector3(0.0f,  125.0f,  -80.0f), new Vector3(0.0f,  105.0f, 320.0f), 50f),
-            ("diag_road_edge_aurora.png",  "aurora", new Vector3(20.5f,   1.35f, -53.8f), new Vector3(25.0f,   0.35f, -47.5f), 46f),
-            ("diag_sand_closeup_noon.png", "noon",   new Vector3(28.0f,   2.4f,  -62.0f), new Vector3(28.0f,   0.0f, -57.0f), 48f),
-            ("diag_sand_rain_sheen.png",   "rain",   new Vector3(32.0f,  16.0f,  -78.0f), new Vector3(18.0f,   0.0f, -45.0f), 48f),
+            ("diag_mesa_rain.png",           "rain",   new Vector3(42.0f,   4.5f,  -52.0f), new Vector3(64.0f,  18.0f, -14.0f), 50f),
+            ("diag_horizon_high_rain.png",   "rain",   new Vector3(0.0f,  125.0f,  -80.0f), new Vector3(0.0f,  105.0f, 320.0f), 50f),
+            ("diag_road_edge_aurora.png",    "aurora", new Vector3(20.5f,   1.35f, -53.8f), new Vector3(25.0f,   0.35f, -47.5f), 46f),
+            ("diag_sand_closeup_noon.png",   "noon",   new Vector3(28.0f,   2.4f,  -62.0f), new Vector3(28.0f,   0.0f, -57.0f), 48f),
+            ("diag_sand_rain_sheen.png",     "rain",   new Vector3(32.0f,  16.0f,  -78.0f), new Vector3(18.0f,   0.0f, -45.0f), 48f),
+            ("diag_tree_rain_shadow.png",    "rain",   oasisTreeBase + new Vector3(-4.5f, 6.5f, -4.5f), oasisTreeBase + new Vector3(0.0f, 0.6f, 0.0f), 48f),
+            ("diag_far_sand_macro_noon.png", "noon",   new Vector3(0.0f,   38.0f, -105.0f), new Vector3(-35.0f,  2.0f,  80.0f), 50f),
         };
 
         var capturedFiles = new List<string>();

@@ -130,6 +130,12 @@ Shader "Stage8F/Rock"
             float3 patZ = SAMPLE_TEXTURE2D(_SandstonePatinaTex, sampler_SandstonePatinaTex, posWS.xy * 0.035).rgb;
             float3 pat = (patX * blendW.x + patY * blendW.y + patZ * blendW.z) / 0.90;
 
+            float3 pmX = SAMPLE_TEXTURE2D(_SandstonePatinaTex, sampler_SandstonePatinaTex, posWS.zy * 0.011).rgb;
+            float3 pmY = SAMPLE_TEXTURE2D(_SandstonePatinaTex, sampler_SandstonePatinaTex, posWS.xz * 0.011).rgb;
+            float3 pmZ = SAMPLE_TEXTURE2D(_SandstonePatinaTex, sampler_SandstonePatinaTex, posWS.xy * 0.011).rgb;
+            float3 patMacro = (pmX * blendW.x + pmY * blendW.y + pmZ * blendW.z) / 0.90;
+            float3 patMacroBoost = clamp(1.0 + (patMacro - 1.0) * 1.8, 0.78, 1.18);
+
             float texRough = lerp(raoMeso.r, raoMicro.r, 0.45 * microDistFade);
             float cavityAO = lerp(raoMeso.g, raoMicro.g, 0.40 * microDistFade);
 
@@ -137,6 +143,7 @@ Shader "Stage8F/Rock"
             float3 col = _BaseColor.rgb;
             col *= 1.0 + bandMix * 0.14 + mineralMottle * 0.09;
             col *= lerp(float3(1.0, 1.0, 1.0), pat, 0.56);
+            col *= lerp(float3(1.0, 1.0, 1.0), patMacroBoost, farW * 0.60);
             col *= lerp(0.76, 1.08, cavityAO);
             col *= 1.0 + (raoMicro.r - 0.83) * 0.22 * microDistFade;
 
@@ -216,10 +223,10 @@ Shader "Stage8F/Rock"
             float anyPool = saturate(normalMicroPuddle * 0.82);
             float wetRim = smoothstep(0.22, 0.56, basinDepth) * _Stage8Wetness * smoothstep(0.75, 0.92, wn.y);
 
-            float normalFarFade = 1.0 - smoothstep(460.0, 820.0, distCam);
+            float normalFarFade = 1.0 - smoothstep(680.0, 1200.0, distCam);
             float poolDamp = 1.0 - anyPool * 0.88;
             float3 rivDeltaW = (wallRight * rivTn.x + float3(0.0, 1.0, 0.0) * rivTn.y) * (0.42 * activeRiv);
-            float3 deltaW = (dnMacro * (0.34 * farW) + dnMeso * 0.36 + dnMicro * (0.24 * microMult * microDistFade) + dnClose * 0.78) * (_Stage8MicroNormalStrength * normalFarFade * poolDamp) + rivDeltaW;
+            float3 deltaW = (dnMacro * (0.48 * farW) + dnMeso * 0.36 + dnMicro * (0.24 * microMult * microDistFade) + dnClose * 0.78) * (_Stage8MicroNormalStrength * normalFarFade * poolDamp) + rivDeltaW;
             deltaW -= wn * dot(deltaW, wn);
             float dLen = length(deltaW);
             deltaW *= (0.62 / max(0.62, dLen + 0.14));

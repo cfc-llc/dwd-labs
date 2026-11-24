@@ -130,7 +130,7 @@ void Stage8Voronoi(float2 p, uint seed, out float f1, out float f2, out float2 c
     f2 = sqrt(f2);
 }
 
-// Evaluate top-down RainOcclusion depth texture (returns 0 = exposed to rain, 1 = sheltered)
+// Evaluate top-down RainOcclusion soft RGBAHalf texture (R=dilatedRoofY, G=softSlantShelter, B=softSkyAO, A=groundY)
 float Stage8SampleRainShelter(float3 posWS)
 {
     if (_Stage8RainOccYRange.z < 0.5)
@@ -139,12 +139,12 @@ float Stage8SampleRainShelter(float3 posWS)
                        (posWS.z - _Stage8RainOccRect.y) * _Stage8RainOccRect.w);
     if (any(uv <= 0.005) || any(uv >= 0.995))
         return 0.0;
-    float roofY = SAMPLE_TEXTURE2D_LOD(_Stage8RainOccTex, sampler_Stage8RainOccTex, uv, 0).r;
-    // roofY holds world Y of highest overhead rain occluder
-    return smoothstep(0.18, 0.55, roofY - posWS.y);
+    float4 occ = SAMPLE_TEXTURE2D_LOD(_Stage8RainOccTex, sampler_Stage8RainOccTex, uv, 0);
+    float underRoof = smoothstep(0.18, 0.85, occ.r - posWS.y);
+    return saturate(occ.g * underRoof);
 }
 
-// 5-tap filtered overhead exposure (1=exposed, 0=sheltered) and multi-scale canopy/tank sky AO
+// Single-tap filtered overhead exposure (1=exposed, 0=sheltered) and multi-scale canopy/tank sky AO
 void Stage8SampleRainOccAndSkyAO(float3 posWS, out float exposed, out float skyAO)
 {
     exposed = 1.0;
@@ -156,35 +156,16 @@ void Stage8SampleRainOccAndSkyAO(float3 posWS, out float exposed, out float skyA
     if (any(uv <= 0.005) || any(uv >= 0.995))
         return;
 
-    float roof0 = SAMPLE_TEXTURE2D_LOD(_Stage8RainOccTex, sampler_Stage8RainOccTex, uv, 0).r;
-    float h0 = roof0 - posWS.y;
-    float occ0 = 1.0 - smoothstep(0.18, 0.55, h0);
-    float blk0 = smoothstep(0.40, 1.45, h0) * exp(-max(h0 - 2.0, 0.0) * 0.06);
-
-    float2 off = float2(2.65 * _Stage8RainOccRect.z, 2.65 * _Stage8RainOccRect.w);
-    float roof1 = SAMPLE_TEXTURE2D_LOD(_Stage8RainOccTex, sampler_Stage8RainOccTex, clamp(uv + float2(off.x, off.y), 0.002, 0.998), 0).r;
-    float roof2 = SAMPLE_TEXTURE2D_LOD(_Stage8RainOccTex, sampler_Stage8RainOccTex, clamp(uv + float2(-off.x, off.y), 0.002, 0.998), 0).r;
-    float roof3 = SAMPLE_TEXTURE2D_LOD(_Stage8RainOccTex, sampler_Stage8RainOccTex, clamp(uv + float2(off.x, -off.y), 0.002, 0.998), 0).r;
-    float roof4 = SAMPLE_TEXTURE2D_LOD(_Stage8RainOccTex, sampler_Stage8RainOccTex, clamp(uv + float2(-off.x, -off.y), 0.002, 0.998), 0).r;
-
-    float h1 = roof1 - posWS.y;
-    float h2 = roof2 - posWS.y;
-    float h3 = roof3 - posWS.y;
-    float h4 = roof4 - posWS.y;
-
-    float occAvg = 0.25 * (
-        (1.0 - smoothstep(0.18, 0.55, h1)) +
-        (1.0 - smoothstep(0.18, 0.55, h2)) +
-        (1.0 - smoothstep(0.18, 0.55, h3)) +
-        (1.0 - smoothstep(0.18, 0.55, h4)));
-    exposed = saturate(lerp(occAvg, occ0, 0.72));
-
-    float blk1 = smoothstep(0.40, 1.45, h1) * exp(-max(h1 - 2.0, 0.0) * 0.06);
-    float blk2 = smoothstep(0.40, 1.45, h2) * exp(-max(h2 - 2.0, 0.0) * 0.06);
-    float blk3 = smoothstep(0.40, 1.45, h3) * exp(-max(h3 - 2.0, 0.0) * 0.06);
-    float blk4 = smoothstep(0.40, 1.45, h4) * exp(-max(h4 - 2.0, 0.0) * 0.06);
-    float aoBlock = blk0 * 2.2 + blk1 + blk2 + blk3 + blk4;
-    skyAO = clamp(1.0 - (aoBlock / 6.2) * 0.86, 0.16, 1.0);
+    float4 occ = SAMPLE_TEXTURE2D_LOD(_Stage8RainOccTex, sampler_Stage8RainOccTex, uv, 0);
+    float isGround = 1.0 - smoothstep(0.55, 1.35, posWS.y - occ.a);
+    float underRoof = max(isGround, smoothstep(0.18, 0.85, occ.r - posWS.y));
+    float edgeN = Stage8ValueNoise(posWS.xz * 0.55 + float2(3.1, -2.4)) * 0.62
+                + Stage8ValueNoise(posWS.xz * 1.45 - float2(1.7, 4.9)) * 0.38;
+    float shelterBase = saturate(occ.g * underRoof);
+    float shelter = saturate(shelterBase + (edgeN - 0.5) * 0.26 * (4.0 * shelterBase * (1.0 - shelterBase)));
+    exposed = saturate(1.0 - shelter * 0.68);
+    float aoBlock = saturate(occ.b * underRoof);
+    skyAO = clamp(1.0 - aoBlock * 0.72, 0.28, 1.0);
 }
 
 // Unpack tangent normal with variable scale and orient to world space via simple Orthonormal basis around wn
