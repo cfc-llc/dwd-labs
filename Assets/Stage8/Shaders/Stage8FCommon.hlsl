@@ -572,29 +572,21 @@ half3 Stage8EvaluateLitPBR(
     #endif
     {
         half mainAtten = mainLight.shadowAttenuation * mainLight.distanceAttenuation * lerp(1.0h, aoFactor.directAmbientOcclusion, 0.35h);
+        half NdotL = saturate(dot(inputData.normalWS, mainLight.direction));
+        half3 radiance = mainLight.color * (mainAtten * NdotL);
         half specScale = (half)saturate(_Stage8SunSpecularScale);
-        if (specScale > 0.995h)
-        {
-            lightingData.mainLightColor += LightingPhysicallyBased(
-                brdfData, brdfDataClearCoat,
-                mainLight.color, mainLight.direction, mainAtten,
-                inputData.normalWS, inputData.viewDirectionWS,
-                clearCoatMask, false);
-        }
-        else
-        {
-            half3 mainDiffOnly = LightingPhysicallyBased(
-                brdfData, brdfDataClearCoat,
-                mainLight.color, mainLight.direction, mainAtten,
-                inputData.normalWS, inputData.viewDirectionWS,
-                clearCoatMask, true);
-            half3 mainWithSpec = LightingPhysicallyBased(
-                brdfData, brdfDataClearCoat,
-                mainLight.color, mainLight.direction, mainAtten,
-                inputData.normalWS, inputData.viewDirectionWS,
-                clearCoatMask, false);
-            lightingData.mainLightColor += lerp(mainDiffOnly, mainWithSpec, specScale);
-        }
+        half3 mainBrdf = brdfData.diffuse;
+        #ifndef _SPECULARHIGHLIGHTS_OFF
+        half3 fullBrdf = brdfData.diffuse + brdfData.specular * DirectBRDFSpecular(brdfData, inputData.normalWS, mainLight.direction, inputData.viewDirectionWS);
+        #if defined(_CLEARCOAT) || defined(_CLEARCOATMAP)
+        half brdfCoat = kDielectricSpec.r * DirectBRDFSpecular(brdfDataClearCoat, inputData.normalWS, mainLight.direction, inputData.viewDirectionWS);
+        half NoV = saturate(dot(inputData.normalWS, inputData.viewDirectionWS));
+        half coatFresnel = kDielectricSpec.x + kDielectricSpec.a * Pow4(1.0h - NoV);
+        fullBrdf = fullBrdf * (1.0h - clearCoatMask * coatFresnel) + brdfCoat * clearCoatMask;
+        #endif
+        mainBrdf = lerp(brdfData.diffuse, fullBrdf, specScale);
+        #endif
+        lightingData.mainLightColor += mainBrdf * radiance;
     }
 
     #if defined(_ADDITIONAL_LIGHTS)
