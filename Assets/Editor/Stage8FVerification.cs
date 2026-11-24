@@ -158,7 +158,15 @@ public static class Stage8FVerification
 
         ctrl.SetState("aurora");
         yield return null;
-        Assert(ctrl.headlightLeft != null && ctrl.headlightLeft.enabled && Shader.GetGlobalFloat("_Stage8MesopicFactor") > 0.5f, "Aurora turns on real SpotLight headlights & mesopic factor");
+        // 2026-11-24 (Claude Opus 5.5 · claude.ai, J): with the SR-71 as hero vehicle the hidden tank's headlights must stay off.
+        if (ctrl.HeroSR71 != null)
+        {
+            Assert(ctrl.headlightLeft != null && !ctrl.headlightLeft.enabled && !ctrl.headlightRight.enabled && Shader.GetGlobalFloat("_Stage8MesopicFactor") > 0.5f, "Aurora: hidden tank headlights stay off with SR-71 hero; mesopic factor on");
+            Assert(Stage8RainOccRuntime.LastMethod == "gpu" || Stage8RainOccRuntime.LastMethod == "physics", $"Runtime rain occlusion active (method={Stage8RainOccRuntime.LastMethod})");
+            Assert(Stage8RainOccRuntime.SampleAO(ctrl.staticRainOcclusionTex, ctrl.HeroSR71.transform.position, 4f) > 0.3f, "Runtime rain occlusion shelters the ground under the SR-71");
+        }
+        else
+            Assert(ctrl.headlightLeft != null && ctrl.headlightLeft.enabled && Shader.GetGlobalFloat("_Stage8MesopicFactor") > 0.5f, "Aurora turns on real SpotLight headlights & mesopic factor");
 
         ctrl.SetStressTankCount(200);
         yield return null;

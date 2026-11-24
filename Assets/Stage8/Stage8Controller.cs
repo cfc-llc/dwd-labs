@@ -84,6 +84,7 @@ public class Stage8Controller : MonoBehaviour
     const float SR71YawUnity = 70f;
     static readonly Vector3[] SR71WheelsLocal = { new Vector3(0f, 0f, -6.774f), new Vector3(2.55f, 0f, 4.026f), new Vector3(-2.55f, 0f, 4.026f) };
     GameObject sr71Instance;
+    public GameObject HeroSR71 => sr71Instance;
 
     void Awake()
     {
