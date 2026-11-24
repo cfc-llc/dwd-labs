@@ -1179,7 +1179,7 @@ public static class Stage8FBuilder
             var cam = go.AddComponent<Camera>();
             cam.fieldOfView = vfov;
             cam.nearClipPlane = i == 4 ? 0.10f : 0.30f;
-            cam.farClipPlane = 9500f;
+            cam.farClipPlane = 14000f;
             cam.allowHDR = true;
             cam.enabled = (i == 0);
             var uac = go.AddComponent<UniversalAdditionalCameraData>();
@@ -1197,7 +1197,7 @@ public static class Stage8FBuilder
         var freeCam = freeGo.AddComponent<Camera>();
         freeCam.fieldOfView = ctrl.presetCameras[0].fieldOfView;
         freeCam.nearClipPlane = 0.08f;
-        freeCam.farClipPlane = 9500f;
+        freeCam.farClipPlane = 14000f;
         freeCam.allowHDR = true;
         freeCam.enabled = false;
         var fUac = freeGo.AddComponent<UniversalAdditionalCameraData>();
@@ -1215,7 +1215,7 @@ public static class Stage8FBuilder
         reflCam.allowHDR = true;
         reflCam.enabled = false;
         reflCam.nearClipPlane = 0.30f;
-        reflCam.farClipPlane = 9500f;
+        reflCam.farClipPlane = 14000f;
         var rUac = reflGo.AddComponent<UniversalAdditionalCameraData>();
         rUac.renderShadows = false;
         rUac.renderPostProcessing = false;
@@ -1502,7 +1502,7 @@ public static class Stage8FBuilder
         // Physically linear LookDev targets converted via .gamma for Unity Linear Color Space (Godot v13r1301 parity)
         dict["Mat_LookDev_Chrome"] = CreateOrUpdateMat("Mat_LookDev_Chrome", ldSh, m => SetupLd(m, new Color(0.92f, 0.92f, 0.92f).gamma, 1.0f, 0.02f, Color.black, 0f, 0f));
         dict["Mat_LookDev_DarkGloss"] = CreateOrUpdateMat("Mat_LookDev_DarkGloss", ldSh, m => SetupLd(m, new Color(0.025f, 0.025f, 0.03f).gamma, 0.0f, 0.04f, Color.black, 0f, 0f));
-        lookdevEmMat = CreateOrUpdateMat("Mat_LookDev_Emissive", ldSh, m => SetupLd(m, new Color(1.0f, 0.78f, 0.40f).gamma, 0.0f, 0.30f, new Color(1.0f, 0.72f, 0.32f).gamma, 4.5f, 0f));
+        lookdevEmMat = CreateOrUpdateMat("Mat_LookDev_Emissive", ldSh, m => SetupLd(m, new Color(1.0f, 0.896f, 0.665f), 0.0f, 0.30f, new Color(1.0f, 0.865f, 0.601f), 4.5f, 0f));
         dict["Mat_LookDev_Emissive"] = lookdevEmMat;
         dict["Mat_LookDev_Metal_R15"] = CreateOrUpdateMat("Mat_LookDev_Metal_R15", ldSh, m => SetupLd(m, new Color(0.78f, 0.76f, 0.72f).gamma, 1.0f, 0.15f, Color.black, 0f, 0f));
         dict["Mat_LookDev_Metal_R40"] = CreateOrUpdateMat("Mat_LookDev_Metal_R40", ldSh, m => SetupLd(m, new Color(0.78f, 0.76f, 0.72f).gamma, 1.0f, 0.40f, Color.black, 0f, 0f));

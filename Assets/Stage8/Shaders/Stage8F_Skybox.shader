@@ -174,9 +174,9 @@ Shader "Stage8F/Skybox"
 
             float3 EvalSkyAurora(float3 dir, float y)
             {
-                float3 zenithNight = float3(0.005, 0.012, 0.036);
-                float3 midNight = float3(0.014, 0.034, 0.082);
-                float3 horizonNight = float3(0.028, 0.064, 0.132);
+                float3 zenithNight = float3(0.004, 0.012, 0.042);
+                float3 midNight = float3(0.010, 0.032, 0.092);
+                float3 horizonNight = float3(0.022, 0.062, 0.148);
 
                 float3 skyCol = lerp(horizonNight, midNight, smoothstep(0.0, 0.18, max(y, 0.0)));
                 skyCol = lerp(skyCol, zenithNight, smoothstep(0.15, 0.52, max(y, 0.0)));

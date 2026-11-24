@@ -1240,96 +1240,236 @@ public static class Stage8FGeometryTools
         Stage8FTerrainAndScatter.SpatialTriGridXZ terrainSampler,
         Stage8FTerrainAndScatter.SpatialTriGridXZ trackTriGrid = null)
     {
-        // Keep Part A GLB road heights intact (fixing -Y open-sheet winding only) so sculpted curb sand drifts half-bury outer shoulders naturally,
-        // while physically depressing interior T-junction crossing curbs slightly below asphalt so no raised curb ridge crosses junctions.
+        // Keep Part A GLB road heights intact (fixing -Y open-sheet winding only) while:
+        // 1) depressing interior T-junction crossing curbs slightly below asphalt so no raised curb ridge crosses junctions;
+        // 2) extruding an under-curb lip + -0.50m vertical apron on Mat_RoadTrack open boundaries to eliminate orange slits between asphalt and curb;
+        // 3) extruding a -0.85m vertical foundation skirt on outer Mat_RoadCurb open boundaries so curbs never hover above terrain drifts.
         var mesh = BuildRawGlbMesh(rawRoad, "Road_Network_Fixed", fixOpenSheetWinding: true, flatFacet: false);
-        if (trackTriGrid != null && mesh.subMeshCount > 1)
+        var verts = new List<Vector3>();
+        var norms = new List<Vector3>();
+        var cols = new List<Color>();
+        var uv0 = new List<Vector2>();
+        var uv1 = new List<Vector4>();
+        mesh.GetVertices(verts);
+        mesh.GetNormals(norms);
+        mesh.GetColors(cols);
+        mesh.GetUVs(0, uv0);
+        mesh.GetUVs(1, uv1);
+        while (norms.Count < verts.Count) norms.Add(Vector3.up);
+        while (cols.Count < verts.Count) cols.Add(Color.white);
+        while (uv0.Count < verts.Count) uv0.Add(Vector2.zero);
+        while (uv1.Count < verts.Count) uv1.Add(Vector4.zero);
+
+        int curbSub = -1;
+        int trackSub = 0;
+        for (int pi = 0; pi < rawRoad.primitives.Count; pi++)
         {
-            var verts = new List<Vector3>();
-            var cols = new List<Color>();
-            mesh.GetVertices(verts);
-            mesh.GetColors(cols);
-            while (cols.Count < verts.Count) cols.Add(Color.white);
+            if (rawRoad.primitives[pi].materialName.Contains("Curb")) curbSub = pi;
+            else if (rawRoad.primitives[pi].materialName.Contains("Track")) trackSub = pi;
+        }
 
-            int curbSub = -1;
-            for (int pi = 0; pi < rawRoad.primitives.Count; pi++)
-                if (rawRoad.primitives[pi].materialName.Contains("Curb")) { curbSub = pi; break; }
-
-            if (curbSub >= 0 && curbSub < mesh.subMeshCount)
+        var interiorFlag = new Dictionary<int, float>();
+        if (trackTriGrid != null && curbSub >= 0 && curbSub < mesh.subMeshCount)
+        {
+            var curbVerts = new HashSet<int>(mesh.GetTriangles(curbSub));
+            float[] probeRadii = { 0.45f, 0.95f, 1.55f, 2.25f, 3.00f };
+            const int dirCount = 16;
+            var dirX = new float[dirCount];
+            var dirZ = new float[dirCount];
+            for (int d = 0; d < dirCount; d++)
             {
-                var curbVerts = new HashSet<int>(mesh.GetTriangles(curbSub));
-                float[] probeRadii = { 0.35f, 0.75f, 1.25f, 1.85f, 2.55f, 3.30f };
-                const int dirCount = 16;
-                var dirX = new float[dirCount];
-                var dirZ = new float[dirCount];
+                float a = (Mathf.PI * 2f) * d / dirCount;
+                dirX[d] = Mathf.Cos(a);
+                dirZ[d] = Mathf.Sin(a);
+            }
+
+            foreach (int vi in curbVerts)
+            {
+                Color initC = cols[vi];
+                initC.a = 1f;
+                cols[vi] = initC;
+            }
+            foreach (int vi in curbVerts)
+            {
+                Vector3 p = verts[vi];
+                bool directHit = trackTriGrid.SampleHeight(p.x, p.z, out float directTy, out _);
+                var hitDir = new bool[dirCount];
+                float sumTy = directHit ? directTy : 0f;
+                int cntTy = directHit ? 1 : 0;
+
                 for (int d = 0; d < dirCount; d++)
                 {
-                    float a = (Mathf.PI * 2f) * d / dirCount;
-                    dirX[d] = Mathf.Cos(a);
-                    dirZ[d] = Mathf.Sin(a);
-                }
-
-                var interiorFlag = new Dictionary<int, float>();
-                foreach (int vi in curbVerts)
-                {
-                    Color initC = cols[vi];
-                    initC.a = 1f;
-                    cols[vi] = initC;
-                }
-                foreach (int vi in curbVerts)
-                {
-                    Vector3 p = verts[vi];
-                    bool directHit = trackTriGrid.SampleHeight(p.x, p.z, out float directTy, out _);
-                    var hitDir = new bool[dirCount];
-                    float sumTy = directHit ? directTy : 0f;
-                    int cntTy = directHit ? 1 : 0;
-
-                    for (int d = 0; d < dirCount; d++)
+                    foreach (float r in probeRadii)
                     {
-                        foreach (float r in probeRadii)
+                        if (trackTriGrid.SampleHeight(p.x + dirX[d] * r, p.z + dirZ[d] * r, out float ty, out _))
                         {
-                            if (trackTriGrid.SampleHeight(p.x + dirX[d] * r, p.z + dirZ[d] * r, out float ty, out _))
-                            {
-                                hitDir[d] = true;
-                                sumTy += ty;
-                                cntTy++;
-                                break;
-                            }
+                            hitDir[d] = true;
+                            sumTy += ty;
+                            cntTy++;
+                            break;
                         }
                     }
-
-                    bool hasOpp = false;
-                    int hitCnt = 0;
-                    for (int d = 0; d < dirCount; d++)
-                    {
-                        if (hitDir[d]) hitCnt++;
-                        if (d < dirCount / 2 && hitDir[d] && hitDir[d + dirCount / 2]) hasOpp = true;
-                        if (d < dirCount / 2 && hitDir[d] && (hitDir[(d + dirCount / 2 - 1 + dirCount) % dirCount] || hitDir[(d + dirCount / 2 + 1) % dirCount]))
-                        {
-                            // Require both directions near opposite AND majority track surround
-                            if (hitCnt >= 6) hasOpp = true;
-                        }
-                    }
-
-                    if (hasOpp && cntTy > 0)
-                        interiorFlag[vi] = sumTy / cntTy;
                 }
 
-                foreach (var kv in interiorFlag)
+                int hitCnt = 0;
+                for (int d = 0; d < dirCount; d++)
                 {
-                    int vi = kv.Key;
-                    Vector3 p = verts[vi];
-                    p.y = Mathf.Min(p.y, kv.Value - 0.015f);
-                    verts[vi] = p;
-                    Color c = cols[vi];
-                    c.a = 0f;
-                    cols[vi] = c;
+                    if (hitDir[d]) hitCnt++;
                 }
-                mesh.SetVertices(verts);
-                mesh.SetColors(cols);
+                int maxGap = 0;
+                for (int s = 0; s < dirCount; s++)
+                {
+                    int g = 0;
+                    while (g < dirCount && !hitDir[(s + g) % dirCount]) g++;
+                    if (g > maxGap) maxGap = g;
+                }
+
+                bool isInteriorJunction = (hitCnt >= 13 && maxGap <= 2) || (directHit && hitCnt >= 12 && maxGap <= 4);
+                if (isInteriorJunction && cntTy > 0)
+                    interiorFlag[vi] = sumTy / cntTy;
+            }
+
+            foreach (var kv in interiorFlag)
+            {
+                int vi = kv.Key;
+                Vector3 p = verts[vi];
+                p.y = Mathf.Min(p.y, kv.Value - 0.015f);
+                verts[vi] = p;
+                Color c = cols[vi];
+                c.a = 0f;
+                cols[vi] = c;
             }
         }
-        mesh.RecalculateNormals();
+
+        // Spatial 1mm vertex weld key so split-normal seam edges are never mistaken for open boundaries
+        long WeldKey(Vector3 p)
+        {
+            int ix = Mathf.RoundToInt(p.x * 1000f);
+            int iy = Mathf.RoundToInt(p.y * 1000f);
+            int iz = Mathf.RoundToInt(p.z * 1000f);
+            return ((long)ix << 42) ^ ((long)(iy & 0xFFFFF) << 21) ^ (uint)iz;
+        }
+
+        void PushTriOriented(Vector3 p0, Vector3 p1, Vector3 p2, Color c0, Color c1, Color c2, Vector2 u0, Vector2 u1, Vector2 u2, Vector3 expectedN, List<int> dstTris)
+        {
+            Vector3 fn = Vector3.Cross(p1 - p0, p2 - p0);
+            if (fn.sqrMagnitude < 1e-12f) return;
+            if (Vector3.Dot(fn, expectedN) < 0f)
+            {
+                var tp = p1; p1 = p2; p2 = tp;
+                var tc = c1; c1 = c2; c2 = tc;
+                var tu = u1; u1 = u2; u2 = tu;
+            }
+            int i0 = verts.Count;
+            verts.Add(p0); verts.Add(p1); verts.Add(p2);
+            Vector3 nrm = expectedN.sqrMagnitude > 1e-8f ? expectedN.normalized : Vector3.up;
+            norms.Add(nrm); norms.Add(nrm); norms.Add(nrm);
+            cols.Add(c0); cols.Add(c1); cols.Add(c2);
+            uv0.Add(u0); uv0.Add(u1); uv0.Add(u2);
+            uv1.Add(Vector4.zero); uv1.Add(Vector4.zero); uv1.Add(Vector4.zero);
+            dstTris.Add(i0); dstTris.Add(i0 + 1); dstTris.Add(i0 + 2);
+        }
+
+        void PushQuadOriented(Vector3 q0, Vector3 q1, Vector3 q2, Vector3 q3, Color c0, Color c1, Vector2 u0, Vector2 u1, Vector3 expectedN, List<int> dstTris)
+        {
+            PushTriOriented(q0, q1, q2, c0, c1, c1, u0, u1, u1, expectedN, dstTris);
+            PushTriOriented(q0, q2, q3, c0, c1, c0, u0, u1, u0, expectedN, dstTris);
+        }
+
+        // Collect all boundary edges for trackSub (under-curb seal) and curbSub (foundation skirt)
+        List<(int va, int vb, int vc)> FindBoundaryEdges(int[] subTris)
+        {
+            var weldIds = new Dictionary<long, int>();
+            int GetWeldId(Vector3 p)
+            {
+                long k = WeldKey(p);
+                if (weldIds.TryGetValue(k, out int id)) return id;
+                id = weldIds.Count;
+                weldIds[k] = id;
+                return id;
+            }
+            var edgeCount = new Dictionary<ulong, int>();
+            var edgeFirst = new Dictionary<ulong, (int va, int vb, int vc)>();
+            for (int t = 0; t + 2 < subTris.Length; t += 3)
+            {
+                int i0 = subTris[t], i1 = subTris[t + 1], i2 = subTris[t + 2];
+                int w0 = GetWeldId(verts[i0]), w1 = GetWeldId(verts[i1]), w2 = GetWeldId(verts[i2]);
+                int[,] e = { { i0, i1, i2, w0, w1 }, { i1, i2, i0, w1, w2 }, { i2, i0, i1, w2, w0 } };
+                for (int k = 0; k < 3; k++)
+                {
+                    ulong ek = MakeEdgeKey(e[k, 3], e[k, 4]);
+                    edgeCount[ek] = edgeCount.TryGetValue(ek, out int cnt) ? cnt + 1 : 1;
+                    if (!edgeFirst.ContainsKey(ek))
+                        edgeFirst[ek] = (e[k, 0], e[k, 1], e[k, 2]);
+                }
+            }
+            var res = new List<(int va, int vb, int vc)>();
+            foreach (var kv in edgeCount)
+                if (kv.Value == 1) res.Add(edgeFirst[kv.Key]);
+            return res;
+        }
+
+        // Seal track-to-curb gap (+0.12m tucked -0.015m under curb + -0.50m vertical apron)
+        List<int> finalTrackTris = null;
+        if (trackSub >= 0 && trackSub < mesh.subMeshCount)
+        {
+            var tTris = new List<int>(mesh.GetTriangles(trackSub));
+            var tBounds = FindBoundaryEdges(tTris.ToArray());
+            foreach (var (va, vb, vc) in tBounds)
+            {
+                Vector3 pa = verts[va], pb = verts[vb], pc = verts[vc];
+                Vector2 e2 = new Vector2(pb.x - pa.x, pb.z - pa.z);
+                if (e2.sqrMagnitude < 1e-8f) continue;
+                Vector2 outXZ = new Vector2(-e2.y, e2.x).normalized;
+                Vector2 midXZ = new Vector2((pa.x + pb.x) * 0.5f, (pa.z + pb.z) * 0.5f);
+                if (Vector2.Dot(outXZ, new Vector2(pc.x, pc.z) - midXZ) > 0f) outXZ = -outXZ;
+
+                Vector3 a1 = new Vector3(pa.x + outXZ.x * 0.12f, pa.y - 0.015f, pa.z + outXZ.y * 0.12f);
+                Vector3 b1 = new Vector3(pb.x + outXZ.x * 0.12f, pb.y - 0.015f, pb.z + outXZ.y * 0.12f);
+                Vector3 a2 = new Vector3(a1.x, a1.y - 0.50f, a1.z);
+                Vector3 b2 = new Vector3(b1.x, b1.y - 0.50f, b1.z);
+                Color ca = cols[va]; ca.a = 1f;
+                Color cb = cols[vb]; cb.a = 1f;
+
+                PushQuadOriented(pa, pb, b1, a1, ca, cb, uv0[va], uv0[vb], Vector3.up, tTris);
+                PushQuadOriented(a1, b1, b2, a2, ca, cb, uv0[va], uv0[vb], new Vector3(outXZ.x, 0f, outXZ.y), tTris);
+            }
+            finalTrackTris = tTris;
+        }
+
+        // Extrude -0.85m vertical concrete foundation skirt from outer curb open boundaries (never inside T-junctions)
+        List<int> finalCurbTris = null;
+        if (curbSub >= 0 && curbSub < mesh.subMeshCount)
+        {
+            var cTris = new List<int>(mesh.GetTriangles(curbSub));
+            var cBounds = FindBoundaryEdges(cTris.ToArray());
+            foreach (var (va, vb, vc) in cBounds)
+            {
+                if (interiorFlag.ContainsKey(va) || interiorFlag.ContainsKey(vb)) continue;
+                Vector3 pa = verts[va], pb = verts[vb], pc = verts[vc];
+                Vector2 e2 = new Vector2(pb.x - pa.x, pb.z - pa.z);
+                if (e2.sqrMagnitude < 1e-8f) continue;
+                Vector2 outXZ = new Vector2(-e2.y, e2.x).normalized;
+                Vector2 midXZ = new Vector2((pa.x + pb.x) * 0.5f, (pa.z + pb.z) * 0.5f);
+                if (Vector2.Dot(outXZ, new Vector2(pc.x, pc.z) - midXZ) > 0f) outXZ = -outXZ;
+
+                Vector3 aBot = new Vector3(pa.x, pa.y - 0.85f, pa.z);
+                Vector3 bBot = new Vector3(pb.x, pb.y - 0.85f, pb.z);
+                Color ca = cols[va]; ca.a = 1f;
+                Color cb = cols[vb]; cb.a = 1f;
+                PushQuadOriented(pa, pb, bBot, aBot, ca, cb, uv0[va], uv0[vb], new Vector3(outXZ.x, 0f, outXZ.y), cTris);
+            }
+            finalCurbTris = cTris;
+        }
+
+        if (verts.Count > 65000) mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+        mesh.SetVertices(verts);
+        mesh.SetNormals(norms);
+        mesh.SetColors(cols);
+        mesh.SetUVs(0, uv0);
+        mesh.SetUVs(1, uv1);
+        if (finalTrackTris != null) mesh.SetTriangles(finalTrackTris, trackSub);
+        if (finalCurbTris != null) mesh.SetTriangles(finalCurbTris, curbSub);
         mesh.RecalculateBounds();
         return mesh;
     }

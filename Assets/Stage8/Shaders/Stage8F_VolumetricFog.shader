@@ -32,6 +32,61 @@ Shader "Stage8F/VolumetricFog"
         float4x4 _Stage8FogInvVP;
         float3 _Stage8FogSunDir;
         float3 _Stage8FogSunColor;
+        float _Stage8CloudCoverage;
+        float _Stage8CloudBreakStrength;
+        float4 _Stage8CloudBreakCenterXZ;
+        float _Stage8Wetness;
+
+        float FogHash21(float2 p)
+        {
+            uint2 u = uint2((uint)((int)floor(p.x) + 8192), (uint)((int)floor(p.y) + 8192));
+            uint h = u.x * 1664525u + u.y * 1013904223u + 374761393u;
+            h ^= h >> 15u;
+            h *= 2246822519u;
+            h ^= h >> 13u;
+            return (float)h * (1.0 / 4294967295.0);
+        }
+
+        float FogNoise2(float2 p)
+        {
+            float2 i = floor(p);
+            float2 f = frac(p);
+            float2 u = f * f * (3.0 - 2.0 * f);
+            return lerp(
+                lerp(FogHash21(i), FogHash21(i + float2(1, 0)), u.x),
+                lerp(FogHash21(i + float2(0, 1)), FogHash21(i + float2(1, 1)), u.x), u.y);
+        }
+
+        float FogFbm3(float2 p)
+        {
+            float s = 0.0, a = 0.5;
+            float2x2 r = float2x2(0.80, -0.60, 0.60, 0.80);
+            for (int k = 0; k < 3; k++) { s += a * FogNoise2(p); p = mul(r, p) * 2.04 + float2(17.1, -9.3); a *= 0.5; }
+            return s;
+        }
+
+        float EvalFogCloudTransmittance(float3 posWS, float3 sunDir)
+        {
+            if (_Stage8CloudCoverage <= 0.01) return 1.0;
+            float2 hitXZ = posWS.xz + sunDir.xz * (max(200.0 - posWS.y, 0.0) / max(sunDir.y, 0.18));
+            float2 p = hitXZ * 0.0052;
+            float2 warp = float2(FogFbm3(p * 0.65 + float2(2.3, 4.1)), FogFbm3(p * 0.65 - float2(5.1, 1.7)));
+            float cloudVal = saturate((FogFbm3(p + (warp - 0.5) * 1.45) - 0.30) / 0.42);
+            if (_Stage8CloudBreakStrength > 0.01)
+            {
+                float distB = length(hitXZ - _Stage8CloudBreakCenterXZ.xy);
+                float breakR = max(_Stage8CloudBreakCenterXZ.z, 125.0);
+                float radial = smoothstep(breakR * 1.15, breakR * 0.25, distB);
+                float gapRays = smoothstep(0.25, 0.78, FogFbm3(p * 2.9 - float2(4.1, 6.7)));
+                cloudVal -= _Stage8CloudBreakStrength * radial * lerp(0.32, 0.92, gapRays);
+            }
+            else if (_Stage8CloudCoverage < 0.35)
+            {
+                cloudVal -= smoothstep(260.0, 120.0, length(hitXZ - float2(302.0, -122.0))) * 0.65;
+            }
+            float thresh = 1.0 - clamp(_Stage8CloudCoverage, 0.0, 0.98);
+            return 1.0 - smoothstep(thresh - 0.12, thresh + 0.16, cloudVal) * lerp(0.58, 0.72, saturate(_Stage8Wetness));
+        }
 
         float HgPhase(float cosTheta, float g)
         {
@@ -50,13 +105,13 @@ Shader "Stage8F/VolumetricFog"
             float rawDepth = SAMPLE_TEXTURE2D_X_LOD(_BlitTexture, sampler_PointClamp, uv, 0).r;
 
             #if UNITY_REVERSED_Z
-            bool isSky = rawDepth <= 1e-5;
+            bool isSky = rawDepth <= 1e-7;
             #else
-            bool isSky = rawDepth >= 0.99999;
+            bool isSky = rawDepth >= 0.9999999;
             #endif
 
             // Reconstruct far-plane world ray or surface world pos (invVP already accounts for GPU projection Y-flip)
-            float3 targetWS = ComputeWorldSpacePosition(uv, isSky ? (UNITY_REVERSED_Z ? 0.001 : 0.999) : rawDepth, _Stage8FogInvVP);
+            float3 targetWS = ComputeWorldSpacePosition(uv, isSky ? (UNITY_REVERSED_Z ? 1e-5 : 0.99999) : rawDepth, _Stage8FogInvVP);
 
             float3 rayVec = targetWS - _Stage8FogCamPos;
             float sceneDist = isSky ? _Stage8VolFogParams.y : length(rayVec);
@@ -99,7 +154,7 @@ Shader "Stage8F/VolumetricFog"
                 float localDensity = volDens + groundDens * groundFactor + 0.0038 * rainMistFactor;
                 if (localDensity <= 1e-6) continue;
 
-                // Real shadow cascade lookup for authentic sun volumetric shafts (Zero fake beam meshes)
+                // Real shadow cascade lookup + analytical soft cloud shafts for volumetric sunbeams
                 float shadow = 1.0;
                 #if defined(_MAIN_LIGHT_SHADOWS_CASCADE) || defined(_MAIN_LIGHT_SHADOWS)
                 if (t < 240.0 && _Stage8VolFogColor.a > 0.01)
@@ -108,6 +163,8 @@ Shader "Stage8F/VolumetricFog"
                     shadow = lerp(MainLightRealtimeShadow(sc), 1.0, smoothstep(180.0, 240.0, t));
                 }
                 #endif
+                if (_Stage8CloudCoverage > 0.01 && _Stage8VolFogColor.a > 0.01)
+                    shadow *= EvalFogCloudTransmittance(p, sunDir);
 
                 float nearSunFade = smoothstep(18.0, 95.0, t);
                 float3 rainMistScatter = _Stage8GroundFogColor.rgb * (rainMistFactor * 0.42);
@@ -190,10 +247,10 @@ Shader "Stage8F/VolumetricFog"
                 }
             }
 
-            // Seamless horizon dissolution: dissolves far desert floor (680..2200m) and sky horizon lip into exact skybox y=0 tint
+            // Seamless horizon dissolution: smoothly merges both far terrain and skyband around y=0 into exact skybox horizon color
             float horizonStr = saturate(_Stage8HorizonFogColor.a);
             float terrainHorizonDissolve = isSky ? 0.0 : smoothstep(680.0, 2200.0, sceneDist) * horizonStr;
-            float skyHorizonBand = isSky ? ((1.0 - smoothstep(0.0, 0.075, max(0.0, rayDir.y))) * horizonStr * lerp(0.55, 0.78, step(0.05, nightStrength))) : 0.0;
+            float skyHorizonBand = isSky ? (smoothstep(0.085, -0.004, rayDir.y) * horizonStr * lerp(0.62, 1.0, smoothstep(0.025, -0.004, rayDir.y))) : 0.0;
 
             float3 fogCol = (_Stage8DepthFogParams.x > 1e-5) ? _Stage8DepthFogColor.rgb : _Stage8VolFogColor.rgb;
             float sunHalo = saturate(sunCos * 0.5 + 0.5);

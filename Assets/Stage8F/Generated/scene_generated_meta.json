@@ -17,7 +17,7 @@
       "cz": -43.6,
       "rx": 1.9,
       "rz": 1.3,
-      "surfaceY": 0.238508,
+      "surfaceY": 0.240187,
       "depth": 0.105
     },
     {
@@ -30,8 +30,8 @@
       "depth": 0.105
     }
   ],
-  "terrain_verts": 306312,
-  "terrain_tris": 102104,
+  "terrain_verts": 440010,
+  "terrain_tris": 146670,
   "lake_tris": 688,
   "puddle_tris": 33,
   "grass_count": 520,

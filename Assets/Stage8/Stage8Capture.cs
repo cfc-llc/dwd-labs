@@ -33,6 +33,13 @@ public class Stage8Capture : MonoBehaviour
             return;
         }
 
+        if (HasArg(args, "-stage8DiagR7"))
+        {
+            Debug.Log($"[Stage8Capture] Starting r7 diagnostic captures -> out={outDir}, {width}x{height}");
+            StartCoroutine(RunDiagR7(outDir, width, height));
+            return;
+        }
+
         string shotsRaw = GetArg(args, "-stage8Shots", "V1,V2,V3,V4");
         string statesRaw = GetArg(args, "-stage8States", "noon,rain,aurora");
         bool measureFps = GetArg(args, "-stage8Fps", "0") == "1";
@@ -319,6 +326,76 @@ public class Stage8Capture : MonoBehaviour
         }
 
         WriteCaptureJson(Path.Combine(outDir, "walkaround.json"), capturedFiles, new List<string>(), width, height);
+        IsCapturing = false;
+        if (Application.isBatchMode)
+        {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.Exit(0);
+#else
+            Application.Quit(0);
+#endif
+        }
+    }
+
+    IEnumerator RunDiagR7(string outDir, int width, int height)
+    {
+        IsCapturing = true;
+        Directory.CreateDirectory(outDir);
+        if (QualitySettings.names.Length > 1) QualitySettings.SetQualityLevel(1, true);
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = -1;
+        Application.runInBackground = true;
+        Screen.SetResolution(width, height, FullScreenMode.Windowed);
+
+        var ctrl = FindFirstObjectByType<Stage8Controller>();
+        var viewer = FindFirstObjectByType<Stage8Viewer>();
+        if (viewer) viewer.hudVisible = false;
+
+        yield return null;
+        yield return null;
+
+        Camera freeCam = ctrl != null ? ctrl.freeCamera : null;
+        if (ctrl == null || freeCam == null)
+        {
+            Debug.LogError("[Stage8Capture] DiagR7 missing Stage8Controller or freeCamera");
+            if (Application.isBatchMode)
+            {
+#if UNITY_EDITOR
+                UnityEditor.EditorApplication.Exit(2);
+#else
+                Application.Quit(2);
+#endif
+            }
+            yield break;
+        }
+
+        var shots = new (string file, string state, Vector3 pos, Vector3 look, float fov)[]
+        {
+            ("diag_mesa_rain.png",         "rain",   new Vector3(42.0f,   4.5f,  -52.0f), new Vector3(64.0f,  18.0f, -14.0f), 50f),
+            ("diag_horizon_high_rain.png", "rain",   new Vector3(0.0f,  125.0f,  -80.0f), new Vector3(0.0f,  105.0f, 320.0f), 50f),
+            ("diag_road_edge_aurora.png",  "aurora", new Vector3(20.5f,   1.35f, -53.8f), new Vector3(25.0f,   0.35f, -47.5f), 46f),
+            ("diag_sand_closeup_noon.png", "noon",   new Vector3(28.0f,   2.4f,  -62.0f), new Vector3(28.0f,   0.0f, -57.0f), 48f),
+            ("diag_sand_rain_sheen.png",   "rain",   new Vector3(32.0f,  16.0f,  -78.0f), new Vector3(18.0f,   0.0f, -45.0f), 48f),
+        };
+
+        var capturedFiles = new List<string>();
+        foreach (var s in shots)
+        {
+            ctrl.SetState(s.state);
+            ctrl.SelectCamera(-1);
+            freeCam.fieldOfView = s.fov;
+            freeCam.transform.SetPositionAndRotation(s.pos, Quaternion.LookRotation((s.look - s.pos).normalized, Vector3.up));
+            for (int i = 0; i < 6; i++)
+                yield return null;
+
+            var img = CaptureCameraOrScreen(freeCam, width, height, ctrl);
+            File.WriteAllBytes(Path.Combine(outDir, s.file), img.EncodeToPNG());
+            capturedFiles.Add(s.file);
+            Debug.Log($"[Stage8Capture] DiagR7 saved {s.file}");
+            DestroyImmediate(img);
+        }
+
+        WriteCaptureJson(Path.Combine(outDir, "diag_r7.json"), capturedFiles, new List<string>(), width, height);
         IsCapturing = false;
         if (Application.isBatchMode)
         {

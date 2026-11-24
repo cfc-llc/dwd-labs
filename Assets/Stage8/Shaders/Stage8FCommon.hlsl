@@ -514,6 +514,40 @@ half3 Stage8EvalQuartzMicroGlints(
     }
 }
 
+// Soft analytical cloud canopy shadow transmittance (replaces hard binary alphatest cutout cloud shadows)
+half Stage8SampleCloudShadowTransmittance(float3 posWS, float3 sunDir)
+{
+    float cov = _Stage8CloudCoverage;
+    if (cov <= 0.01)
+        return 1.0h;
+
+    float2 hitXZ = posWS.xz + sunDir.xz * (max(200.0 - posWS.y, 0.0) / max(sunDir.y, 0.18));
+    float2 p = hitXZ * 0.0052;
+    float2 warp = float2(Stage8Fbm3(p * 0.65 + float2(2.3, 4.1)), Stage8Fbm3(p * 0.65 - float2(5.1, 1.7)));
+    float raw = Stage8Fbm3(p + (warp - 0.5) * 1.45);
+    float cloudVal = saturate((raw - 0.30) / 0.42);
+
+    if (_Stage8CloudBreakStrength > 0.01)
+    {
+        float distB = length(hitXZ - _Stage8CloudBreakCenterXZ.xy);
+        float edgeNoise = (Stage8Fbm3(p * 1.8 + float2(9.2, -3.4)) - 0.5) * 0.70;
+        float breakR = max(_Stage8CloudBreakCenterXZ.z, 125.0);
+        float radial = smoothstep(breakR * 1.15, breakR * 0.25, distB + edgeNoise * breakR * 0.65);
+        float gapRays = smoothstep(0.25, 0.78, Stage8Fbm3(p * 2.9 - float2(4.1, 6.7)));
+        cloudVal -= _Stage8CloudBreakStrength * radial * lerp(0.32, 0.92, gapRays);
+    }
+    else if (cov < 0.35)
+    {
+        float distOasisSun = length(hitXZ - float2(302.0, -122.0));
+        float noonClear = smoothstep(260.0, 120.0, distOasisSun);
+        cloudVal -= noonClear * 0.65;
+    }
+
+    float thresh = 1.0 - clamp(cov, 0.0, 0.98);
+    float occ = smoothstep(thresh - 0.12, thresh + 0.16, cloudVal);
+    return (half)(1.0 - occ * lerp(0.58, 0.72, saturate(_Stage8Wetness)));
+}
+
 // Rotated Vogel-disk Main Light soft shadow filter (smooth natural penumbra without hard razor edges)
 half Stage8SampleSoftMainShadow(float4 shadowCoord, float3 posWS, float2 screenUV, half NdotL)
 {
@@ -528,10 +562,10 @@ half Stage8SampleSoftMainShadow(float4 shadowCoord, float3 posWS, float2 screenU
             return 1.0h;
     #endif
 
-    // Keep penumbra world width more consistent across cascades instead of giant jumps
-    float cascadeScale = (cascadeIdx < 0.5h) ? 1.0 : ((cascadeIdx < 1.5h) ? 0.58 : ((cascadeIdx < 2.5h) ? 0.34 : 0.22));
+    // Keep penumbra world width soft and consistent across all cascades
+    float cascadeScale = (cascadeIdx < 0.5h) ? 1.0 : ((cascadeIdx < 1.5h) ? 0.72 : ((cascadeIdx < 2.5h) ? 0.52 : 0.36));
     float softScale = max(_Stage8ShadowSoftness, 0.85);
-    float radiusTexels = softScale * 2.8 * cascadeScale;
+    float radiusTexels = softScale * 3.4 * cascadeScale;
 
     #if defined(_MAIN_LIGHT_SHADOWS_CASCADE)
         float2 quadOrigin = floor(shadowCoord.xy * 2.0) * 0.5;
@@ -546,7 +580,7 @@ half Stage8SampleSoftMainShadow(float4 shadowCoord, float3 posWS, float2 screenU
     float2 pix = screenUV * _ScreenParams.xy;
     float phi = frac(52.9829189 * frac(dot(pix, float2(0.06711056, 0.00583715)))) * 6.2831853;
 
-    int taps = (_Stage8ShadowTaps > 6.0) ? 12 : 4;
+    int taps = (_Stage8ShadowTaps > 8.0) ? 16 : 6;
     float2 maxRadiusUV = radiusTexels * _MainLightShadowmapSize.xy;
     float slopeExtra = saturate(1.0 - (float)NdotL) * 0.00018;
     float sum = 0.0;
@@ -621,6 +655,7 @@ half3 Stage8EvaluateLitPBR(
     Light mainLight = GetMainLight(inputData.shadowCoord, inputData.positionWS, shadowMask);
     half rawNoL = saturate(dot(inputData.normalWS, mainLight.direction));
     mainLight.shadowAttenuation = Stage8SampleSoftMainShadow(inputData.shadowCoord, inputData.positionWS, screenUV, rawNoL);
+    mainLight.shadowAttenuation *= Stage8SampleCloudShadowTransmittance(inputData.positionWS, mainLight.direction);
 
     MixRealtimeAndBakedGI(mainLight, inputData.normalWS, inputData.bakedGI, aoFactor);
 
@@ -687,13 +722,14 @@ half3 Stage8EvaluateLitPBR(
         finalCol = lerp(finalCol, half3(hiLum, hiLum, hiLum), desat);
     }
 
-    // Subtle Purkinje mesopic twilight shift (skipped on neutral MidGrey18 calibration targets)
+    // Cooler moonlit indigo Purkinje mesopic shift at night (preserves bright warm headlight & emissive highlights)
     if (skipMesopic < 0.5h && _Stage8MesopicFactor > 0.01)
     {
         half lum = dot(finalCol, half3(0.2126h, 0.7152h, 0.0722h));
-        half scotopicMask = saturate(1.0h - smoothstep(0.01h, 0.22h, lum)) * (half)_Stage8MesopicFactor;
-        half3 purkinjeTint = half3(0.76h, 0.90h, 1.18h);
-        finalCol = lerp(finalCol, finalCol * purkinjeTint, scotopicMask * 0.42h);
+        half coolMask = lerp(0.35h, 1.0h, saturate(1.0h - smoothstep(0.02h, 0.55h, lum))) * (half)_Stage8MesopicFactor;
+        half3 purkinjeTint = half3(0.66h, 0.88h, 1.28h);
+        half3 coolMono = half3(lum * 0.68h, lum * 0.88h, lum * 1.24h);
+        finalCol = lerp(finalCol, lerp(finalCol * purkinjeTint, coolMono, 0.48h), coolMask * 0.62h);
     }
 
     return max(finalCol, 0.0h);

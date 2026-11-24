@@ -57,4 +57,9 @@ public static class Stage8Setup
         EditorSceneManager.OpenScene(Path, OpenSceneMode.Single);
         EditorApplication.isPlaying = true;
     }
+
+    public static void CaptureDiagR7()
+    {
+        Capture();
+    }
 }

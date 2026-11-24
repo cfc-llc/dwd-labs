@@ -100,8 +100,16 @@ Shader "Stage8F/Rock"
             blendW /= max(blendW.x + blendW.y + blendW.z, 1e-4);
 
             float3 wpWarp = posWS + float3(warpY * 1.4, mineralMottle * 1.8, -warpY * 1.1);
-            float3 dnMeso, dnMicro = 0.0;
-            float4 raoMeso, raoMicro;
+            float3 dnMacro = 0.0, dnMeso, dnMicro = 0.0;
+            float4 raoMeso, raoMicro, raoMacroUnused;
+            float farW = smoothstep(35.0, 130.0, distCam);
+            if (distCam > 35.0)
+            {
+                Stage8SampleTriplanarNormalAndData(
+                    TEXTURE2D_ARGS(_SandstoneNormalTex, sampler_SandstoneNormalTex),
+                    TEXTURE2D_ARGS(_SandstoneRoughAoTex, sampler_SandstoneRoughAoTex),
+                    wpWarp, wn, 0.028, dnMacro, raoMacroUnused);
+            }
             Stage8SampleTriplanarNormalAndData(
                 TEXTURE2D_ARGS(_SandstoneNormalTex, sampler_SandstoneNormalTex),
                 TEXTURE2D_ARGS(_SandstoneRoughAoTex, sampler_SandstoneRoughAoTex),
@@ -208,11 +216,13 @@ Shader "Stage8F/Rock"
             float anyPool = saturate(normalMicroPuddle * 0.82);
             float wetRim = smoothstep(0.22, 0.56, basinDepth) * _Stage8Wetness * smoothstep(0.75, 0.92, wn.y);
 
-            float normalFarFade = 1.0 - smoothstep(260.0, 560.0, distCam);
+            float normalFarFade = 1.0 - smoothstep(460.0, 820.0, distCam);
             float poolDamp = 1.0 - anyPool * 0.88;
             float3 rivDeltaW = (wallRight * rivTn.x + float3(0.0, 1.0, 0.0) * rivTn.y) * (0.42 * activeRiv);
-            float3 deltaW = (dnMeso * 0.44 + dnMicro * (0.28 * microMult * microDistFade) + dnClose * 1.10) * (_Stage8MicroNormalStrength * normalFarFade * poolDamp) + rivDeltaW;
+            float3 deltaW = (dnMacro * (0.34 * farW) + dnMeso * 0.36 + dnMicro * (0.24 * microMult * microDistFade) + dnClose * 0.78) * (_Stage8MicroNormalStrength * normalFarFade * poolDamp) + rivDeltaW;
             deltaW -= wn * dot(deltaW, wn);
+            float dLen = length(deltaW);
+            deltaW *= (0.62 / max(0.62, dLen + 0.14));
             float3 litNormal = SafeNormalize(wn + deltaW);
             litNormal = SafeNormalize(lerp(litNormal, float3(0.0, 1.0, 0.0), anyPool * 0.90));
 
@@ -223,13 +233,15 @@ Shader "Stage8F/Rock"
             float3 lDir = SafeNormalize(sun.direction);
             float NdotV = max(dot(litNormal, viewDir), 0.0);
             float NdotL = max(dot(litNormal, lDir), 0.0);
-            col += float3(0.14, 0.065, 0.028) * (pow(1.0 - NdotV, 2.5) * NdotL * 0.05 * _Stage8OptMicroOptics * (1.0 - localWet));
+            col += float3(0.14, 0.065, 0.028) * (pow(1.0 - NdotV, 2.5) * NdotL * 0.05 * _Stage8OptMicroOptics * (1.0 - _Stage8Wetness));
 
-            // Natural downcast-desaturated wet sandstone
+            // Natural downcast-desaturated wet sandstone across windward AND leeward walls (prevents red-glow cliffs in rain)
+            float stormHumid = _Stage8Wetness * lerp(0.74, 0.94, smoothstep(-0.35, 0.45, wn.y));
+            float rainDarken = max(localWet, stormHumid);
             float rluma = dot(col, float3(0.2126, 0.7152, 0.0722));
-            float3 wetSandstone = float3(rluma, rluma, rluma) * float3(1.18, 0.86, 0.70);
-            float3 wetCol = lerp(col, wetSandstone, 0.34) * 0.52;
-            col = lerp(col, wetCol, localWet);
+            float3 wetSandstone = float3(rluma, rluma, rluma) * float3(0.84, 0.85, 0.90);
+            float3 wetCol = lerp(col, wetSandstone, 0.72) * 0.42;
+            col = lerp(col, wetCol, rainDarken);
             col *= lerp(1.0, 0.76, wetRim);
             col = lerp(col, col * 0.64, activeRiv * 0.55);
             col = lerp(col, col * 0.72, anyPool * 0.48);
@@ -259,7 +271,8 @@ Shader "Stage8F/Rock"
             roughness = lerp(roughness, 0.042, anyPool * 0.95);
             roughness = lerp(roughness, 0.06, rockBeadCov * 0.88);
 
-            float ao = lerp(0.78, 1.0, cavityAO) * (1.0 - saturate(input.rockMeta.y) * 0.28) * lerp(1.0, skyAO, 0.35);
+            float downAO = lerp(0.58, 1.0, smoothstep(-0.45, 0.35, wn.y));
+            float ao = lerp(0.78, 1.0, cavityAO) * (1.0 - saturate(input.rockMeta.y) * 0.28) * lerp(1.0, skyAO, 0.35) * downAO;
             half rockSpecScale = (half)lerp(0.20, 0.68, saturate(localWet * 0.45 + anyPool + rockBeadCov));
             return half4(Stage8EvaluateLitPBR(
                 posWS, litNormal, viewDir, shadowCoord, screenUV,

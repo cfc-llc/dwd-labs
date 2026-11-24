@@ -919,12 +919,12 @@ public static class Stage8FTerrainAndScatter
         }
         var posMacro = new List<Vector3>(pos);
 
-        // STAGE B: Hierarchical Sub-Facet Subdivision (~1.55-4.8m) inheriting exact parent macro normals
+        // STAGE B: Dual-LOD Hierarchical Sub-Facet Subdivision (fine close-up oasis/dunes -> coarse macro distant dunes)
         var nearPasses = new (float limX, float minZ, float maxZ, float maxEdge, bool includeBank)[]
         {
-            (118f, -112f, 78f, 4.8f, true),
-            (88f,  -96f,  56f, 2.5f, true),
-            (76f,  -92f,  56f, 1.55f, true),
+            (180f, -145f, 210f, 5.4f, true),
+            (130f, -118f, 125f, 2.6f, true),
+            (94f,  -98f,  78f,  1.45f, true),
         };
         foreach (var np in nearPasses)
         {
@@ -1236,7 +1236,7 @@ public static class Stage8FTerrainAndScatter
             float dShore = !shoreGrid.IsEmpty ? Mathf.Sqrt(shoreGrid.MinDistSq(p.x, p.z)) : 999f;
 
             float shoreGuard = SmoothStep(0.6f, 3.0f, dShore);
-            float nfW = (p.z < 145f ? 1.0f - SmoothStep(55f, 110f, Vector2.Distance(new Vector2(p.x, p.z), new Vector2(0f, -18f))) : 0f)
+            float nfW = (p.z < 185f ? 1.0f - SmoothStep(80f, 155f, Vector2.Distance(new Vector2(p.x, p.z), new Vector2(0f, -18f))) : 0f)
                         * SmoothStep(1.35f, 2.8f, dRoad) * SmoothStep(1.6f, 3.4f, dWater)
                         * SmoothStep(5.5f, 10.0f, dHero) * SmoothStep(5.0f, 9.5f, dRig) * shoreGuard;
             float warpGuard = SmoothStep(3.0f, 6.0f, dWater) * SmoothStep(2.4f, 4.4f, dRoad) * shoreGuard;
@@ -1246,12 +1246,12 @@ public static class Stage8FTerrainAndScatter
 
             bool onTrack = roadTriGrid != null && roadTriGrid.SampleHeight(p.x, p.z, out _, out _);
             float curbBand = onTrack ? 0f
-                             : (1.0f - SmoothStep(1.35f, 4.0f, dRoad)) * SmoothStep(0.75f, 1.48f, dTrack)
+                             : (1.0f - SmoothStep(1.35f, 4.0f, dRoad)) * SmoothStep(1.05f, 1.80f, dTrack)
                                * SmoothStep(2.2f, 4.0f, dWater) * SmoothStep(2.4f, 4.2f, dHero) * SmoothStep(4.0f, 6.8f, dRig) * shoreGuard;
             if (curbBand > 0.001f && InsideCuratedPuddle(p.x, p.z, 0.5f, puddles)) curbBand = 0f;
             float dn = Mathf.Clamp01(0.5f + 0.5f * SignedFbm((p.x * 1.45f + 19.3f) * 0.13f, (p.z * 1.45f - 11.7f) * 0.13f, 2, 801947)
                                      + 0.18f * SignedFbm(p.x * 0.35f, p.z * 0.35f, 1, 801973));
-            float driftLift = Mathf.Lerp(-0.06f, 0.32f, SmoothStep(0.20f, 0.80f, dn)) * curbBand;
+            float driftLift = Mathf.Lerp(0.03f, 0.34f, SmoothStep(0.18f, 0.80f, dn)) * curbBand;
             driftLifts[i] = driftLift;
 
             float tmLift = 0f;
@@ -1291,6 +1291,32 @@ public static class Stage8FTerrainAndScatter
                     Vector3 pm = posMacro[i];
                     if (pm.y > capY) { pm.y = capY; posMacro[i] = pm; }
                 }
+                else if (roadTriGrid != null && !isBedV[i] && dTrack < 0.68f)
+                {
+                    float sumY = 0f;
+                    int cntY = 0;
+                    foreach (float pr in new[] { 0.45f, 0.85f })
+                    {
+                        for (int d = 0; d < 8; d++)
+                        {
+                            float a = (Mathf.PI * 2f) * d / 8f;
+                            if (roadTriGrid.SampleHeight(p.x + Mathf.Cos(a) * pr, p.z + Mathf.Sin(a) * pr, out float ty, out _))
+                            {
+                                sumY += ty;
+                                cntY++;
+                            }
+                        }
+                        if (cntY > 0) break;
+                    }
+                    if (cntY > 0)
+                    {
+                        float refTrackY = sumY / cntY;
+                        float innerCapY = refTrackY - 0.045f;
+                        if (p.y > innerCapY) { p.y = innerCapY; pos[i] = p; }
+                        Vector3 pm = posMacro[i];
+                        if (pm.y > innerCapY) { pm.y = innerCapY; posMacro[i] = pm; }
+                    }
+                }
                 else if (p.z >= 135f && (dTrack < 0.75f || (fullRoadTriGrid != null && fullRoadTriGrid.SampleHeight(p.x, p.z, out _, out _))))
                 {
                     if (fullRoadTriGrid != null && fullRoadTriGrid.SampleHeight(p.x, p.z, out float fullRoadY, out _))
@@ -1299,6 +1325,47 @@ public static class Stage8FTerrainAndScatter
                         if (p.y > curbCapY) { p.y = curbCapY; pos[i] = p; }
                         Vector3 pm = posMacro[i];
                         if (pm.y > curbCapY) { pm.y = curbCapY; posMacro[i] = pm; }
+                    }
+                }
+                else if (roadTriGrid != null && !isBedV[i] && p.z < 135f && dTrack >= 0.95f && dTrack < 2.2f)
+                {
+                    float dRoad = Mathf.Sqrt(roadGrid.MinDistSq(p.x, p.z));
+                    float dWater = Mathf.Sqrt(waterGrid.MinDistSq(p.x, p.z));
+                    if (dRoad < 1.55f && dWater > 2.2f && !InsideCuratedPuddle(p.x, p.z, 0.5f, puddles))
+                    {
+                        bool gotRef = roadTriGrid.SampleHeight(p.x, p.z, out float refTrackY, out _);
+                        if (!gotRef)
+                        {
+                            float sumY = 0f;
+                            int cntY = 0;
+                            foreach (float pr in new[] { 0.8f, 1.6f })
+                            {
+                                for (int d = 0; d < 8; d++)
+                                {
+                                    float a = (Mathf.PI * 2f) * d / 8f;
+                                    if (roadTriGrid.SampleHeight(p.x + Mathf.Cos(a) * pr, p.z + Mathf.Sin(a) * pr, out float ty, out _))
+                                    {
+                                        sumY += ty;
+                                        cntY++;
+                                    }
+                                }
+                                if (cntY > 0) break;
+                            }
+                            if (cntY > 0) { refTrackY = sumY / cntY; gotRef = true; }
+                        }
+                        if (gotRef)
+                        {
+                            float shoulderFloorY = refTrackY - 0.02f + driftLifts[i];
+                            if (p.y < refTrackY - 0.06f && p.y < shoulderFloorY)
+                            {
+                                float blendW = 1.0f - SmoothStep(0.35f, 1.55f, dRoad);
+                                p.y = Mathf.Lerp(p.y, shoulderFloorY, blendW);
+                                pos[i] = p;
+                                Vector3 pm = posMacro[i];
+                                pm.y = Mathf.Max(pm.y, p.y);
+                                posMacro[i] = pm;
+                            }
+                        }
                     }
                 }
             }
@@ -1490,7 +1557,7 @@ public static class Stage8FTerrainAndScatter
 
     static Mesh BuildHorizonSkirtMesh(Color avgEdgeCol)
     {
-        float[] rings = { 860f, 1280f, 1850f, 2700f, 4400f };
+        float[] rings = { 860f, 1320f, 2050f, 3400f, 5800f };
         const int segs = 48;
         var ringVerts = new List<Vector3[]>(rings.Length);
         for (int rIdx = 0; rIdx < rings.Length; rIdx++)
