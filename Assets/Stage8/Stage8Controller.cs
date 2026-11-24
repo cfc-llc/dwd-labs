@@ -99,6 +99,7 @@ public class Stage8Controller : MonoBehaviour
         {
             foreach (var r in tankRoot.GetComponentsInChildren<Renderer>(true)) r.enabled = false;
             foreach (var l in tankRoot.GetComponentsInChildren<Light>(true)) l.enabled = false;
+            foreach (var c in tankRoot.GetComponentsInChildren<Collider>(true)) c.enabled = false;
         }
         var rot = Quaternion.Euler(0f, SR71YawUnity, 0f);
         var pos = SR71Pos;
@@ -137,13 +138,49 @@ public class Stage8Controller : MonoBehaviour
                 if (mats[i] != null && mats[i].name.StartsWith("Mat_SR71_CanopyGlass")) { mats[i] = glass; changed = true; }
             if (changed) r.sharedMaterials = mats;
         }
+        foreach (var mf in sr71Instance.GetComponentsInChildren<MeshFilter>(true))
+        {
+            if (mf.sharedMesh == null || mf.GetComponent<Collider>() != null) continue;
+            try { mf.gameObject.AddComponent<MeshCollider>().sharedMesh = mf.sharedMesh; } catch (Exception) { }
+        }
         Debug.Log($"[Stage8] SR-71 installed at {pos} yaw {SR71YawUnity} (glass={(glass != null ? glassSrc.shader.name : "glTFast")})");
+    }
+
+    // 2026-11-24 (Claude Opus 5.5 · claude.ai, J: make it real-time like Godot): the rain-occlusion map is rebuilt
+    // from the live scene whenever the weather or the tank count changes (Godot re-renders its RainOcclusionViewport
+    // on the same events). Neon's baked map stays as the fallback and as the ground-height source.
+    Texture2D bakedRainOcclusionTex;
+    Texture2D runtimeRainOcclusionTex;
+
+    public void RefreshRuntimeRainOcclusion(string reason)
+    {
+        if (!Application.isPlaying) return;
+        if (bakedRainOcclusionTex == null) bakedRainOcclusionTex = staticRainOcclusionTex;
+        var log = new System.Text.StringBuilder();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        Texture2D tex = null;
+        try { tex = Stage8RainOccRuntime.Build(bakedRainOcclusionTex, RainFallDir, runtimeRainOcclusionTex, log); }
+        catch (Exception e) { log.Append("build exception: ").Append(e.Message); }
+        sw.Stop();
+        if (tex != null)
+        {
+            runtimeRainOcclusionTex = tex;
+            staticRainOcclusionTex = tex;
+            Shader.SetGlobalTexture("_Stage8RainOccTex", tex);
+        }
+        string ao = sr71Instance != null
+            ? $" SR-71 area sky-AO runtime={Stage8RainOccRuntime.SampleAO(tex, sr71Instance.transform.position, 4f):F3} baked={Stage8RainOccRuntime.SampleAO(bakedRainOcclusionTex, sr71Instance.transform.position, 4f):F3};"
+            : "";
+        string msg = $"[Stage8] RainOcc runtime ({reason}): method={Stage8RainOccRuntime.LastMethod}, {sw.ElapsedMilliseconds} ms;{ao} {log}";
+        Debug.Log(msg);
+        Stage8RainOccRuntime.WriteDebug(tex, msg);
     }
 
     void OnEnable()
     {
         EnsurePlanarRT();
         ApplyState(currentState, forceProbeUpdate: Application.isPlaying);
+        if (Application.isPlaying) RefreshRuntimeRainOcclusion("start");
     }
 
     void OnDisable()
@@ -222,6 +259,7 @@ public class Stage8Controller : MonoBehaviour
             freezeRipples = false;
         }
         ApplyState(currentState, forceProbeUpdate: true);
+        RefreshRuntimeRainOcclusion("state " + currentState);
     }
 
     public void ToggleFreezeRain()
@@ -233,6 +271,7 @@ public class Stage8Controller : MonoBehaviour
     public void SetStressTankCount(int count)
     {
         stressTankCount = Mathf.Clamp(count, 1, 500);
+        RefreshRuntimeRainOcclusion("tanks " + stressTankCount);
     }
 
     public void SetQualityIndex(int idx)
@@ -366,6 +405,12 @@ public class Stage8Controller : MonoBehaviour
             headlightRight.range = 95f;
             headlightRight.intensity = isAurora ? 380f : 0f;
         }
+        if (sr71Instance != null)
+        {
+            // 2026-11-24 (Claude Opus 5.5 · claude.ai): the SR-71 is the hero vehicle; the hidden tank's headlights stay off.
+            if (headlightLeft != null) { headlightLeft.enabled = false; headlightLeft.intensity = 0f; }
+            if (headlightRight != null) { headlightRight.enabled = false; headlightRight.intensity = 0f; }
+        }
         if (tankHeadlightMaterial != null)
             tankHeadlightMaterial.SetFloat("_EmissiveStrength", isAurora ? 14.0f : 1.1f);
         if (lookdevEmissiveMaterial != null)
@@ -439,6 +484,7 @@ public class Stage8Controller : MonoBehaviour
         Vector3 hlL = headlightLeft ? headlightLeft.transform.position : new Vector3(8.5f, 1.2f, -49.8f);
         Vector3 hlR = headlightRight ? headlightRight.transform.position : new Vector3(8.5f, 1.2f, -49.8f);
         Vector3 hlD = headlightLeft ? headlightLeft.transform.forward : Vector3.right;
+        if (sr71Instance != null) { hlL = new Vector3(0f, -10000f, 0f); hlR = hlL; }   // no fog cone from the hidden tank
         Vector3 emP = lookdevEmissiveLight ? lookdevEmissiveLight.transform.position : new Vector3(45.57f, 1.02f, -37.6f);
         Shader.SetGlobalVector("_Stage8FogHeadlightPosL", hlL);
         Shader.SetGlobalVector("_Stage8FogHeadlightPosR", hlR);
