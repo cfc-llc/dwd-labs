@@ -84,10 +84,16 @@ Shader "Stage8F/RainStreak"
                 float3 refractBg = SampleSceneColor(saturate(screenUV + refractOffset));
                 float breakGlint = pow(max(dot(viewDir, -SafeNormalize(_Stage8SkyBreakDir)), 0.0), 3.0) * 0.42;
                 float3 waterCol = _Tint.rgb * i.col.rgb * (0.90 + 0.22 * shimmer + breakGlint);
-                float3 streakCol = lerp(refractBg * 1.10 + waterCol * 0.28, waterCol, 0.52);
+                float3 rAdd;
+                float rAb;
+                Stage8EvalRainLocalLights(i.posWS, viewDir, rAdd, rAb);
+                float3 litScatter = rAdd * (0.95 + 0.35 * shimmer);
+                waterCol += litScatter * 1.40;
+                float3 streakCol = lerp(refractBg * 1.10 + waterCol * 0.28, waterCol, saturate(0.56 + rAb * 0.38));
+                streakCol += litScatter * (0.45 + 0.55 * hFade * vFade);
 
-                float alpha = saturate(hFade * vFade * shimmer * i.col.a * _Tint.a * _Stage8RainIntensity * (1.0 - shelter) * groundFade * nearCamFade * farCamFade * 1.45);
-                alpha = min(alpha, 0.48);
+                float alpha = saturate(hFade * vFade * shimmer * i.col.a * (_Tint.a * 1.45 + rAb * 0.42) * _Stage8RainIntensity * (1.0 - shelter) * groundFade * nearCamFade * farCamFade);
+                alpha = min(alpha, 0.84);
                 if (alpha < 0.002) discard;
                 return half4(max(streakCol, 0.0), alpha);
             }

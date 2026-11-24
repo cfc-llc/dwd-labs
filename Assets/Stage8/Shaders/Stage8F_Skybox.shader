@@ -38,6 +38,7 @@ Shader "Stage8F/Skybox"
             float4 _Stage8SkyBreakDir;
             float _Stage8AuroraTime;
             float _Stage8LightningFlash;
+            float4 _Stage8BoltCloudDirs[4];
 
             struct Attributes { float4 positionOS : POSITION; };
             struct Varyings { float4 posCS : SV_POSITION; float3 dirWS : TEXCOORD0; };
@@ -158,9 +159,25 @@ Shader "Stage8F/Skybox"
                     float3 thunderBase = float3(0.024, 0.032, 0.046);
                     float3 silverCloud = float3(0.72, 0.78, 0.86);
                     float3 cloudC = lerp(thunderBase, silverCloud, silverRim * 0.90);
+
+                    float sheetGlow = 0.0;
+                    [unroll]
+                    for (int bi = 0; bi < 4; bi++)
+                    {
+                        float4 b = _Stage8BoltCloudDirs[bi];
+                        if (b.w > 0.001)
+                        {
+                            float3 bGd = normalize(float3(b.x, b.y, -b.z));
+                            float bDot = max(dot(dir, bGd), 0.0);
+                            sheetGlow += pow(bDot, 3.2) * b.w;
+                        }
+                    }
+
                     cloudC += float3(0.45, 0.65, 1.0) * _Stage8LightningFlash * (0.28 + 0.72 * billow) * smoothstep(0.01, 0.35, y);
+                    cloudC += float3(0.48, 0.68, 1.0) * sheetGlow * (0.35 + 0.65 * billow) * smoothstep(0.01, 0.32, y);
                     skyCol = lerp(skyCol, cloudC, stormD * 0.88 * smoothstep(0.03, 0.18, y));
                     skyCol += float3(0.22, 0.34, 0.56) * _Stage8LightningFlash * smoothstep(-0.02, 0.25, y) * 0.45;
+                    skyCol += float3(0.32, 0.46, 0.82) * sheetGlow * (0.45 + 0.55 * billow) * smoothstep(-0.02, 0.28, y) * 0.55;
 
                     float gap = smoothstep(0.58, 0.22, baseC);
                     float breakCore = pow(breakDot, 20.0);

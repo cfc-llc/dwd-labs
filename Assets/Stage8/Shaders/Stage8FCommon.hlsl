@@ -41,6 +41,31 @@ float _Stage8PuddleTime;
 float _Stage8MicroNormalStrength;
 float _Stage8ShadowSoftness;
 float _Stage8ShadowTaps;
+float4 _Stage8RainLightPos[6];
+float4 _Stage8RainLightCol[6];
+
+void Stage8EvalRainLocalLights(float3 posWS, float3 viewDirWS, out float3 addCol, out float alphaBoost)
+{
+    addCol = float3(0.0, 0.0, 0.0);
+    alphaBoost = 0.0;
+    [unroll]
+    for (int i = 0; i < 6; i++)
+    {
+        float4 lp = _Stage8RainLightPos[i];
+        if (lp.w <= 0.0001) continue;
+        float4 lc = _Stage8RainLightCol[i];
+        float3 dv = posWS - lp.xyz;
+        float dist = length(dv);
+        float t = saturate(1.0 - dist * lp.w);
+        if (t <= 0.0) continue;
+        float atten = (t * t) / (1.0 + dist * dist * 0.009);
+        float3 ldir = dv / max(dist, 0.001);
+        float phase = 0.55 + 0.65 * pow(saturate(dot(viewDirWS, -ldir) * 0.5 + 0.5), 2.0);
+        float3 contrib = lc.rgb * (atten * phase);
+        addCol += contrib;
+        alphaBoost += dot(contrib, float3(0.3, 0.5, 0.2)) * lc.w;
+    }
+}
 float _Stage8UseNativeAgX;
 
 void Stage8ApplyPlanarClip(float3 posWS)
@@ -700,25 +725,30 @@ half3 Stage8EvaluateLitPBR(
     LIGHT_LOOP_END
     #endif
 
-    half3 finalCol = CalculateLightingColor(lightingData, 1.0h);
+    half3 envMain = lightingData.giColor + lightingData.mainLightColor;
+    half3 localHot = lightingData.additionalLightsColor + lightingData.emissionColor;
 
     // Subtle AgX-like highlight desaturation rolloff under Neutral tonemapper to eliminate cartoony Noon oversaturation
     if (_Stage8UseNativeAgX < 0.5 && skipMesopic < 0.5h && _Stage8MesopicFactor < 0.35)
     {
-        half hiLum = dot(finalCol, half3(0.2126h, 0.7152h, 0.0722h));
+        half hiLum = dot(envMain, half3(0.2126h, 0.7152h, 0.0722h));
         half desat = smoothstep(0.38h, 2.10h, hiLum) * 0.25h;
-        finalCol = lerp(finalCol, half3(hiLum, hiLum, hiLum), desat);
+        envMain = lerp(envMain, half3(hiLum, hiLum, hiLum), desat);
     }
 
-    // Cooler moonlit indigo Purkinje mesopic shift at night (preserves bright warm headlight & emissive highlights)
+    // Cooler moonlit indigo Purkinje mesopic shift at night (never cools local warm firelight, headlights, or emissives)
     if (skipMesopic < 0.5h && _Stage8MesopicFactor > 0.01)
     {
-        half lum = dot(finalCol, half3(0.2126h, 0.7152h, 0.0722h));
-        half coolMask = lerp(0.35h, 1.0h, saturate(1.0h - smoothstep(0.02h, 0.55h, lum))) * (half)_Stage8MesopicFactor;
-        half3 purkinjeTint = half3(0.66h, 0.88h, 1.28h);
-        half3 coolMono = half3(lum * 0.68h, lum * 0.88h, lum * 1.24h);
-        finalCol = lerp(finalCol, lerp(finalCol * purkinjeTint, coolMono, 0.48h), coolMask * 0.62h);
+        half lum = dot(envMain, half3(0.2126h, 0.7152h, 0.0722h));
+        half hotLum = dot(localHot, half3(0.3h, 0.6h, 0.1h));
+        half hotExempt = saturate(1.0h - smoothstep(0.03h, 0.25h, hotLum));
+        half coolMask = lerp(0.35h, 1.0h, saturate(1.0h - smoothstep(0.02h, 0.55h, lum))) * (half)_Stage8MesopicFactor * hotExempt;
+        half3 purkinjeTint = half3(0.76h, 0.92h, 1.18h);
+        half3 coolMono = half3(lum * 0.76h, lum * 0.92h, lum * 1.16h);
+        envMain = lerp(envMain, lerp(envMain * purkinjeTint, coolMono, 0.40h), coolMask * 0.52h);
     }
+
+    half3 finalCol = envMain + localHot;
 
     return max(finalCol, 0.0h);
 }

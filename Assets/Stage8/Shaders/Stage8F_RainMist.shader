@@ -82,10 +82,15 @@ Shader "Stage8F/RainMist"
                 float nearFade = smoothstep(1.5, 5.0, camDist);
                 float farFade = 1.0 - smoothstep(38.0, 75.0, camDist);
 
-                float alpha = saturate(silhouette * depthSoft * i.col.a * _Tint.a * _Stage8RainIntensity * nearFade * farFade * 1.9);
-                alpha = min(alpha, 0.45);
+                float3 camView = SafeNormalize(GetCameraPositionWS() - i.posWS);
+                float3 rAdd;
+                float rAb;
+                Stage8EvalRainLocalLights(i.posWS, camView, rAdd, rAb);
+
+                float alpha = saturate(silhouette * depthSoft * i.col.a * (_Tint.a * 1.9 + rAb * 0.30) * _Stage8RainIntensity * nearFade * farFade);
+                alpha = min(alpha, 0.78);
                 if (alpha < 0.004) discard;
-                float3 splashCol = lerp(_Tint.rgb * i.col.rgb, _Tint.rgb * i.col.rgb * 1.32 + 0.08, saturate(baseBead + (1.0 - hNorm) * 0.35));
+                float3 splashCol = lerp(_Tint.rgb * i.col.rgb, _Tint.rgb * i.col.rgb * 1.32 + 0.08, saturate(baseBead + (1.0 - hNorm) * 0.35)) + rAdd * 1.15;
                 return half4(splashCol, alpha);
             }
             ENDHLSL

@@ -76,6 +76,9 @@ public class Stage8Controller : MonoBehaviour
     bool prevPlaying = false;
     Stage8DynamicFX dynamicFX;
     float auroraTime = 0f;
+    readonly Vector4[] rainLightPosArr = new Vector4[6];
+    readonly Vector4[] rainLightColArr = new Vector4[6];
+    readonly Vector4[] boltCloudDirArr = new Vector4[4];
 
     static readonly Vector3 NoonSunDir = new Vector3(0.79055f, 0.5225f, -0.3194f).normalized;
     static readonly Vector3 RainSunDir = new Vector3(0.42f, 0.56f, 0.71f).normalized;   // Godot (0.42,0.56,-0.71) -> Unity Z flipped
@@ -547,7 +550,7 @@ public class Stage8Controller : MonoBehaviour
                 ca.postExposure.Override(isAurora ? -0.04f : (isRain ? 0.04f : 0.0f));
                 ca.contrast.Override(optFilmicPost ? (isAurora ? 8f : (isRain ? 6f : 4f)) : 0f);
                 ca.saturation.Override(optFilmicPost ? (isAurora ? 0f : -4f) : -4f);
-                ca.colorFilter.Override(isAurora ? new Color(0.86f, 0.93f, 1.05f) : Color.white);
+                ca.colorFilter.Override(Color.white);
             }
             if (postVolume.sharedProfile.TryGet<Bloom>(out var bloom))
             {
@@ -724,6 +727,7 @@ public class Stage8Controller : MonoBehaviour
         var activeCam = GetActiveCamera();
         if (activeCam != null)
             Shader.SetGlobalVector("_Stage8ActiveCamPos", activeCam.transform.position);
+        PushRainDynamicLights(activeCam != null ? activeCam.transform.position : Vector3.zero);
 
         if (staticRainOcclusionTex != null)
         {
@@ -742,6 +746,42 @@ public class Stage8Controller : MonoBehaviour
             if (talusMaterial != null) talusMaterial.enableInstancing = true;
             if (microPebbleMaterial != null) microPebbleMaterial.enableInstancing = true;
         }
+    }
+
+    void PushRainDynamicLights(Vector3 camPos)
+    {
+        for (int i = 0; i < 6; i++)
+        {
+            rainLightPosArr[i] = Vector4.zero;
+            rainLightColArr[i] = Vector4.zero;
+        }
+        for (int i = 0; i < 4; i++)
+            boltCloudDirArr[i] = Vector4.zero;
+
+        if (currentState == "rain")
+        {
+            if (dynamicFX != null && dynamicFX.FireLight != null && dynamicFX.FireLight.enabled)
+            {
+                Vector3 fp = dynamicFX.FireLight.transform.position;
+                rainLightPosArr[0] = new Vector4(fp.x, fp.y, fp.z, 1f / 34f);
+                float fmul = 4.2f * Mathf.Clamp(dynamicFX.FireLight.intensity / 44f, 0.4f, 1.8f);
+                rainLightColArr[0] = new Vector4(1.0f * fmul, 0.42f * fmul, 0.07f * fmul, 0.72f);
+            }
+            if (lookdevEmissiveLight != null && lookdevEmissiveLight.enabled)
+            {
+                Vector3 bp = lookdevEmissiveLight.transform.position;
+                rainLightPosArr[1] = new Vector4(bp.x, bp.y, bp.z, 1f / 20f);
+                rainLightColArr[1] = new Vector4(2.8f, 1.95f, 0.65f, 0.65f);
+            }
+            if (dynamicFX != null)
+            {
+                dynamicFX.FillRainLights(rainLightPosArr, rainLightColArr);
+                dynamicFX.FillBoltCloudDirs(camPos, boltCloudDirArr);
+            }
+        }
+        Shader.SetGlobalVectorArray("_Stage8RainLightPos", rainLightPosArr);
+        Shader.SetGlobalVectorArray("_Stage8RainLightCol", rainLightColArr);
+        Shader.SetGlobalVectorArray("_Stage8BoltCloudDirs", boltCloudDirArr);
     }
 
     void Update()
