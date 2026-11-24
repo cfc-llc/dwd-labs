@@ -60,8 +60,8 @@ Material:
     - _IsLakeBed: 0
     - _LakeWaterY: -1.65
     m_Colors:
-    - _BaseColor: {r: 0.74, g: 0.38, b: 0.22, a: 1}
-    - _DeepSandColor: {r: 0.56, g: 0.25, b: 0.14, a: 1}
+    - _BaseColor: {r: 0.78, g: 0.29, b: 0.16, a: 1}
+    - _DeepSandColor: {r: 0.58, g: 0.19, b: 0.1, a: 1}
     - _LakeBedColor: {r: 0.36, g: 0.22, b: 0.15, a: 1}
     - _LitterColor: {r: 0.34, g: 0.24, b: 0.16, a: 1}
     - _MossColor: {r: 0.3, g: 0.36, b: 0.19, a: 1}

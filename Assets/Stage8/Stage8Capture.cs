@@ -40,6 +40,13 @@ public class Stage8Capture : MonoBehaviour
             return;
         }
 
+        if (HasArg(args, "-stage8Sr71Closeup"))
+        {
+            Debug.Log($"[Stage8Capture] Starting SR-71 close-up raindrop captures -> out={outDir}, {width}x{height}");
+            StartCoroutine(RunSr71Closeup(outDir, width, height));
+            return;
+        }
+
         string shotsRaw = GetArg(args, "-stage8Shots", "V1,V2,V3,V4");
         string statesRaw = GetArg(args, "-stage8States", "noon,rain,aurora");
         bool measureFps = GetArg(args, "-stage8Fps", "0") == "1";
@@ -420,14 +427,101 @@ public class Stage8Capture : MonoBehaviour
 
         WriteCaptureJson(Path.Combine(outDir, "diag_r7.json"), capturedFiles, new List<string>(), width, height);
         IsCapturing = false;
-        if (Application.isBatchMode)
-        {
 #if UNITY_EDITOR
+        if (Application.isBatchMode)
             UnityEditor.EditorApplication.Exit(0);
 #else
-            Application.Quit(0);
+        Application.Quit(0);
 #endif
+    }
+
+    IEnumerator RunSr71Closeup(string outDir, int width, int height)
+    {
+        IsCapturing = true;
+        Directory.CreateDirectory(outDir);
+        if (QualitySettings.names.Length > 1) QualitySettings.SetQualityLevel(1, true);
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = -1;
+        Application.runInBackground = true;
+        Screen.SetResolution(width, height, FullScreenMode.Windowed);
+
+        var ctrl = FindFirstObjectByType<Stage8Controller>();
+        var viewer = FindFirstObjectByType<Stage8Viewer>();
+        if (HasArg(Environment.GetCommandLineArgs(), "-stage8NoScgi") && ctrl != null)
+            ctrl.optSurfaceCacheGI = false;
+        if (viewer) viewer.hudVisible = false;
+
+        yield return null;
+        yield return null;
+
+        Camera freeCam = ctrl != null ? ctrl.freeCamera : null;
+        if (ctrl == null || freeCam == null || ctrl.HeroSR71 == null)
+        {
+            Debug.LogError("[Stage8Capture] Sr71Closeup missing Stage8Controller, freeCamera, or HeroSR71");
+#if UNITY_EDITOR
+            if (Application.isBatchMode)
+                UnityEditor.EditorApplication.Exit(2);
+#else
+            Application.Quit(2);
+#endif
+            yield break;
         }
+
+        Bounds canopyB = new Bounds(ctrl.HeroSR71.transform.position + Vector3.up * 2.5f, Vector3.one);
+        Bounds wingB = canopyB;
+        Bounds fuseB = canopyB;
+        foreach (var mr in ctrl.HeroSR71.GetComponentsInChildren<MeshRenderer>(true))
+        {
+            if (mr.gameObject.name.Contains("Canopy")) canopyB = mr.bounds;
+            else if (mr.gameObject.name.Contains("Wing")) wingB = mr.bounds;
+            else if (mr.gameObject.name.Contains("Fuselage")) fuseB = mr.bounds;
+        }
+        Vector3 fwd = canopyB.center - wingB.center;
+        fwd.y = 0f;
+        if (fwd.sqrMagnitude < 0.01f) fwd = ctrl.HeroSR71.transform.forward;
+        fwd.Normalize();
+        Vector3 right = Vector3.Cross(Vector3.up, fwd).normalized;
+
+        Vector3 closeLook = Vector3.Lerp(canopyB.center, wingB.center, 0.35f) + Vector3.up * 0.15f;
+        Vector3 closePos = canopyB.center + fwd * 3.8f + right * 5.2f + Vector3.up * 2.6f;
+
+        Vector3 tightLook = Vector3.Lerp(canopyB.center, fuseB.center, 0.25f) + Vector3.up * 0.2f;
+        Vector3 tightPos = canopyB.center + fwd * 2.2f + right * 2.9f + Vector3.up * 1.55f;
+
+        var shots = new (string file, string state, Vector3 pos, Vector3 look, float fov)[]
+        {
+            ("SR71_Close_noon.png",       "noon",       closePos, closeLook, 40f),
+            ("SR71_Close_rain.png",       "rain",       closePos, closeLook, 40f),
+            ("SR71_Close_rain_after.png", "rain_after", closePos, closeLook, 40f),
+            ("SR71_Tight_rain.png",       "rain",       tightPos, tightLook, 36f),
+            ("SR71_Tight_rain_after.png", "rain_after", tightPos, tightLook, 36f),
+        };
+
+        var capturedFiles = new List<string>();
+        foreach (var s in shots)
+        {
+            ctrl.SetState(s.state);
+            ctrl.SelectCamera(-1);
+            freeCam.fieldOfView = s.fov;
+            freeCam.transform.SetPositionAndRotation(s.pos, Quaternion.LookRotation((s.look - s.pos).normalized, Vector3.up));
+            for (int i = 0; i < 24; i++)
+                yield return null;
+
+            var img = CaptureCameraOrScreen(freeCam, width, height, ctrl);
+            File.WriteAllBytes(Path.Combine(outDir, s.file), img.EncodeToPNG());
+            capturedFiles.Add(s.file);
+            Debug.Log($"[Stage8Capture] Sr71Closeup saved {s.file}");
+            DestroyImmediate(img);
+        }
+
+        WriteCaptureJson(Path.Combine(outDir, "sr71_closeup.json"), capturedFiles, new List<string>(), width, height);
+        IsCapturing = false;
+#if UNITY_EDITOR
+        if (Application.isBatchMode)
+            UnityEditor.EditorApplication.Exit(0);
+#else
+        Application.Quit(0);
+#endif
     }
 
     public static int ShotToCamIndex(string shot)
@@ -489,7 +583,7 @@ public class Stage8Capture : MonoBehaviour
 
         string json = "{\n" +
             $"  \"engine\": \"Unity {Application.unityVersion}\",\n" +
-            $"  \"pipeline\": \"URP 17.6 ForwardPlus\",\n" +
+            $"  \"pipeline\": \"URP 17.7 ForwardPlus + SCGI\",\n" +
             $"  \"quality_level\": \"{(QualitySettings.GetQualityLevel() < QualitySettings.names.Length ? QualitySettings.names[QualitySettings.GetQualityLevel()] : "PC")}\",\n" +
             $"  \"resolution\": [{width}, {height}],\n" +
             $"  \"msaa\": {msaa},\n" +

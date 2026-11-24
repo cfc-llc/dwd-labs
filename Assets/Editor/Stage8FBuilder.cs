@@ -683,6 +683,7 @@ public static class Stage8FBuilder
         ctrl.stressTankMaterials = stressTankMats;
         ctrl.tankHeadlightMaterial = tankHeadMat;
         ctrl.lookdevEmissiveMaterial = lookdevEmMat;
+        ctrl.sr71Shader = Shader.Find("Stage8F/SR71");
 
         // Global Volume
         var volGo = new GameObject("GlobalVolume");
@@ -1581,8 +1582,8 @@ public static class Stage8FBuilder
         var terrainSh = Shader.Find("Stage8F/Terrain");
         void SetupTerrainMat(Material m, float isLakeBed)
         {
-            m.SetColor("_BaseColor", new Color(0.74f, 0.38f, 0.22f));
-            m.SetColor("_DeepSandColor", new Color(0.56f, 0.25f, 0.14f));
+            m.SetColor("_BaseColor", new Color(0.78f, 0.29f, 0.16f));
+            m.SetColor("_DeepSandColor", new Color(0.58f, 0.19f, 0.10f));
             m.SetColor("_LakeBedColor", new Color(0.36f, 0.22f, 0.15f));
             m.SetColor("_MossColor", new Color(0.30f, 0.36f, 0.19f));
             m.SetColor("_LitterColor", new Color(0.34f, 0.24f, 0.16f));
@@ -1630,7 +1631,7 @@ public static class Stage8FBuilder
         {
             m.SetColor("_BaseColor", new Color(0.46f, 0.44f, 0.42f));
             m.SetColor("_CurbColor", new Color(0.52f, 0.50f, 0.47f));
-            m.SetColor("_DriftSandColor", new Color(0.60f, 0.165f, 0.046f).gamma);
+            m.SetColor("_DriftSandColor", new Color(0.64f, 0.135f, 0.042f).gamma);
             m.SetFloat("_IsCurb", isCurb);
             m.SetTexture("_RoadSoilMask", G("road_soil_mask.png"));
             m.SetVector("_RoadSoilRect", roadRect);
@@ -1734,9 +1735,9 @@ public static class Stage8FBuilder
         rainCurtainMat = CreateOrUpdateMat("Mat_RainCurtain", Shader.Find("Stage8F/RainCurtain"), m =>
         {
             m.SetTexture("_MainTex", T("rain_curtain_streaks.png"));
-            m.SetColor("_Tint", new Color(0.68f, 0.75f, 0.84f, 0.30f));
+            m.SetColor("_Tint", new Color(0.68f, 0.75f, 0.84f, 0.36f));
         });
-        rainMistMat = CreateOrUpdateMat("Mat_RainMist", Shader.Find("Stage8F/RainMist"), m => m.SetColor("_Tint", new Color(0.72f, 0.78f, 0.84f, 0.24f)));
+        rainMistMat = CreateOrUpdateMat("Mat_RainMist", Shader.Find("Stage8F/RainMist"), m => m.SetColor("_Tint", new Color(0.72f, 0.78f, 0.84f, 0.32f)));
         cloudShadowMat = CreateOrUpdateMat("Mat_CloudShadow", Shader.Find("Stage8F/CloudShadow"), m => { });
 
         return dict;

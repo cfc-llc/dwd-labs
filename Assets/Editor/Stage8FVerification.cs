@@ -117,6 +117,7 @@ public static class Stage8FVerification
         // 4) Check Puddles, 499 stress slots (500 total), V1..V5 cameras, URP VolFog feature & Tonemapping
         var ctrl = UnityEngine.Object.FindFirstObjectByType<Stage8Controller>();
         Assert(ctrl != null && ctrl.sceneData != null, "Stage8Controller + Stage8FSceneData wired");
+        Assert(ctrl.sr71Shader != null && ctrl.sr71Shader.name == "Stage8F/SR71", "Stage8Controller sr71Shader wired to Stage8F/SR71");
         Assert(ctrl.sceneData.puddles.Length == 3, $"3 curated LowPoly puddles (count={ctrl.sceneData.puddles.Length})");
         Assert(ctrl.sceneData.stressTankMatrices.Length == 499, $"499 stress tank slots (500 total) (count={ctrl.sceneData.stressTankMatrices.Length})");
         Assert(ctrl.presetCameras != null && ctrl.presetCameras.Length == 5 && ctrl.presetCameras.All(c => c != null), "V1..V5 physical cameras present");
@@ -138,7 +139,7 @@ public static class Stage8FVerification
         Assert(!PlayerSettings.GetStaticBatchingForPlatform(BuildTarget.StandaloneWindows64),
                "Static Batching disabled on StandaloneWindows64 for Surface Cache GI");
 
-        foreach (string opaqueShader in new[] { "Stage8F/Terrain", "Stage8F/Rock", "Stage8F/Road", "Stage8F/Foliage", "Stage8F/Tank", "Stage8F/LookDev" })
+        foreach (string opaqueShader in new[] { "Stage8F/Terrain", "Stage8F/Rock", "Stage8F/Road", "Stage8F/Foliage", "Stage8F/Tank", "Stage8F/LookDev", "Stage8F/SR71" })
         {
             var sh = Shader.Find(opaqueShader);
             Assert(sh != null, $"Shader found: {opaqueShader}");
@@ -185,6 +186,15 @@ public static class Stage8FVerification
         // 2026-11-24 (Claude Opus 5.5 · claude.ai, J): with the SR-71 as hero vehicle the hidden tank's headlights must stay off.
         if (ctrl.HeroSR71 != null)
         {
+            int sr71WetMats = 0, gltfLeft = 0;
+            foreach (var r in ctrl.HeroSR71.GetComponentsInChildren<Renderer>(true))
+                foreach (var m in r.sharedMaterials)
+                {
+                    if (m == null || m.shader == null) continue;
+                    if (m.shader.name == "Stage8F/SR71") sr71WetMats++;
+                    if (m.shader.name.Contains("glTF-pbrMetallicRoughness")) gltfLeft++;
+                }
+            Assert(sr71WetMats >= 1 && gltfLeft == 0, $"SR-71 opaque materials upgraded to Stage8F/SR71 (count={sr71WetMats}, glTFLeft={gltfLeft})");
             Assert(ctrl.headlightLeft != null && !ctrl.headlightLeft.enabled && !ctrl.headlightRight.enabled && Shader.GetGlobalFloat("_Stage8MesopicFactor") > 0.5f, "Aurora: hidden tank headlights stay off with SR-71 hero; mesopic factor on");
             Assert(Stage8RainOccRuntime.LastMethod == "gpu" || Stage8RainOccRuntime.LastMethod == "physics", $"Runtime rain occlusion active (method={Stage8RainOccRuntime.LastMethod})");
             Assert(Stage8RainOccRuntime.SampleAO(ctrl.staticRainOcclusionTex, ctrl.HeroSR71.transform.position, 4f) > 0.3f, "Runtime rain occlusion shelters the ground under the SR-71");

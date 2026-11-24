@@ -4,6 +4,7 @@ Shader "Stage8F/LookDevGlass"
     {
         _Tint ("Glass Optical Tint", Color) = (0.88, 0.96, 0.96, 1)
         _IOR ("Index of Refraction", Range(1.1, 1.8)) = 1.52
+        _IsCanopyGlass ("Is Cockpit Canopy Glass", Float) = 0.0
     }
     SubShader
     {
@@ -30,6 +31,7 @@ Shader "Stage8F/LookDevGlass"
             CBUFFER_START(UnityPerMaterial)
                 float4 _Tint;
                 float _IOR;
+                float _IsCanopyGlass;
             CBUFFER_END
 
             struct Attributes
@@ -243,7 +245,7 @@ Shader "Stage8F/LookDevGlass"
                 {
                     float3 beadN;
                     float beadCoat;
-                    Stage8EvalRainBeads(posWS * 1.45, wn, _Stage8Wetness * closeDetail, _Stage8RainFlowTime, 1.0, beadMask, beadN, beadCoat);
+                    Stage8EvalRainBeads(posWS * 2.05, wn, _Stage8Wetness * closeDetail, _Stage8RainFlowTime, 1.25, beadMask, beadN, beadCoat);
                     litN = SafeNormalize(lerp(wn, beadN, beadMask));
                 }
 
@@ -252,33 +254,44 @@ Shader "Stage8F/LookDevGlass"
                 float R = max(length(pRel), 0.18);
                 float baseIor = max(_IOR, 1.15);
 
-                // Chromatic dispersion across RGB via 3 wavelength traces
-                float3 dirR, dirG, dirB;
-                float3 posR, posG, posB;
-                float3 intDirR, intDirG, intDirB;
-                float fIntR, fIntG, fIntB;
-                float lenR, lenG, lenB;
-                float tirR, tirG, tirB;
-
-                TraceCrystalRay(pRel, -viewDir, litN, R, baseIor - 0.024, dirR, posR, intDirR, fIntR, lenR, tirR);
-                TraceCrystalRay(pRel, -viewDir, litN, R, baseIor,         dirG, posG, intDirG, fIntG, lenG, tirG);
-                TraceCrystalRay(pRel, -viewDir, litN, R, baseIor + 0.030, dirB, posB, intDirB, fIntB, lenB, tirB);
-
-                float colR = SampleExitRadiance(centerWS, posR, dirR, viewDir, viewDist, screenUV).r;
-                float colG = SampleExitRadiance(centerWS, posG, dirG, viewDir, viewDist, screenUV).g;
-                float colB = SampleExitRadiance(centerWS, posB, dirB, viewDir, viewDist, screenUV).b;
-                float3 refrCol = float3(colR, colG, colB);
-
                 float nightIblScale = lerp(1.0, 0.58, _Stage8MesopicFactor);
+                float3 transmitCol;
+                if (_IsCanopyGlass > 0.5)
+                {
+                    // Clean smoked fighter canopy pane refraction (no prismatic crystal-ball RGB triangles)
+                    float3 nDiff = litN - wn;
+                    float2 refrUV = clamp(screenUV + float2(nDiff.x + litN.x * 0.015, nDiff.z - litN.y * 0.012) * lerp(0.025, 0.055, beadMask), float2(0.002, 0.002), float2(0.998, 0.998));
+                    float3 backScene = SampleSceneColor(refrUV);
+                    transmitCol = backScene * saturate(_Tint.rgb * 0.44);
+                }
+                else
+                {
+                    // Chromatic dispersion across RGB via 3 wavelength traces
+                    float3 dirR, dirG, dirB;
+                    float3 posR, posG, posB;
+                    float3 intDirR, intDirG, intDirB;
+                    float fIntR, fIntG, fIntB;
+                    float lenR, lenG, lenB;
+                    float tirR, tirG, tirB;
 
-                // Internal back-face Fresnel reflection adds genuine double-image jewel depth inside crystal facets
-                float3 intRefl = (float3)GlossyEnvironmentReflection((half3)intDirG, 0.025h, 1.0h) * nightIblScale;
-                refrCol = lerp(refrCol, intRefl * 0.92, fIntG * 0.65 * (1.0 - tirG * 0.5));
+                    TraceCrystalRay(pRel, -viewDir, litN, R, baseIor - 0.024, dirR, posR, intDirR, fIntR, lenR, tirR);
+                    TraceCrystalRay(pRel, -viewDir, litN, R, baseIor,         dirG, posG, intDirG, fIntG, lenG, tirG);
+                    TraceCrystalRay(pRel, -viewDir, litN, R, baseIor + 0.030, dirB, posB, intDirB, fIntB, lenB, tirB);
 
-                // Beer-Lambert optical thickness absorption through crystal body
-                float normDepth = lenG / R;
-                float3 absorbSigma = max(float3(0.18, 0.06, 0.05), (1.0 - _Tint.rgb) * 1.45);
-                float3 transmitCol = refrCol * exp(-normDepth * absorbSigma * 0.65);
+                    float colR = SampleExitRadiance(centerWS, posR, dirR, viewDir, viewDist, screenUV).r;
+                    float colG = SampleExitRadiance(centerWS, posG, dirG, viewDir, viewDist, screenUV).g;
+                    float colB = SampleExitRadiance(centerWS, posB, dirB, viewDir, viewDist, screenUV).b;
+                    float3 refrCol = float3(colR, colG, colB);
+
+                    // Internal back-face Fresnel reflection adds genuine double-image jewel depth inside crystal facets
+                    float3 intRefl = (float3)GlossyEnvironmentReflection((half3)intDirG, 0.025h, 1.0h) * nightIblScale;
+                    refrCol = lerp(refrCol, intRefl * 0.92, fIntG * 0.65 * (1.0 - tirG * 0.5));
+
+                    // Beer-Lambert optical thickness absorption through crystal body
+                    float normDepth = lenG / R;
+                    float3 absorbSigma = max(float3(0.18, 0.06, 0.05), (1.0 - _Tint.rgb) * 1.45);
+                    transmitCol = refrCol * exp(-normDepth * absorbSigma * 0.65);
+                }
 
                 // Crisp front dielectric Fresnel + environment reflection + direct light specular
                 float f0 = pow((baseIor - 1.0) / (baseIor + 1.0), 2.0);
@@ -313,7 +326,7 @@ Shader "Stage8F/LookDevGlass"
                 LIGHT_LOOP_END
                 #endif
 
-                float reflBlend = saturate(fresnel * 0.92 + beadMask * 0.12);
+                float reflBlend = saturate(fresnel * 0.92 + beadMask * 0.22);
                 float3 col = lerp(transmitCol, (float3)envCol, reflBlend) + specCol;
                 return half4(max(col, 0.0), 1.0h);
             }

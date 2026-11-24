@@ -42,6 +42,7 @@ public class Stage8Controller : MonoBehaviour
     public GameObject rainParticlesGo;
     public GameObject rainSplashesGo;
     public GameObject rainCurtainsGo;
+    public Shader sr71Shader;
 
     [Header("Cameras")]
     public Camera[] presetCameras; // 0..4 => V1..V5
@@ -131,19 +132,123 @@ public class Stage8Controller : MonoBehaviour
         if (glassSrc != null)
         {
             glass = new Material(glassSrc) { name = "Mat_SR71_CanopyGlass_Unity" };
-            if (glass.HasProperty("_Tint")) glass.SetColor("_Tint", new Color(0.62f, 0.72f, 0.80f));
+            if (glass.HasProperty("_Tint")) glass.SetColor("_Tint", new Color(0.46f, 0.54f, 0.62f));
+            if (glass.HasProperty("_IsCanopyGlass")) glass.SetFloat("_IsCanopyGlass", 1f);
         }
+
+        Shader srSh = sr71Shader != null ? sr71Shader : Shader.Find("Stage8F/SR71");
+        var srMatCache = new System.Collections.Generic.Dictionary<string, Material>();
+        Material ConvertSr71OpaqueMat(Material src)
+        {
+            string mName = src != null ? src.name : "Mat_SR71_Body";
+            if (srMatCache.TryGetValue(mName, out var cached)) return cached;
+
+            var m = new Material(srSh) { name = mName + "_Stage8F" };
+            Color fallbackLin = new Color(0.00657f, 0.00694f, 0.00826f);
+            float fallbackMet = 0.12f;
+            float fallbackRgh = 0.62f;
+            Color fallbackEmLin = Color.black;
+            float fallbackEmEnergy = 0f;
+            float wetEn = 1f;
+
+            if (mName.Contains("CockpitInterior"))
+            {
+                fallbackLin = new Color(0.0100f, 0.0100f, 0.0116f);
+                fallbackMet = 0f; fallbackRgh = 0.80f; wetEn = 0f;
+            }
+            else if (mName.Contains("GearMetal"))
+            {
+                fallbackLin = new Color(0.1473f, 0.1549f, 0.1626f);
+                fallbackMet = 0.65f; fallbackRgh = 0.45f;
+            }
+            else if (mName.Contains("Tire"))
+            {
+                fallbackLin = new Color(0.00394f, 0.00394f, 0.00394f);
+                fallbackMet = 0f; fallbackRgh = 0.90f;
+            }
+            else if (mName.Contains("MarkingRed"))
+            {
+                fallbackLin = new Color(0.3424f, 0.00719f, 0.00490f);
+                fallbackMet = 0f; fallbackRgh = 0.70f;
+            }
+            else if (mName.Contains("DuctMetal"))
+            {
+                fallbackLin = new Color(0.00854f, 0.00785f, 0.00719f);
+                fallbackMet = 0.75f; fallbackRgh = 0.42f;
+            }
+            else if (mName.Contains("NavRed"))
+            {
+                fallbackLin = new Color(0.80f, 0.05f, 0.04f);
+                fallbackMet = 0f; fallbackRgh = 0.35f;
+                fallbackEmLin = new Color(1.0f, 0.05f, 0.03f);
+                fallbackEmEnergy = 1.5f;
+            }
+            else if (mName.Contains("NavGreen"))
+            {
+                fallbackLin = new Color(0.05f, 0.70f, 0.20f);
+                fallbackMet = 0f; fallbackRgh = 0.35f;
+                fallbackEmLin = new Color(0.05f, 1.0f, 0.25f);
+                fallbackEmEnergy = 1.5f;
+            }
+            else if (mName.Contains("NavWhite"))
+            {
+                fallbackLin = new Color(0.90f, 0.90f, 0.90f);
+                fallbackMet = 0f; fallbackRgh = 0.35f;
+                fallbackEmLin = new Color(1.0f, 0.97f, 0.90f);
+                fallbackEmEnergy = 1.5f;
+            }
+
+            Color baseCol = (src != null && src.HasProperty("baseColorFactor")) ? src.GetColor("baseColorFactor") : fallbackLin.gamma;
+            float met = (src != null && src.HasProperty("metallicFactor")) ? src.GetFloat("metallicFactor") : fallbackMet;
+            float rgh = (src != null && src.HasProperty("roughnessFactor")) ? src.GetFloat("roughnessFactor") : fallbackRgh;
+            Color emCol = fallbackEmLin;
+            float emEnergy = fallbackEmEnergy;
+            if (src != null && src.HasProperty("emissiveFactor"))
+            {
+                Color srcEm = src.GetColor("emissiveFactor");
+                if (srcEm.maxColorComponent > 0.01f)
+                {
+                    emCol = srcEm;
+                    emEnergy = 1.0f;
+                }
+            }
+
+            m.SetColor("_BaseColor", baseCol);
+            m.SetFloat("_Metallic", met);
+            m.SetFloat("_Roughness", Mathf.Clamp(rgh, 0.02f, 1.0f));
+            m.SetColor("_EmissionColor", emCol);
+            m.SetFloat("_EmissionEnergy", emEnergy);
+            m.SetFloat("_WetEnabled", wetEn);
+            m.SetFloat("_BeadScale", 1.85f);
+            if (emEnergy > 0.01f && emCol.maxColorComponent > 0.01f)
+                m.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeIndirectEmission;
+
+            srMatCache[mName] = m;
+            return m;
+        }
+
+        int upgradedCount = 0;
         foreach (var r in sr71Instance.GetComponentsInChildren<Renderer>(true))
         {
             r.shadowCastingMode = ShadowCastingMode.On;
-            if (glass != null)
+            var mats = r.sharedMaterials;
+            bool changed = false;
+            for (int i = 0; i < mats.Length; i++)
             {
-                var mats = r.sharedMaterials;
-                bool changed = false;
-                for (int i = 0; i < mats.Length; i++)
-                    if (mats[i] != null && mats[i].name.StartsWith("Mat_SR71_CanopyGlass")) { mats[i] = glass; changed = true; }
-                if (changed) r.sharedMaterials = mats;
+                var cur = mats[i];
+                if (cur == null) continue;
+                if (cur.name.StartsWith("Mat_SR71_CanopyGlass"))
+                {
+                    if (glass != null) { mats[i] = glass; changed = true; }
+                }
+                else if (srSh != null)
+                {
+                    mats[i] = ConvertSr71OpaqueMat(cur);
+                    changed = true;
+                    upgradedCount++;
+                }
             }
+            if (changed) r.sharedMaterials = mats;
             bool isGlass = false;
             foreach (var m in r.sharedMaterials)
             {
@@ -160,7 +265,7 @@ public class Stage8Controller : MonoBehaviour
             if (mf.sharedMesh == null || mf.GetComponent<Collider>() != null) continue;
             try { mf.gameObject.AddComponent<MeshCollider>().sharedMesh = mf.sharedMesh; } catch (Exception) { }
         }
-        Debug.Log($"[Stage8] SR-71 installed at {pos} yaw {SR71YawUnity} (glass={(glass != null ? glassSrc.shader.name : "glTFast")})");
+        Debug.Log($"[Stage8] SR-71 installed at {pos} yaw {SR71YawUnity} (glass={(glass != null ? glassSrc.shader.name : "glTFast")}, opaque={upgradedCount}x {(srSh ? srSh.name : "glTFast")})");
     }
 
     // 2026-11-24 (Claude Opus 5.5 · claude.ai, J: make it real-time like Godot): the rain-occlusion map is rebuilt
@@ -490,12 +595,12 @@ public class Stage8Controller : MonoBehaviour
         Shader.SetGlobalFloat("_Stage8VolFogEnabled", 1f);
         if (isRain)
         {
-            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00055f * heavy, 560f, 0.48f, steps));
-            Shader.SetGlobalVector("_Stage8VolFogColor", LinFog(0.42f, 0.48f, 0.56f, 1.10f * heavy));
-            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00062f * heavy, 10.0f, -1.65f, 160f));
-            Shader.SetGlobalVector("_Stage8GroundFogColor", LinFog(0.30f, 0.35f, 0.42f, 0.30f * heavy));
-            Shader.SetGlobalVector("_Stage8DepthFogParams", new Vector4(0.00110f * heavy, 140f, 0f, 1.0f));
-            Shader.SetGlobalVector("_Stage8DepthFogColor", new Vector4(0.28f, 0.33f, 0.39f, 0.42f * heavy));
+            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00105f * heavy, 560f, 0.50f, steps));
+            Shader.SetGlobalVector("_Stage8VolFogColor", new Vector4(0.24f, 0.29f, 0.36f, 1.25f * heavy));
+            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00115f * heavy, 15.0f, -1.65f, 120f));
+            Shader.SetGlobalVector("_Stage8GroundFogColor", new Vector4(0.22f, 0.26f, 0.32f, 0.42f * heavy));
+            Shader.SetGlobalVector("_Stage8DepthFogParams", new Vector4(0.00165f * heavy, 72f, 0f, 1.0f));
+            Shader.SetGlobalVector("_Stage8DepthFogColor", new Vector4(0.28f, 0.33f, 0.39f, 0.54f * heavy));
             Shader.SetGlobalVector("_Stage8HorizonFogColor", new Vector4(0.28f, 0.33f, 0.39f, 1.0f)); // Matches EvalSkyRain linear horizonMist
         }
         else if (isAurora)

@@ -26,6 +26,7 @@ Material:
     m_Ints: []
     m_Floats:
     - _IOR: 1.52
+    - _IsCanopyGlass: 0
     m_Colors:
     - _Tint: {r: 0.88, g: 0.96, b: 0.96, a: 1}
   m_BuildTextureStacks: []

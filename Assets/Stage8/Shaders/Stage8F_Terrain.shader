@@ -177,12 +177,12 @@ Shader "Stage8F/Terrain"
 
             // 1. Dual Far/Near Monument Valley terracotta sand (Far Macro Color+Normals <-> Near Ripples+Faceted Micro)
             float3 vtxSand = (dot(input.color0.rgb, 1.0) > 0.02) ? input.color0.rgb : _BaseColor.rgb;
-            float3 baseSand = vtxSand * float3(1.02, 0.96, 0.92);
+            float3 baseSand = vtxSand * float3(1.13, 0.78, 0.73);
             float soilMacro = PcgNoise2(xz * 0.014 + float2(4.2, -1.7));
             float soilMed = PcgNoise2(xz * 0.048 - float2(2.3, 6.1));
             float soilT = soilMacro * 0.65 + soilMed * 0.35;
-            float3 ochreVar = baseSand * float3(1.08, 1.03, 0.94);
-            float3 siennaVar = baseSand * float3(0.90, 0.84, 0.80);
+            float3 ochreVar = baseSand * float3(1.09, 0.94, 0.87);
+            float3 siennaVar = baseSand * float3(0.92, 0.78, 0.74);
             float3 sandCol = lerp(siennaVar, ochreVar, smoothstep(0.22, 0.78, soilT));
 
             float effLakebed = _IsLakeBed * (1.0 - smoothstep(-1.75, -0.95, posWS.y));
@@ -201,8 +201,8 @@ Shader "Stage8F/Terrain"
             float macPatch = PcgNoise2(wXZ * 0.022 + float2(-6.3, 3.8)) * 0.62 + PcgNoise2(wXZ * 0.052 - float2(1.9, 7.2)) * 0.38;
             float3 patMac = SAMPLE_TEXTURE2D(_SandPatinaTex, sampler_SandPatinaTex, xz * 0.011 + macroWarp * 0.22).rgb / 0.90;
             float3 patMacBoost = clamp(1.0 + (patMac - 1.0) * 2.2, 0.76, 1.18);
-            float3 deepRust = baseSand * float3(0.76, 0.63, 0.58);
-            float3 paleOchre = baseSand * float3(1.20, 1.13, 1.00);
+            float3 deepRust = baseSand * float3(0.81, 0.58, 0.52);
+            float3 paleOchre = baseSand * float3(1.18, 0.96, 0.86);
             float3 macroSandCol = lerp(deepRust, paleOchre, smoothstep(0.18, 0.82, macBand * 0.58 + macPatch * 0.42))
                                 * lerp(float3(1.0, 1.0, 1.0), patMacBoost, 0.65);
             sandCol = lerp(sandCol, macroSandCol, lerp(0.42, 0.92, farW) * (1.0 - effLakebed * 0.65));
