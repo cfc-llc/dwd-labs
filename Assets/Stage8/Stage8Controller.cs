@@ -35,6 +35,7 @@ public class Stage8Controller : MonoBehaviour
     public Light lookdevEmissiveLight;
     public Material lookdevEmissiveMaterial;
     public ReflectionProbe lookdevReflectionProbe;
+    public ReflectionProbe globalSkyProbe;
     public Camera planarReflCam;
     public Texture2D staticRainOcclusionTex;
     public GameObject cloudShadowCanopy;
@@ -206,8 +207,8 @@ public class Stage8Controller : MonoBehaviour
         if (rippleTime < 0.01f && isRain) rippleTime = 2.4f;
 
         Vector3 sunDir = isRain ? RainSunDir : (isAurora ? AuroraSunDir : NoonSunDir);
-        Color sunCol = isRain ? new Color(0.86f, 0.91f, 0.98f) : (isAurora ? new Color(0.52f, 0.74f, 0.98f) : new Color(1.0f, 0.94f, 0.84f));
-        float sunEnergy = isRain ? 0.42f : (isAurora ? 0.12f : 3.65f);
+        Color sunCol = isRain ? new Color(0.86f, 0.91f, 0.98f) : (isAurora ? new Color(0.52f, 0.74f, 0.98f) : new Color(1.0f, 0.95f, 0.87f));
+        float sunEnergy = isRain ? 0.88f : (isAurora ? 0.16f : 3.20f);
 
         if (sunLight != null)
         {
@@ -216,28 +217,7 @@ public class Stage8Controller : MonoBehaviour
             sunLight.intensity = sunEnergy;
             sunLight.shadowBias = 0.025f;
             sunLight.shadowNormalBias = 0.0f;
-            sunLight.shadowStrength = isRain ? 0.32f : (isAurora ? 0.18f : 1.0f);
-        }
-
-        // Environment Ambient SH gradient matched to sky mood
-        RenderSettings.ambientMode = AmbientMode.Trilight;
-        if (isRain)
-        {
-            RenderSettings.ambientSkyColor = new Color(0.34f, 0.39f, 0.46f) * 1.12f;
-            RenderSettings.ambientEquatorColor = new Color(0.28f, 0.31f, 0.36f) * 1.02f;
-            RenderSettings.ambientGroundColor = new Color(0.20f, 0.18f, 0.17f) * 0.95f;
-        }
-        else if (isAurora)
-        {
-            RenderSettings.ambientSkyColor = new Color(0.065f, 0.145f, 0.205f) * 1.05f;
-            RenderSettings.ambientEquatorColor = new Color(0.042f, 0.088f, 0.135f) * 0.95f;
-            RenderSettings.ambientGroundColor = new Color(0.046f, 0.036f, 0.052f) * 0.82f;
-        }
-        else
-        {
-            RenderSettings.ambientSkyColor = new Color(0.36f, 0.56f, 0.88f) * 0.88f;
-            RenderSettings.ambientEquatorColor = new Color(0.68f, 0.58f, 0.48f) * 0.82f;
-            RenderSettings.ambientGroundColor = new Color(0.50f, 0.30f, 0.19f) * 0.75f;
+            sunLight.shadowStrength = isRain ? 0.28f : (isAurora ? 0.16f : 1.0f);
         }
 
         if (skyboxMaterial != null)
@@ -250,34 +230,40 @@ public class Stage8Controller : MonoBehaviour
                 skyboxMaterial.SetColor("_SkyGround", new Color(0.18f, 0.21f, 0.26f));
                 skyboxMaterial.SetFloat("_CloudCoverage", 0.88f);
                 skyboxMaterial.SetFloat("_AuroraIntensity", 0.0f);
-                skyboxMaterial.SetFloat("_SunDiscStrength", 0.0f); // No sun disc in rain reflection
-                skyboxMaterial.SetFloat("_SkyExposure", 1.05f);
+                skyboxMaterial.SetFloat("_SunDiscStrength", 0.0f);
+                skyboxMaterial.SetFloat("_SkyExposure", 1.0f);
             }
             else if (isAurora)
             {
-                skyboxMaterial.SetColor("_SkyZenith", new Color(0.005f, 0.012f, 0.038f));
-                skyboxMaterial.SetColor("_SkyMid", new Color(0.014f, 0.035f, 0.088f));
-                skyboxMaterial.SetColor("_SkyHorizon", new Color(0.028f, 0.066f, 0.138f));
+                skyboxMaterial.SetColor("_SkyZenith", new Color(0.005f, 0.012f, 0.036f));
+                skyboxMaterial.SetColor("_SkyMid", new Color(0.014f, 0.034f, 0.082f));
+                skyboxMaterial.SetColor("_SkyHorizon", new Color(0.028f, 0.064f, 0.132f));
                 skyboxMaterial.SetColor("_SkyGround", new Color(0.04f, 0.05f, 0.09f));
                 skyboxMaterial.SetFloat("_CloudCoverage", 0.0f);
-                skyboxMaterial.SetFloat("_AuroraIntensity", 1.35f);
+                skyboxMaterial.SetFloat("_AuroraIntensity", 1.0f);
                 skyboxMaterial.SetFloat("_SunDiscStrength", 0.0f);
-                skyboxMaterial.SetFloat("_SkyExposure", 0.92f);
+                skyboxMaterial.SetFloat("_SkyExposure", 1.0f);
             }
             else
             {
-                skyboxMaterial.SetColor("_SkyZenith", new Color(0.06f, 0.25f, 0.68f));
-                skyboxMaterial.SetColor("_SkyMid", new Color(0.16f, 0.44f, 0.86f));
-                skyboxMaterial.SetColor("_SkyHorizon", new Color(0.58f, 0.78f, 0.96f));
-                skyboxMaterial.SetColor("_SkyGround", new Color(0.48f, 0.38f, 0.29f));
-                skyboxMaterial.SetFloat("_CloudCoverage", 0.34f);
+                skyboxMaterial.SetColor("_SkyZenith", new Color(0.04f, 0.24f, 0.65f));
+                skyboxMaterial.SetColor("_SkyMid", new Color(0.14f, 0.46f, 0.86f));
+                skyboxMaterial.SetColor("_SkyHorizon", new Color(0.58f, 0.80f, 0.96f));
+                skyboxMaterial.SetColor("_SkyGround", new Color(0.24f, 0.22f, 0.20f));
+                skyboxMaterial.SetFloat("_CloudCoverage", 0.22f);
                 skyboxMaterial.SetFloat("_AuroraIntensity", 0.0f);
                 skyboxMaterial.SetFloat("_SunDiscStrength", 1.0f);
-                skyboxMaterial.SetFloat("_SkyExposure", 1.05f);
+                skyboxMaterial.SetFloat("_SkyExposure", 1.0f);
             }
         }
 
-        // Volume Post Processing (Neutral vs ACES Film Toggle [C] & Exposure)
+        // Physical Skybox Ambient SH & Reflection IBL driven directly by current weather sky
+        RenderSettings.ambientMode = AmbientMode.Skybox;
+        RenderSettings.defaultReflectionMode = DefaultReflectionMode.Skybox;
+        RenderSettings.ambientIntensity = isAurora ? 0.78f : (isRain ? 1.08f : 0.78f);
+        RenderSettings.reflectionIntensity = isRain ? 1.25f : 1.0f;
+
+        // Volume Post Processing (Neutral Tonemapping + Exposure matched to Godot v13r1301)
         if (postVolume != null && postVolume.sharedProfile != null)
         {
             if (postVolume.sharedProfile.TryGet<Tonemapping>(out var tm))
@@ -288,42 +274,43 @@ public class Stage8Controller : MonoBehaviour
             if (postVolume.sharedProfile.TryGet<ColorAdjustments>(out var ca))
             {
                 ca.active = true;
-                ca.postExposure.Override(isAurora ? -0.10f : (isRain ? 0.06f : 0.16f));
-                ca.contrast.Override(optFilmicPost ? 8f : 0f);
+                ca.postExposure.Override(isAurora ? -0.08f : (isRain ? 0.08f : 0.08f));
+                ca.contrast.Override(optFilmicPost ? 14f : 0f);
                 ca.saturation.Override(optFilmicPost ? 6f : 0f);
             }
             if (postVolume.sharedProfile.TryGet<Bloom>(out var bloom))
             {
                 bloom.active = optFilmicPost;
-                bloom.threshold.Override(isAurora ? 0.85f : (isRain ? 1.15f : 1.16f));
-                bloom.intensity.Override(isAurora ? 0.22f : (isRain ? 0.10f : 0.12f));
-                bloom.scatter.Override(0.58f);
+                bloom.threshold.Override(isAurora ? 0.88f : (isRain ? 1.15f : 1.18f));
+                bloom.intensity.Override(isAurora ? 0.34f : (isRain ? 0.16f : 0.14f));
+                bloom.scatter.Override(0.62f);
             }
         }
 
-        // Night Lights (Aurora Tank SpotLights & LookDev Emissive)
-        float nightStrength = isAurora ? 1.45f : 0.0f;
+        // Night Lights (Aurora Tank SpotLights & Soft-Shadow LookDev Emissive)
+        float nightStrength = isAurora ? 1.65f : 0.0f;
         if (headlightLeft != null)
         {
             headlightLeft.enabled = isAurora;
-            headlightLeft.range = 88f;
-            headlightLeft.intensity = isAurora ? 74f : 0f;
+            headlightLeft.range = 95f;
+            headlightLeft.intensity = isAurora ? 380f : 0f;
         }
         if (headlightRight != null)
         {
             headlightRight.enabled = isAurora;
-            headlightRight.range = 88f;
-            headlightRight.intensity = isAurora ? 74f : 0f;
+            headlightRight.range = 95f;
+            headlightRight.intensity = isAurora ? 380f : 0f;
         }
         if (tankHeadlightMaterial != null)
-            tankHeadlightMaterial.SetFloat("_EmissiveStrength", isAurora ? 12.0f : 1.1f);
+            tankHeadlightMaterial.SetFloat("_EmissiveStrength", isAurora ? 14.0f : 1.1f);
         if (lookdevEmissiveMaterial != null)
-            lookdevEmissiveMaterial.SetFloat("_EmissionEnergy", isAurora ? 9.5f : (isRain ? 1.1f : 4.2f));
+            lookdevEmissiveMaterial.SetFloat("_EmissionEnergy", isAurora ? 11.0f : (isRain ? 1.4f : 0.5f));
         if (lookdevEmissiveLight != null)
         {
             lookdevEmissiveLight.enabled = true;
             lookdevEmissiveLight.color = new Color(1.0f, 0.74f, 0.34f);
-            lookdevEmissiveLight.intensity = isAurora ? 6.5f : (isRain ? 1.1f : 0.4f);
+            lookdevEmissiveLight.intensity = isAurora ? 28f : (isRain ? 1.5f : 0.25f);
+            lookdevEmissiveLight.range = 18f;
         }
 
         // Weather Particles / Canopies
@@ -340,34 +327,45 @@ public class Stage8Controller : MonoBehaviour
         }
 
         // Procedural cloud coverage & storm break globals
-        Shader.SetGlobalFloat("_Stage8CloudCoverage", isRain ? 0.88f : (isAurora ? 0.0f : 0.18f));
+        Shader.SetGlobalFloat("_Stage8CloudCoverage", isRain ? 0.88f : (isAurora ? 0.0f : 0.22f));
         Shader.SetGlobalFloat("_Stage8CloudBreakStrength", isRain ? 1.0f : 0.0f);
         Shader.SetGlobalVector("_Stage8CloudBreakCenterXZ", new Vector4(115f, 230f, 125f, 0f));
 
-        // Volumetric Fog Shader Globals (RenderGraph Half-Res Raymarch)
+        // Volumetric & Rayleigh Depth Fog Shader Globals (convert sRGB Godot colors -> Linear for shader SetGlobalVector!)
+        static Vector4 LinFog(float r, float g, float b, float a)
+        {
+            Color c = new Color(r, g, b).linear;
+            return new Vector4(c.r, c.g, c.b, a);
+        }
         float heavy = optHeavyAtmos ? 1.0f : 0.42f;
         int steps = qualityIndex >= 2 ? 22 : (qualityIndex == 1 ? 16 : 10);
         Shader.SetGlobalFloat("_Stage8VolFogEnabled", 1f);
         if (isRain)
         {
-            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00050f * heavy, 520f, 0.48f, steps));
-            Shader.SetGlobalVector("_Stage8VolFogColor", new Vector4(0.32f, 0.38f, 0.45f, 1.35f * heavy));
-            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00058f * heavy, 10.0f, -1.65f, 165f));
-            Shader.SetGlobalVector("_Stage8GroundFogColor", new Vector4(0.28f, 0.34f, 0.41f, 0.40f));
+            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00055f * heavy, 480f, 0.48f, steps));
+            Shader.SetGlobalVector("_Stage8VolFogColor", LinFog(0.42f, 0.48f, 0.56f, 1.25f * heavy));
+            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00065f * heavy, 10.0f, -1.65f, 160f));
+            Shader.SetGlobalVector("_Stage8GroundFogColor", LinFog(0.30f, 0.35f, 0.42f, 0.30f * heavy));
+            Shader.SetGlobalVector("_Stage8DepthFogParams", new Vector4(0.00105f * heavy, 140f, 0f, 1.0f));
+            Shader.SetGlobalVector("_Stage8DepthFogColor", LinFog(0.34f, 0.39f, 0.45f, 0.28f * heavy));
         }
         else if (isAurora)
         {
-            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00032f * heavy, 520f, 0.42f, steps));
-            Shader.SetGlobalVector("_Stage8VolFogColor", new Vector4(0.042f, 0.105f, 0.185f, 0.45f));
-            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00046f * heavy, 14.0f, -1.65f, 195f));
-            Shader.SetGlobalVector("_Stage8GroundFogColor", new Vector4(0.065f, 0.145f, 0.225f, 0.20f));
+            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00022f * heavy, 520f, 0.42f, steps));
+            Shader.SetGlobalVector("_Stage8VolFogColor", LinFog(0.055f, 0.115f, 0.22f, 0.40f));
+            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00034f * heavy, 14.0f, -1.65f, 200f));
+            Shader.SetGlobalVector("_Stage8GroundFogColor", LinFog(0.08f, 0.16f, 0.24f, 0.14f));
+            Shader.SetGlobalVector("_Stage8DepthFogParams", new Vector4(0.00020f, 200f, 0f, 1.0f));
+            Shader.SetGlobalVector("_Stage8DepthFogColor", LinFog(0.055f, 0.115f, 0.22f, 0.14f));
         }
         else
         {
             Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00018f * heavy, 700f, 0.45f, steps));
-            Shader.SetGlobalVector("_Stage8VolFogColor", new Vector4(0.46f, 0.72f, 0.99f, 1.35f * heavy));
-            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00022f * heavy, 5.5f, -1.65f, 245f));
-            Shader.SetGlobalVector("_Stage8GroundFogColor", new Vector4(0.84f, 0.78f, 0.70f, 0.16f));
+            Shader.SetGlobalVector("_Stage8VolFogColor", LinFog(0.76f, 0.86f, 0.96f, 1.25f * heavy));
+            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00038f * heavy, 5.5f, -1.65f, 245f));
+            Shader.SetGlobalVector("_Stage8GroundFogColor", LinFog(0.82f, 0.85f, 0.88f, 0.0f));
+            Shader.SetGlobalVector("_Stage8DepthFogParams", new Vector4(0.68f * (optHeavyAtmos ? 1f : 0.35f), 245f, 1080f, 1.15f));
+            Shader.SetGlobalVector("_Stage8DepthFogColor", LinFog(0.46f, 0.72f, 0.99f, 0.0f));
         }
 
         Vector3 hlL = headlightLeft ? headlightLeft.transform.position : new Vector3(8.5f, 1.2f, -49.8f);
@@ -381,10 +379,11 @@ public class Stage8Controller : MonoBehaviour
 
         PushShaderGlobals();
 
-        if (forceProbeUpdate && lookdevReflectionProbe != null)
+        DynamicGI.UpdateEnvironment();
+        if (forceProbeUpdate)
         {
-            DynamicGI.UpdateEnvironment();
-            lookdevReflectionProbe.RenderProbe();
+            if (globalSkyProbe != null) globalSkyProbe.RenderProbe();
+            if (lookdevReflectionProbe != null) lookdevReflectionProbe.RenderProbe();
         }
     }
 
@@ -401,6 +400,11 @@ public class Stage8Controller : MonoBehaviour
         Shader.SetGlobalFloat("_Stage8RippleTime", rippleTime);
         Shader.SetGlobalFloat("_Stage8RainMotionActive", rainMoving ? 1f : 0f);
         Shader.SetGlobalFloat("_Stage8MesopicFactor", currentMesopic);
+        Shader.SetGlobalFloat("_Stage8SunSpecularScale", currentState == "aurora" ? 0.20f : (currentState == "rain" ? 0.08f : 1.0f));
+        Shader.SetGlobalVector("_Stage8TankBasePosWS", tankRoot ? (Vector4)tankRoot.transform.position : new Vector4(8.5f, 0.39f, -49.8f, 1f));
+        Shader.SetGlobalVector("_Stage8RainDirWorld", RainFallDir);
+        Shader.SetGlobalFloat("_Stage8PuddleTime", rainFlowTime);
+        Shader.SetGlobalFloat("_Stage8MicroNormalStrength", 1.0f);
         Shader.SetGlobalFloat("_Stage8OptMicroOptics", optMicroOptics ? 1f : 0f);
         Shader.SetGlobalFloat("_Stage8OptSeamBevel", optSeamBevel ? 1f : 0f);
         Shader.SetGlobalFloat("_Stage8OptHeavyAtmos", optHeavyAtmos ? 1f : 0f);

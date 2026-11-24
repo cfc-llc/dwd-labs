@@ -93,12 +93,36 @@ Shader "Stage8F/Road"
             float isOuterCurb = _IsCurb * smoothstep(0.42, 0.76, rsm.a);
             float interiorFlatten = _IsCurb * (1.0 - smoothstep(0.42, 0.76, rsm.a));
             wn = normalize(lerp(wn, float3(0.0, 1.0, 0.0), interiorFlatten * 0.92));
-            float aggNoise = Stage8Fbm3(posWS.xz * 0.45);
-            float rf1, rf2;
-            float2 rCell;
-            Stage8Voronoi(posWS.xz * 0.65, 29u, rf1, rf2, rCell);
-            float3 baseConcrete = lerp(_BaseColor.rgb, _CurbColor.rgb, isOuterCurb);
-            baseConcrete *= lerp(0.92, 1.08, aggNoise) * lerp(0.94, 1.06, rCell.x);
+
+            // 1. 5-tap Rain Occlusion + Sky Hemisphere AO + Partial-Lane Water Film & Sand Drifts (Godot v13r1301 parity)
+            float rainOcc, skyAO;
+            Stage8SampleRainOccAndSkyAO(posWS, rainOcc, skyAO);
+            float3 rIn = SafeNormalize(_Stage8RainDirWorld);
+            float faceToRain = smoothstep(-0.08, 0.42, dot(wn, -rIn));
+
+            float2 patWarp = float2(Stage8ValueNoise(posWS.xz * 0.14), Stage8ValueNoise(posWS.xz * 0.14 + 3.7)) - 0.5;
+            float3 pat = SAMPLE_TEXTURE2D(_SandPatinaTex, sampler_SandPatinaTex, posWS.xz * 0.08 + patWarp * 0.10).rgb / 0.90;
+            float3 raoTex = SAMPLE_TEXTURE2D(_SandRoughAoTex, sampler_SandRoughAoTex, posWS.xz * 0.08).rgb;
+            float closeFade = 1.0 - smoothstep(42.0, 102.0, viewDist);
+            float3 nMacro = UnpackNormal(SAMPLE_TEXTURE2D(_SandNormalTex, sampler_SandNormalTex, posWS.xz * 0.14));
+            float3 nMicro = UnpackNormal(SAMPLE_TEXTURE2D(_SandMicroNormalTex, sampler_SandMicroNormalTex, posWS.xz * 0.55));
+            float3 closeHr = SAMPLE_TEXTURE2D(_SandMicroHrTex, sampler_SandMicroHrTex, posWS.xz * 0.30).rgb;
+            float closeR = lerp(0.92, 1.08, closeHr.r);
+            float closeAO = lerp(0.84, 1.04, closeHr.g * closeFade + (1.0 - closeFade));
+
+            float canopyCreep = smoothstep(0.30, 0.78, raoTex.b) * 0.25 * (1.0 - rainOcc);
+            float localWet = saturate(max(rainOcc * faceToRain, canopyCreep) * _Stage8Wetness);
+            float fade = 1.0 - smoothstep(140.0, 320.0, viewDist);
+
+            // Sleek localized partial-lane water film (~16-22% road area ONLY, dark mirror sheet)
+            float filmN = Stage8ValueNoise(posWS.xz * float2(0.18, 0.12) + float2(1.7, -3.4)) * 0.62
+                        + Stage8ValueNoise(posWS.xz * float2(0.42, 0.26) - float2(4.2, 2.1)) * 0.38;
+            float filmMask = smoothstep(0.54, 0.74, filmN * 0.85 + (1.0 - raoTex.b) * 0.15)
+                           * smoothstep(0.95, 0.992, wn.y)
+                           * smoothstep(0.30, 0.72, rainOcc)
+                           * (1.0 - isOuterCurb * 0.88)
+                           * _Stage8PuddleLevel;
+            float rimZone = max(4.0 * filmMask * (1.0 - filmMask), 4.0 * localWet * (1.0 - localWet)) * (1.0 - smoothstep(45.0, 115.0, viewDist));
 
             // Directional windblown desert sand tongues & wispy edge drifts (~65% bare concrete curb/shoulder)
             float dEdge = rsm.r * 4.5;
@@ -125,40 +149,33 @@ Shader "Stage8F/Road"
             float dustVeil = (1.0 - smoothstep(reachM * 0.52, max(reachM * 1.48, 0.15), dEdge)) * driftTongue * smoothstep(0.28, 0.80, streakFine) * 0.42;
             float rawDirt = max(max(driftFill * lerp(0.68, 1.0, mudGrit), dustVeil), lipKiss * 0.85);
             float curbCatch = lerp(0.88, 1.08, isOuterCurb);
-            float dirtCov = saturate(rawDirt * curbCatch) * lerp(0.55, 1.0, _Stage8OptSeamBevel);
-            if (_IsCurb > 0.5) dirtCov *= lerp(0.15, 1.0, smoothstep(0.42, 0.76, rsm.a)); // Suppress sand seams on interior T-junction curbs!
+            float dirtCov = saturate(rawDirt * curbCatch * (1.0 - filmMask * 0.90)) * lerp(0.55, 1.0, _Stage8OptSeamBevel);
+            if (_IsCurb > 0.5) dirtCov *= lerp(0.15, 1.0, smoothstep(0.42, 0.76, rsm.a));
 
-            float3 dryDustCol = _DriftSandColor.rgb * lerp(0.88, 1.12, mudGrit);
-            float3 wetMudCol = _DriftSandColor.rgb * float3(0.40, 0.32, 0.27) * lerp(0.84, 1.16, mudGrit);
-            float3 albedo = lerp(baseConcrete, dryDustCol, dirtCov * 0.86);
+            float3 baseConcrete = lerp(_BaseColor.rgb, _CurbColor.rgb, isOuterCurb) * lerp(0.92, 1.05, raoTex.g) * lerp(float3(1,1,1), pat, 0.55) * closeAO;
+            float3 wetConcrete = lerp(float3(0.115, 0.120, 0.128), float3(0.155, 0.158, 0.165), isOuterCurb) * lerp(0.88, 1.08, raoTex.g) * closeAO;
+            float3 albedo = lerp(baseConcrete, wetConcrete, localWet * 0.90);
+            albedo = lerp(albedo, albedo * 0.56, filmMask * 0.92);
+            albedo = lerp(albedo, albedo * 0.84, rimZone * 0.28 * localWet);
 
-            float3 nMacro = UnpackNormal(SAMPLE_TEXTURE2D(_SandNormalTex, sampler_SandNormalTex, posWS.xz * 0.14));
-            float3 nMicro = UnpackNormal(SAMPLE_TEXTURE2D(_SandMicroNormalTex, sampler_SandMicroNormalTex, posWS.xz * 0.55));
-            float3 litNormal = Stage8PerturbNormalWS(wn, (nMacro.xy * 0.25 + nMicro.xy * 0.38 * _Stage8OptMicroOptics) * closeDetail);
+            float3 dryDustCol = float3(0.60, 0.165, 0.046) * lerp(float3(1,1,1), pat, 0.45) * lerp(0.88, 1.12, mudGrit);
+            float3 wetMudCol = float3(0.145, 0.042, 0.015) * lerp(float3(1,1,1), pat, 0.35) * lerp(0.84, 1.16, mudGrit);
+            albedo = lerp(albedo, lerp(dryDustCol, wetMudCol, localWet), dirtCov * lerp(0.92, 0.96, localWet));
+            albedo *= lerp(1.0, skyAO, saturate(_Stage8Wetness * 0.78 + 0.12));
 
-            // 3-zone Rain separation: damp concrete vs dark wet muddy shoulders vs localized puddlesOnTrack sheets with ripples
-            float shelter = Stage8SampleRainShelter(posWS);
-            float exposed = 1.0 - shelter * 0.85;
-            float puddleFbm = Stage8Fbm3(posWS.xz * 0.14 + float2(3.7, -2.9));
-            float puddlesOnTrack = smoothstep(0.50, 0.78, puddleFbm) * (1.0 - isOuterCurb) * _Stage8Wetness * exposed;
-            float wetFactor = saturate(_Stage8Wetness * exposed * (0.70 + 0.30 * aggNoise));
-            albedo = lerp(albedo, lerp(baseConcrete * 0.44, wetMudCol, dirtCov * 0.88), wetFactor);
-            albedo = lerp(albedo, albedo * 0.60, puddlesOnTrack * 0.90);
+            float gritSuppress = (1.0 - max(localWet * 0.25, filmMask * 0.94)) * (1.0 - interiorFlatten * 0.92);
+            float3 litNormal = Stage8PerturbNormalWS(wn, (nMacro.xy * 0.24 + nMicro.xy * 0.38 * _Stage8OptMicroOptics) * fade * gritSuppress);
 
-            float roughness = lerp(0.84, 0.92, dirtCov);
-            roughness = lerp(roughness, 0.44, wetFactor * 0.82);
-            roughness = lerp(roughness, 0.06, puddlesOnTrack * 0.92);
-
-            float clearCoat = saturate(wetFactor * 0.22 + puddlesOnTrack * 0.96);
-            if (puddlesOnTrack > 0.05)
+            // Dynamic film ripples & close rain beads (< 9.5m) / curb vertical sliding drips
+            float2 rpGrad = 0.0;
+            if (filmMask > 0.10 && rainOcc > 0.25 && _Stage8RainIntensity > 0.02 && viewDist < 50.0)
             {
-                // Subtle standing water ripples driven by _Stage8RippleTime (freezes on K stop)
                 float2 pRp = posWS.xz * 2.8;
                 int2 ipR = (int2)floor(pRp);
                 float2 fpR = frac(pRp);
-                float2 rpGrad = 0.0;
                 [unroll]
                 for (int j = -1; j <= 1; j++)
+                    [unroll]
                     for (int i = -1; i <= 1; i++)
                     {
                         int2 nbR = ipR + int2(i, j);
@@ -168,33 +185,46 @@ Shader "Stage8F/Road"
                         float dsR = length(dvR);
                         float bdR = dsR - lifeR * 0.85;
                         float evR = exp(-bdR * bdR * 68.0) * (1.0 - lifeR) * smoothstep(0.0, 0.07, lifeR);
-                        rpGrad += (dvR / max(dsR, 1e-3)) * sin(bdR * 36.0) * evR * 0.08;
+                        rpGrad += (dvR / max(dsR, 1e-3)) * sin(bdR * 36.0) * evR * 0.08 * filmMask * _Stage8RainIntensity * rainOcc;
                     }
-                litNormal = normalize(lerp(litNormal, Stage8PerturbNormalWS(wn, rpGrad), puddlesOnTrack));
             }
-            if (closeDetail > 0.05 && _Stage8Wetness > 0.05 && puddlesOnTrack < 0.35)
+            float3 filmWn = SafeNormalize(float3(-rpGrad.x, 1.0, -rpGrad.y));
+            litNormal = SafeNormalize(lerp(litNormal, filmWn, filmMask * 0.94));
+
+            float dryRough = lerp(lerp(closeR * 0.84, closeR * 0.82, isOuterCurb), 0.92, dirtCov);
+            float dampR = lerp(0.42, 0.52, isOuterCurb) * lerp(0.92, 1.06, closeR);
+            dampR = lerp(dampR, 0.48, dirtCov);
+            float wetRough = lerp(dampR, 0.042, filmMask);
+            float roughness = lerp(dryRough, wetRough, localWet);
+            float clearCoat = saturate(localWet * 0.22 + filmMask * 0.96) * skyAO;
+
+            if (viewDist < 18.0 && localWet > 0.05 && filmMask < 0.35)
             {
-                float beadDensity = isOuterCurb > 0.5 ? 0.82 : (viewDist < 14.0 ? 0.16 : 0.0);
-                if (beadDensity > 0.01)
+                float cleanWet = localWet * rainOcc * (1.0 - filmMask * 0.92) * (1.0 - dirtCov * 0.82);
+                float beadDensity = isOuterCurb > 0.5 ? 0.88 : (viewDist < 9.5 ? 0.24 : 0.0);
+                if (beadDensity > 0.01 && cleanWet > 0.02)
                 {
                     float beadMask;
                     float3 beadN;
                     float beadCoat;
-                    Stage8EvalRainBeads(posWS, litNormal, _Stage8Wetness * exposed * closeDetail, _Stage8RainFlowTime, beadDensity, beadMask, beadN, beadCoat);
-                    litNormal = lerp(litNormal, beadN, beadMask * closeDetail);
-                    clearCoat = max(clearCoat, beadCoat * 0.50 * closeDetail);
-                    roughness = lerp(roughness, 0.14, beadMask * 0.85 * closeDetail);
+                    Stage8EvalRainBeads(posWS, litNormal, cleanWet, _Stage8RainFlowTime, beadDensity, beadMask, beadN, beadCoat);
+                    litNormal = SafeNormalize(lerp(litNormal, beadN, beadMask));
+                    clearCoat = max(clearCoat, beadCoat * 0.90);
+                    roughness = lerp(roughness, 0.025, beadMask);
                 }
             }
 
             Light sun = GetMainLight();
             half3 glintEm = Stage8EvalQuartzMicroGlints(
-                posWS, litNormal, viewDir, sun.direction, sun.color, closeDetail * (1.0 - puddlesOnTrack), wetFactor, _Stage8WeatherMode);
+                posWS, litNormal, viewDir, sun.direction, sun.color,
+                closeDetail * (1.0 - filmMask) * (1.0 - dirtCov * 0.75) * skyAO * (1.0 - _IsCurb),
+                localWet, _Stage8WeatherMode);
 
+            float ao = clamp(closeAO * lerp(1.0, skyAO, 0.35), 0.25, 1.0);
             return half4(Stage8EvaluateLitPBR(
                 posWS, litNormal, viewDir, shadowCoord, screenUV,
-                (half3)albedo, 0.0h, (half)roughness, 1.0h,
-                (half)(clearCoat * _Stage8OptMicroOptics), 0.92h, glintEm, 0.0h), 1.0h);
+                (half3)clamp(albedo, 0.008, 0.92), 0.0h, (half)clamp(roughness, 0.025, 0.96), (half)ao,
+                (half)(clearCoat * _Stage8OptMicroOptics), 0.95h, glintEm, 0.0h), 1.0h);
         }
         ENDHLSL
 

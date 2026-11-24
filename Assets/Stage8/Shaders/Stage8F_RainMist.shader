@@ -66,15 +66,27 @@ Shader "Stage8F/RainMist"
                 float2 screenUV = GetNormalizedScreenSpaceUV(i.posCS);
                 float sceneEye = LinearEyeDepth(SampleSceneDepth(screenUV), _ZBufferParams);
                 float curEye = LinearEyeDepth(i.posCS.z, _ZBufferParams);
-                // Strictly soft ground-hugging spray fading cleanly above ground
-                float depthSoft = saturate((sceneEye - curEye) * 1.1);
-                float2 d = i.uv * 2.0 - 1.0;
-                float radial = exp(-dot(d, d) * 3.4);
-                float crownMask = smoothstep(-0.3, 0.8, 1.0 - abs(i.uv.y - 0.35) * 1.6);
+                // Surface-anchored crown raindrop splash matching Godot v13r1301 stage8f_rain_mist
+                float depthSoft = saturate((sceneEye - curEye) * 1.25);
+                float hNorm = saturate(i.uv.y);
+                float px = abs(i.uv.x - 0.5) * 2.0;
+                float widthLim = lerp(0.42, 0.98, sqrt(hNorm));
+                float sideFade = 1.0 - smoothstep(widthLim * 0.35, widthLim, px);
+                float ang = atan2(hNorm + 0.08, (i.uv.x - 0.5) * 1.4);
+                float rays = 0.45 + 0.55 * smoothstep(0.15, 0.88, sin(ang * 11.0 + (i.posWS.x * 0.27 + i.posWS.z * 0.19) * 6.28) * 0.5 + 0.5);
+                float vertEnv = exp(-hNorm * 3.1) * smoothstep(0.0, 0.10, hNorm) * smoothstep(1.0, 0.65, hNorm);
+                float baseBead = exp(-hNorm * 7.5) * exp(-px * px * 9.0);
+                float silhouette = sideFade * (vertEnv * rays + baseBead * 0.85);
 
-                float alpha = radial * crownMask * depthSoft * i.col.a * _Tint.a * _Stage8RainIntensity;
+                float camDist = length(GetCameraPositionWS() - i.posWS);
+                float nearFade = smoothstep(1.5, 5.0, camDist);
+                float farFade = 1.0 - smoothstep(38.0, 75.0, camDist);
+
+                float alpha = saturate(silhouette * depthSoft * i.col.a * _Tint.a * _Stage8RainIntensity * nearFade * farFade * 1.9);
+                alpha = min(alpha, 0.45);
                 if (alpha < 0.004) discard;
-                return half4(_Tint.rgb * i.col.rgb, alpha);
+                float3 splashCol = lerp(_Tint.rgb * i.col.rgb, _Tint.rgb * i.col.rgb * 1.32 + 0.08, saturate(baseBead + (1.0 - hNorm) * 0.35));
+                return half4(splashCol, alpha);
             }
             ENDHLSL
         }

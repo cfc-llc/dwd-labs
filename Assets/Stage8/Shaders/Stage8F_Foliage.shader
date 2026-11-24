@@ -89,7 +89,13 @@ Shader "Stage8F/Foliage"
             float4 shadowCoord = TransformWorldToShadowCoord(posWS);
             float closeDetail = 1.0 - smoothstep(6.0, 22.0, viewDist);
 
-            float wet = _Stage8Wetness * (1.0 - Stage8SampleRainShelter(posWS) * 0.5);
+            float rainOcc, skyAO;
+            Stage8SampleRainOccAndSkyAO(posWS, rainOcc, skyAO);
+            float3 rIn = SafeNormalize(_Stage8RainDirWorld);
+            float faceToRain = smoothstep(-0.08, 0.42, dot(wn, -rIn));
+
+            float3 blendW = pow(abs(wn), 4.0);
+            blendW /= max(blendW.x + blendW.y + blendW.z, 1e-4);
 
             if (_IsBark > 0.5)
             {
@@ -98,58 +104,83 @@ Shader "Stage8F/Foliage"
                 Stage8SampleTriplanarNormalAndData(
                     TEXTURE2D_ARGS(_BarkNormalTex, sampler_BarkNormalTex),
                     TEXTURE2D_ARGS(_BarkRoughAoTex, sampler_BarkRoughAoTex),
-                    posWS, wn, 0.75, bSlope, bRao);
+                    posWS, wn, 0.85, bSlope, bRao);
 
-                float rootSplash = smoothstep(0.16, 0.0, input.meta.x);
-                float3 collarCol = lerp(float3(0.71, 0.37, 0.21), float3(0.32, 0.20, 0.14), _Stage8Wetness);
-                float3 albedo = _BaseColor.rgb * lerp(0.84, 1.12, bRao.r) * lerp(1.0, 0.54, wet * 0.84);
-                albedo = lerp(albedo, collarCol, rootSplash * 0.62);
-                float3 litN = normalize(wn + bSlope * (0.45 * closeDetail));
-                float rough = lerp(0.84, 0.95, bRao.g);
-                rough = lerp(rough, 0.42, wet * 0.72);
-                float clearCoat = wet * 0.25;
-                if (closeDetail > 0.05 && _Stage8Wetness > 0.05)
+                float rh = saturate(input.meta.x * 5.2);
+                float windBark = smoothstep(-0.08, 0.55, dot(wn, -rIn));
+                float groundSplash = (1.0 - smoothstep(0.0, 0.55, rh)) * 0.65;
+                float localWet = _Stage8Wetness * clamp(max(rainOcc * faceToRain, max(windBark * 0.72, groundSplash)) * 0.85, 0.12, 1.0);
+
+                float rootProx = 1.0 - smoothstep(0.0, 0.90, rh);
+                float3 rootSoil = lerp(float3(0.26, 0.14, 0.060), float3(0.08, 0.055, 0.028), _Stage8Wetness);
+                float3 albedo = _BaseColor.rgb * lerp(0.74, 1.05, bRao.g);
+                albedo = lerp(albedo, rootSoil, rootProx * 0.72);
+                albedo *= lerp(1.0, lerp(0.44, 0.24, _Stage8Wetness), rootProx * 0.92);
+                float3 wetCol = pow(max(albedo, 0.001), 1.12) * 0.50;
+                albedo = lerp(albedo, wetCol, localWet);
+
+                float barkFade = 1.0 - smoothstep(45.0, 105.0, viewDist);
+                float3 litN = SafeNormalize(wn + bSlope * (0.46 * barkFade));
+                float rough = lerp(lerp(0.84, 0.95, bRao.r), lerp(0.78, 0.28, localWet), max(localWet, _Stage8Wetness * 0.5));
+                float clearCoat = _Stage8Wetness * 0.18;
+                if (viewDist < 28.0 && _Stage8Wetness > 0.02 && rh > 0.08)
                 {
+                    float dripLod = (1.0 - smoothstep(14.0, 28.0, viewDist)) * _Stage8Wetness * lerp(0.28, 1.0, max(windBark, rainOcc)) * smoothstep(0.05, 0.25, rh);
                     float beadMask;
                     float3 beadN;
                     float beadCoat;
-                    Stage8EvalRainBeads(posWS, litN, _Stage8Wetness * closeDetail, _Stage8RainFlowTime, 0.78, beadMask, beadN, beadCoat);
-                    litN = lerp(litN, beadN, beadMask * closeDetail);
-                    clearCoat = max(clearCoat, beadCoat * 0.45 * closeDetail);
-                    rough = lerp(rough, 0.16, beadMask * 0.82 * closeDetail);
+                    Stage8EvalRainBeads(posWS, litN, dripLod, _Stage8RainFlowTime, 0.85, beadMask, beadN, beadCoat);
+                    litN = SafeNormalize(lerp(litN, beadN, beadMask));
+                    albedo *= lerp(1.0, 0.85, beadMask);
+                    clearCoat = max(clearCoat, beadCoat * 0.88);
+                    rough = lerp(rough, 0.035, beadMask);
                 }
-                float ao = lerp(0.76, 1.0, input.meta.z) * lerp(1.0, 0.68, rootSplash * 0.75);
+
+                float canopyAO = lerp(0.32, 1.0, smoothstep(0.0, 0.65, rh)) * lerp(0.68, 1.0, smoothstep(-0.3, 0.8, 1.0 - rh)) * lerp(0.78, 1.0, input.meta.z);
                 return half4(Stage8EvaluateLitPBR(
                     posWS, litN, viewDir, shadowCoord, screenUV,
-                    (half3)albedo, 0.0h, (half)rough, (half)ao,
-                    (half)(clearCoat * _Stage8OptMicroOptics), 0.84h, 0.0h, 0.0h), 1.0h);
+                    (half3)clamp(albedo, 0.008, 0.92), 0.0h, (half)rough, (half)canopyAO,
+                    (half)(clearCoat * _Stage8OptMicroOptics), 0.92h, 0.0h, 0.0h), 1.0h);
             }
             else
             {
-                float vf1, vf2;
-                float2 vCell;
-                Stage8Voronoi(posWS.xz * 1.15 + posWS.y * 0.55, 137u, vf1, vf2, vCell);
-                float4 clData = SAMPLE_TEXTURE2D(_FoliageAlbedoAoTex, sampler_FoliageAlbedoAoTex, posWS.xz * 0.65 + posWS.y * 0.45);
-                float3 clNorm = UnpackNormal(SAMPLE_TEXTURE2D(_FoliageNormalTex, sampler_FoliageNormalTex, posWS.xz * 0.75 + posWS.y * 0.5));
-                float3 albedo = _BaseColor.rgb * lerp(float3(1,1,1), saturate(input.color0.rgb * 1.15), _IsGrass > 0.5 ? 0.55 : 0.25);
-                albedo *= lerp(0.86, 1.12, clData.r) * lerp(0.92, 1.08, vCell.x);
-                albedo *= lerp(1.0, 0.66, wet * 0.68);
+                float sc = _IsGrass > 0.5 ? 1.15 : 0.62;
+                float4 px = SAMPLE_TEXTURE2D(_FoliageAlbedoAoTex, sampler_FoliageAlbedoAoTex, posWS.zy * sc);
+                float4 py = SAMPLE_TEXTURE2D(_FoliageAlbedoAoTex, sampler_FoliageAlbedoAoTex, posWS.xz * sc);
+                float4 pz = SAMPLE_TEXTURE2D(_FoliageAlbedoAoTex, sampler_FoliageAlbedoAoTex, posWS.xy * sc);
+                float4 pat = px * blendW.x + py * blendW.y + pz * blendW.z;
 
-                float crownWet = wet * smoothstep(-0.15, 0.55, wn.y);
-                float3 litN = Stage8PerturbNormalWS(wn, clNorm.xy * (lerp(0.16, 0.40, smoothstep(-0.2, 0.4, wn.y)) * closeDetail));
-                float rough = lerp(0.70, 0.86, 1.0 - clData.g);
-                rough = lerp(rough, 0.42, crownWet * 0.68);
-                float ao = lerp(0.74, 1.0, input.meta.z * (0.65 + 0.35 * clData.a));
+                float3 fnSlope;
+                float4 dummyData;
+                Stage8SampleTriplanarNormalAndData(
+                    TEXTURE2D_ARGS(_FoliageNormalTex, sampler_FoliageNormalTex),
+                    TEXTURE2D_ARGS(_FoliageAlbedoAoTex, sampler_FoliageAlbedoAoTex),
+                    posWS, wn, sc, fnSlope, dummyData);
 
-                // Subsurface warm desert backlit scatter
+                float3 albedo = _BaseColor.rgb * lerp(float3(1, 1, 1), saturate(input.color0.rgb * 1.15), _IsGrass > 0.5 ? 0.55 : 0.25);
+                albedo *= lerp(float3(1, 1, 1), pat.rgb / 0.90, 0.96);
+                albedo *= lerp(0.68, 1.04, pat.a);
+
+                float lowDust = (1.0 - smoothstep(0.0, 2.2, posWS.y)) * (1.0 - _Stage8Wetness);
+                albedo = lerp(albedo, float3(0.46, 0.39, 0.25), lowDust * 0.16);
+
+                float localWet = rainOcc * faceToRain * _Stage8Wetness;
+                float3 wetCol = pow(max(albedo, 0.001), 1.12) * 0.62;
+                albedo = lerp(albedo, wetCol, localWet);
+
+                float crownSheenMask = saturate(rainOcc * smoothstep(-0.15, 0.55, dot(wn, -rIn))) * _Stage8Wetness;
+                float3 litN = SafeNormalize(wn + fnSlope * lerp(0.22, 0.42, smoothstep(-0.2, 0.4, wn.y)) * (1.0 - smoothstep(45.0, 105.0, viewDist)));
+                float rough = lerp(lerp(0.70, 0.86, 1.0 - pat.g), lerp(0.64, 0.28, crownSheenMask), max(localWet, _Stage8Wetness * 0.5));
+                float canopyAO = lerp(0.24, 1.0, smoothstep(-0.42, 0.58, wn.y)) * lerp(0.58, 1.05, pat.a) * lerp(0.76, 1.0, input.meta.z);
+
                 Light sun = GetMainLight();
                 float backLit = pow(saturate(dot(viewDir, -sun.direction)), 2.2) * (0.35 + 0.65 * input.meta.y);
-                float3 sss = _SubsurfaceColor.rgb * sun.color * (backLit * 0.38 * (1.0 - _Stage8Wetness * 0.6));
+                float3 sss = _SubsurfaceColor.rgb * sun.color * (backLit * 0.22 * (1.0 - _Stage8Wetness * 0.82) * (1.0 - _Stage8MesopicFactor * 0.85));
 
                 return half4(Stage8EvaluateLitPBR(
                     posWS, litN, viewDir, shadowCoord, screenUV,
-                    (half3)albedo, 0.0h, (half)rough, (half)ao,
-                    (half)(crownWet * 0.24 * _Stage8OptMicroOptics), 0.86h, (half3)sss, 0.0h), 1.0h);
+                    (half3)clamp(albedo, 0.008, 0.92), 0.0h, (half)rough, (half)clamp(canopyAO, 0.18, 1.0),
+                    (half)(crownSheenMask * 0.22 * _Stage8OptMicroOptics), 0.86h, (half3)sss, 0.0h), 1.0h);
             }
         }
         ENDHLSL

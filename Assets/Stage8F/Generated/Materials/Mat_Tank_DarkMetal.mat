@@ -31,9 +31,9 @@ Material:
     m_Floats:
     - _EmissiveStrength: 1.1
     - _IsHeadlight: 0
-    - _Metallic: 0.85
-    - _Roughness: 0.42
+    - _Metallic: 0.88
+    - _Roughness: 0.38
     m_Colors:
-    - _BaseColor: {r: 0.18, g: 0.19, b: 0.2, a: 1}
+    - _BaseColor: {r: 0.16, g: 0.17, b: 0.16, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

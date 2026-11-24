@@ -65,22 +65,29 @@ Shader "Stage8F/RainStreak"
                 float shelter = Stage8SampleRainShelter(i.posWS);
                 if (shelter > 0.65) discard;
 
-                // Wide, soft, anti-aliased optical refractive 3D rain streaks (ZERO jagged white lines or sticks!)
-                float x = abs(i.uv.x - 0.5) * 2.0;
-                float y = abs(i.uv.y - 0.5) * 2.0;
-                float radial = exp(-x * x * 3.8) * (1.0 - smoothstep(0.45, 1.0, y));
+                // Wide, soft, anti-aliased refractive 3D rain streaks matching Godot v13r1301
+                float uC = (i.uv.x - 0.5) * 2.0;
+                float edgeAA = 1.0 - smoothstep(0.12, 1.0, abs(uC));
+                float hFade = exp(-uC * uC * 2.4) * edgeAA;
+                float vFade = pow(smoothstep(0.0, 0.65, i.uv.y), 0.75) * (1.0 - smoothstep(0.78, 1.0, i.uv.y));
+                float shimmer = 0.80 + 0.20 * sin(i.uv.y * 12.0 + i.posWS.x * 0.21 + i.posWS.z * 0.37 + _Stage8RainFlowTime * 16.0);
                 float groundFade = smoothstep(-2.1, -1.45, i.posWS.y);
 
-                float camDist = length(GetCameraPositionWS() - i.posWS);
-                float nearCamFade = smoothstep(2.6, 8.2, camDist);
-                float farCamFade = 1.0 - smoothstep(42.0, 95.0, camDist);
+                float3 viewVec = GetCameraPositionWS() - i.posWS;
+                float camDist = length(viewVec);
+                float3 viewDir = viewVec / max(camDist, 1e-4);
+                float nearCamFade = smoothstep(2.4, 7.6, camDist);
+                float farCamFade = 1.0 - smoothstep(38.0, 88.0, camDist);
 
                 float2 screenUV = GetNormalizedScreenSpaceUV(i.posCS);
-                float2 refractOffset = float2((i.uv.x - 0.5) * 0.0042, -0.0052) * radial;
+                float2 refractOffset = float2((i.uv.x - 0.5) * 0.0042, -0.0052) * (hFade * vFade);
                 float3 refractBg = SampleSceneColor(saturate(screenUV + refractOffset));
-                float3 streakCol = lerp(refractBg * 1.10 + _Tint.rgb * 0.05, _Tint.rgb * i.col.rgb, 0.20);
+                float breakGlint = pow(max(dot(viewDir, -SafeNormalize(_Stage8SkyBreakDir)), 0.0), 3.0) * 0.42;
+                float3 waterCol = _Tint.rgb * i.col.rgb * (0.90 + 0.22 * shimmer + breakGlint);
+                float3 streakCol = lerp(refractBg * 1.10 + waterCol * 0.28, waterCol, 0.52);
 
-                float alpha = radial * i.col.a * _Tint.a * _Stage8RainIntensity * (1.0 - shelter) * groundFade * nearCamFade * farCamFade * 0.20;
+                float alpha = saturate(hFade * vFade * shimmer * i.col.a * _Tint.a * _Stage8RainIntensity * (1.0 - shelter) * groundFade * nearCamFade * farCamFade * 1.45);
+                alpha = min(alpha, 0.48);
                 if (alpha < 0.002) discard;
                 return half4(max(streakCol, 0.0), alpha);
             }

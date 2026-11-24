@@ -72,29 +72,39 @@ Shader "Stage8F/LookDev"
             float3 litN = wn;
             float rough = _Roughness;
             float clearCoat = 0.0;
+            float3 albedo = _BaseColor.rgb;
+            float beadMask = 0.0;
 
-            // Option B Random non-repeating convex rain beads (densest upward, slide in rain, freeze on K stop)
-            if (closeDetail > 0.05 && _Stage8Wetness > 0.05)
+            if (_Stage8Wetness > 0.01 && viewDist < 40.0)
             {
-                float beadMask;
+                float occ = lerp(0.28, 1.0, 1.0 - Stage8SampleRainShelter(posWS));
+                float lodW = (1.0 - smoothstep(16.0, 40.0, viewDist)) * _Stage8Wetness * occ;
+
                 float3 beadN;
                 float beadCoat;
-                Stage8EvalRainBeads(posWS * 1.45, wn, _Stage8Wetness * closeDetail, _Stage8RainFlowTime, 0.95, beadMask, beadN, beadCoat);
-                litN = lerp(wn, beadN, beadMask * closeDetail);
-                rough = lerp(rough, 0.12, beadMask * 0.85 * closeDetail);
-                clearCoat = max(beadCoat * 0.58 * closeDetail, _Stage8Wetness * 0.25);
-            }
+                Stage8EvalRainBeads(posWS * 1.65, wn, lodW, _Stage8RainFlowTime, 1.0, beadMask, beadN, beadCoat);
+                litN = SafeNormalize(lerp(wn, beadN, beadMask));
 
-            // Neutral MidGrey18 balls keep achromatic diffuse & skip Purkinje blue shift for V3b shadow color-cast check
-            float3 albedo = _BaseColor.rgb;
-            if (_IsNeutralCal < 0.5 && _Stage8Wetness > 0.05)
-                albedo *= lerp(1.0, 0.82, _Stage8Wetness * (1.0 - _Metallic));
+                float dielectricW = 1.0 - smoothstep(0.15, 0.65, _Metallic);
+                float wetFilm = saturate(0.68 * lodW * smoothstep(-0.35, 0.35, wn.y));
+                float beadFres = pow(1.0 - saturate(dot(litN, viewDir)), 3.0);
+                float skyCatch = smoothstep(0.10, 0.88, litN.y) * beadFres;
+
+                if (_IsNeutralCal < 0.5)
+                    albedo *= lerp(1.0, 0.78, wetFilm * dielectricW);
+                albedo += float3(0.09, 0.11, 0.14) * skyCatch * beadMask * 0.28;
+
+                float wetBaseRgh = lerp(_Roughness, min(_Roughness, 0.42), wetFilm * dielectricW);
+                wetBaseRgh = lerp(wetBaseRgh, min(_Roughness, 0.26), wetFilm * (1.0 - dielectricW) * 0.55);
+                rough = lerp(wetBaseRgh, 0.015, beadMask * 0.95);
+                clearCoat = saturate(max(wetFilm * 0.28, beadMask * 0.98) * _Stage8OptMicroOptics);
+            }
 
             float3 em = _EmissionColor.rgb * _EmissionEnergy;
             return half4(Stage8EvaluateLitPBR(
                 posWS, litN, viewDir, shadowCoord, screenUV,
                 (half3)albedo, (half)_Metallic, (half)rough, 1.0h,
-                (half)clearCoat, 0.96h, (half3)em, (half)_IsNeutralCal), 1.0h);
+                (half)clearCoat, 0.985h, (half3)em, (half)_IsNeutralCal), 1.0h);
         }
         ENDHLSL
 

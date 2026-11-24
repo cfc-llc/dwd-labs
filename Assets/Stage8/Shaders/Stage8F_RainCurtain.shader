@@ -112,7 +112,7 @@ Shader "Stage8F/RainCurtain"
                     col = lerp(bgRefr * 1.04 + col * 0.26, col, clamp(0.42 + 0.26 * rPrim, 0.0, 0.72));
                 }
 
-                float alpha = clamp(sRaw * i.col.a * _Stage8RainIntensity * depthSoft * (1.0 - shelter * 0.85) * axisVis, 0.0, 0.20);
+                float alpha = clamp(sRaw * i.col.a * _Stage8RainIntensity * depthSoft * (1.0 - shelter * 0.85) * axisVis, 0.0, 0.25);
                 if (alpha < 0.002) discard;
                 return half4(max(col, 0.0), alpha);
             }

@@ -847,9 +847,27 @@ public static class Stage8FBuilder
         {
             var heroGo = nodeObjects[heroIdx];
             ctrl.tankRoot = heroGo;
-            ctrl.headlightLeft = CreateTankHeadlight("Headlight_Left", heroGo.transform, new Vector3(-0.84f, 1.08f, -2.68f));
-            ctrl.headlightRight = CreateTankHeadlight("Headlight_Right", heroGo.transform, new Vector3(0.84f, 1.08f, -2.68f));
+            // Positioned cleanly in front of Scene_Tank_Hull front face (min.z = -3.374 in Unity -Z forward) so headlights never self-shadow
+            ctrl.headlightLeft = CreateTankHeadlight("Headlight_Left", heroGo.transform, new Vector3(-1.10f, 1.15f, -3.52f));
+            ctrl.headlightRight = CreateTankHeadlight("Headlight_Right", heroGo.transform, new Vector3(1.10f, 1.15f, -3.52f));
         }
+
+        // Configure Global Sky Probe (skybox-only IBL across all terrain/water/road surfaces)
+        var skyProbeGo = new GameObject("GlobalSkyProbe");
+        skyProbeGo.transform.SetParent(root.transform, false);
+        skyProbeGo.transform.position = new Vector3(0f, 25f, 0f);
+        var skyProbe = skyProbeGo.AddComponent<ReflectionProbe>();
+        skyProbe.mode = ReflectionProbeMode.Realtime;
+        skyProbe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
+        skyProbe.timeSlicingMode = ReflectionProbeTimeSlicingMode.NoTimeSlicing;
+        skyProbe.clearFlags = ReflectionProbeClearFlags.Skybox;
+        skyProbe.cullingMask = 0;
+        skyProbe.resolution = 128;
+        skyProbe.size = new Vector3(4000f, 4000f, 4000f);
+        skyProbe.importance = 0;
+        skyProbe.intensity = 1.0f;
+        skyProbe.hdr = true;
+        ctrl.globalSkyProbe = skyProbe;
 
         // Configure 5-Ball Look-Dev Rig PointLight & Realtime ReflectionProbe
         int rigIdx = rawScene.nodes.FindIndex(n => n.name == "Scene_LookDev_5BallRig_Root");
@@ -858,13 +876,16 @@ public static class Stage8FBuilder
             var rigGo = nodeObjects[rigIdx];
             var emPtGo = new GameObject("LookDev_EmissiveLight");
             emPtGo.transform.SetParent(rigGo.transform, false);
-            emPtGo.transform.localPosition = new Vector3(1.47f, 0.88f, -0.35f);
+            emPtGo.transform.localPosition = new Vector3(1.47f, 0.88f, 0f);
             var pt = emPtGo.AddComponent<Light>();
             pt.type = LightType.Point;
-            pt.range = 16f;
+            pt.range = 18f;
             pt.color = new Color(1.0f, 0.74f, 0.34f);
-            pt.intensity = 4.2f;
-            pt.shadows = LightShadows.None;
+            pt.intensity = 42f;
+            pt.shadows = LightShadows.Soft;
+            pt.shadowBias = 0.04f;
+            pt.shadowNormalBias = 0.0f;
+            pt.shadowNearPlane = 0.42f; // Skips Ball_Emissive sphere (r~0.38m) while shadowing neighbor spheres & rig floor
             ctrl.lookdevEmissiveLight = pt;
 
             var probeGo = new GameObject("LookDev_ReflectionProbe");
@@ -875,7 +896,9 @@ public static class Stage8FBuilder
             probe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
             probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.NoTimeSlicing;
             probe.resolution = 256;
-            probe.size = new Vector3(22f, 14f, 22f);
+            probe.size = new Vector3(12f, 7f, 12f);
+            probe.importance = 2;
+            probe.intensity = 0.72f;
             probe.hdr = true;
             probe.cullingMask = ~(1 << 4);
             ctrl.lookdevReflectionProbe = probe;
@@ -924,12 +947,12 @@ public static class Stage8FBuilder
         var go = new GameObject(name);
         go.transform.SetParent(tankParent, false);
         go.transform.localPosition = localPos;
-        go.transform.localRotation = Quaternion.Euler(7.5f, 180f, 0f); // Tank local forward is -Z
+        go.transform.localRotation = Quaternion.Euler(4.2f, 180f, 0f); // Tank local forward is -Z
         var sp = go.AddComponent<Light>();
         sp.type = LightType.Spot;
-        sp.spotAngle = 46f;
-        sp.innerSpotAngle = 20f;
-        sp.range = 68f;
+        sp.spotAngle = 56f;
+        sp.innerSpotAngle = 22f;
+        sp.range = 95f;
         sp.color = new Color(1.0f, 0.92f, 0.76f);
         sp.intensity = 0f;
         sp.shadows = LightShadows.Soft;
@@ -1022,12 +1045,12 @@ public static class Stage8FBuilder
         main.duration = 1.4f;
         main.startLifetime = 1.15f;
         main.startSpeed = 42f;
-        main.startSize = 0.013f;
-        main.startColor = new Color(0.76f, 0.82f, 0.88f, 0.25f);
-        main.maxParticles = 6000;
+        main.startSize = 0.024f;
+        main.startColor = new Color(0.80f, 0.86f, 0.92f, 0.44f);
+        main.maxParticles = 8500;
         main.simulationSpace = ParticleSystemSimulationSpace.World;
         var em = ps.emission;
-        em.rateOverTime = 2600f;
+        em.rateOverTime = 4200f;
         var shape = ps.shape;
         shape.shapeType = ParticleSystemShapeType.Box;
         shape.scale = new Vector3(135f, 8f, 135f);
@@ -1038,34 +1061,34 @@ public static class Stage8FBuilder
         vel.z = new ParticleSystem.MinMaxCurve(rainDir.z * 42f);
         var psr = rainGo.GetComponent<ParticleSystemRenderer>();
         psr.renderMode = ParticleSystemRenderMode.Stretch;
-        psr.velocityScale = 0.036f;
+        psr.velocityScale = 0.046f;
         psr.lengthScale = 0f;
         psr.sharedMaterial = streakMat;
         psr.shadowCastingMode = ShadowCastingMode.Off;
         rainGo.SetActive(false);
         ctrl.rainParticlesGo = rainGo;
 
-        // 2) Ground-flush rain impact micro-splashes (lower height + subtle near mist)
+        // 2) Ground-flush rain impact micro-splashes (lower height + crisp crown mist)
         var spPos = new List<Vector3>();
         var spUv = new List<Vector2>();
         var spCol = new List<Color>();
         var spTris = new List<int>();
         var rng = new System.Random(773);
-        for (int i = 0; i < 220; i++)
+        for (int i = 0; i < 260; i++)
         {
-            float wx = i < 110 ? Mathf.Lerp(-28f, 60f, (float)rng.NextDouble()) : Mathf.Lerp(-68f, 68f, (float)rng.NextDouble());
-            float wz = i < 110 ? Mathf.Lerp(-76f, -12f, (float)rng.NextDouble()) : Mathf.Lerp(-76f, 52f, (float)rng.NextDouble());
+            float wx = i < 130 ? Mathf.Lerp(-28f, 60f, (float)rng.NextDouble()) : Mathf.Lerp(-68f, 68f, (float)rng.NextDouble());
+            float wz = i < 130 ? Mathf.Lerp(-76f, -12f, (float)rng.NextDouble()) : Mathf.Lerp(-76f, 52f, (float)rng.NextDouble());
             if (!sampler.SampleHeight(wx, wz, out float gy, out _)) continue;
             gy = Mathf.Max(gy, -1.65f);
-            float w = 0.45f + (float)rng.NextDouble() * 0.55f;
-            float h = 0.14f + (float)rng.NextDouble() * 0.09f;
+            float w = 0.24f + (float)rng.NextDouble() * 0.22f;
+            float h = 0.12f + (float)rng.NextDouble() * 0.07f;
             float yaw = (float)rng.NextDouble() * Mathf.PI;
             Vector3 right = new Vector3(Mathf.Cos(yaw), 0f, Mathf.Sin(yaw)) * (w * 0.5f);
             Vector3 c = new Vector3(wx, gy, wz);
             int o = spPos.Count;
             spPos.Add(c - right); spPos.Add(c + right); spPos.Add(c + right + Vector3.up * h); spPos.Add(c - right + Vector3.up * h);
             spUv.Add(new Vector2(0, 0)); spUv.Add(new Vector2(1, 0)); spUv.Add(new Vector2(1, 1)); spUv.Add(new Vector2(0, 1));
-            Color col = new Color(0.84f, 0.88f, 0.93f, 0.36f);
+            Color col = new Color(0.84f, 0.88f, 0.93f, 0.40f);
             spCol.Add(col); spCol.Add(col); spCol.Add(col); spCol.Add(col);
             spTris.Add(o); spTris.Add(o + 1); spTris.Add(o + 2);
             spTris.Add(o); spTris.Add(o + 2); spTris.Add(o + 3);
@@ -1087,7 +1110,7 @@ public static class Stage8FBuilder
         float[] heights = { 76.0f, 160.0f, 290.0f };
         float[] uScales = { 22.0f, 26.0f, 24.0f };
         float[] vScales = { 9.5f, 12.5f, 14.0f };
-        float[] alphas = { 0.14f, 0.08f, 0.045f };
+        float[] alphas = { 0.22f, 0.12f, 0.07f };
         const int segs = 48;
         for (int ri = 0; ri < radii.Length; ri++)
         {
@@ -1247,12 +1270,12 @@ public static class Stage8FBuilder
         tm.mode.Override(TonemappingMode.Neutral);
         var bloom = EnsureVolComp<Bloom>();
         bloom.threshold.Override(1.16f);
-        bloom.intensity.Override(0.12f);
-        bloom.scatter.Override(0.58f);
+        bloom.intensity.Override(0.18f);
+        bloom.scatter.Override(0.62f);
         var ca = EnsureVolComp<ColorAdjustments>();
         ca.postExposure.Override(0.02f);
-        ca.contrast.Override(7f);
-        ca.saturation.Override(4f);
+        ca.contrast.Override(14f);
+        ca.saturation.Override(6f);
         EditorUtility.SetDirty(vp);
         volProfile = vp;
 
@@ -1271,9 +1294,9 @@ public static class Stage8FBuilder
                     var s = fso.FindProperty("m_Settings");
                     if (s != null)
                     {
-                        SetFloatProp(s, "Intensity", 0.36f);
-                        SetFloatProp(s, "DirectLightingStrength", 0.14f);
-                        SetFloatProp(s, "Radius", 1.45f);
+                        SetFloatProp(s, "Intensity", 0.65f);
+                        SetFloatProp(s, "DirectLightingStrength", 0.18f);
+                        SetFloatProp(s, "Radius", 1.85f);
                         SetFloatProp(s, "Falloff", 160f);
                     }
                     fso.ApplyModifiedPropertiesWithoutUndo();
@@ -1377,18 +1400,19 @@ public static class Stage8FBuilder
             m.SetTexture("_WaterStainNormalTex", T("water_stain_normal.png"));
             m.SetTexture("_WaterStainMaskRoughTex", T("water_stain_mask_rough.png"));
         }
-        dict["Mat_Rock_SandstoneMain"] = CreateOrUpdateMat("Mat_Rock_SandstoneMain", rockSh, m => SetupRockMat(m, new Color(0.67f, 0.30f, 0.16f), new Color(0.82f, 0.50f, 0.29f), new Color(0.38f, 0.15f, 0.08f), 0f));
-        dict["Mat_Rock_SandstoneDeep"] = CreateOrUpdateMat("Mat_Rock_SandstoneDeep", rockSh, m => SetupRockMat(m, new Color(0.48f, 0.19f, 0.10f), new Color(0.68f, 0.34f, 0.19f), new Color(0.27f, 0.10f, 0.05f), 0f));
-        dict["Mat_Rock_CapLight"] = CreateOrUpdateMat("Mat_Rock_CapLight", rockSh, m => SetupRockMat(m, new Color(0.77f, 0.46f, 0.27f), new Color(0.88f, 0.60f, 0.38f), new Color(0.52f, 0.27f, 0.16f), 0f));
-        talusMat = CreateOrUpdateMat("Mat_TalusPebble", rockSh, m => SetupRockMat(m, new Color(0.54f, 0.24f, 0.14f), new Color(0.68f, 0.38f, 0.22f), new Color(0.32f, 0.14f, 0.09f), 1f));
-        pebbleMat = CreateOrUpdateMat("Mat_MicroPebble", rockSh, m => SetupRockMat(m, new Color(0.60f, 0.34f, 0.21f), new Color(0.72f, 0.45f, 0.28f), new Color(0.38f, 0.20f, 0.12f), 1f));
+        // Exact Godot v13r1301 sandstone palette
+        dict["Mat_Rock_SandstoneMain"] = CreateOrUpdateMat("Mat_Rock_SandstoneMain", rockSh, m => SetupRockMat(m, new Color(0.62f, 0.28f, 0.15f), new Color(0.71f, 0.36f, 0.21f), new Color(0.47f, 0.20f, 0.11f), 0f));
+        dict["Mat_Rock_SandstoneDeep"] = CreateOrUpdateMat("Mat_Rock_SandstoneDeep", rockSh, m => SetupRockMat(m, new Color(0.47f, 0.20f, 0.11f), new Color(0.62f, 0.28f, 0.15f), new Color(0.31f, 0.13f, 0.07f), 0f));
+        dict["Mat_Rock_CapLight"] = CreateOrUpdateMat("Mat_Rock_CapLight", rockSh, m => SetupRockMat(m, new Color(0.71f, 0.36f, 0.21f), new Color(0.78f, 0.43f, 0.26f), new Color(0.52f, 0.24f, 0.13f), 0f));
+        talusMat = CreateOrUpdateMat("Mat_TalusPebble", rockSh, m => SetupRockMat(m, new Color(0.56f, 0.25f, 0.14f), new Color(0.66f, 0.32f, 0.18f), new Color(0.38f, 0.16f, 0.09f), 1f));
+        pebbleMat = CreateOrUpdateMat("Mat_MicroPebble", rockSh, m => SetupRockMat(m, new Color(0.60f, 0.29f, 0.16f), new Color(0.70f, 0.36f, 0.20f), new Color(0.42f, 0.18f, 0.10f), 1f));
 
         var roadSh = Shader.Find("Stage8F/Road");
         void SetupRoadMat(Material m, float isCurb)
         {
-            m.SetColor("_BaseColor", new Color(0.39f, 0.38f, 0.37f));
-            m.SetColor("_CurbColor", new Color(0.43f, 0.41f, 0.39f));
-            m.SetColor("_DriftSandColor", new Color(0.72f, 0.37f, 0.21f));
+            m.SetColor("_BaseColor", new Color(0.46f, 0.44f, 0.42f));
+            m.SetColor("_CurbColor", new Color(0.52f, 0.50f, 0.47f));
+            m.SetColor("_DriftSandColor", new Color(0.60f, 0.165f, 0.046f).gamma);
             m.SetFloat("_IsCurb", isCurb);
             m.SetTexture("_RoadSoilMask", G("road_soil_mask.png"));
             m.SetVector("_RoadSoilRect", roadRect);
@@ -1399,7 +1423,7 @@ public static class Stage8FBuilder
             m.SetTexture("_SandMicroHrTex", T("sand_micro_height_rough.png"));
         }
         dict["Mat_RoadTrack"] = CreateOrUpdateMat("Mat_RoadTrack", roadSh, m => SetupRoadMat(m, 0f));
-        dict["Mat_RoadCurb"] = CreateOrUpdateMat("Mat_RoadCurb", roadSh, m => { SetupRoadMat(m, 1f); m.SetColor("_CurbColor", new Color(0.40f, 0.39f, 0.38f)); });
+        dict["Mat_RoadCurb"] = CreateOrUpdateMat("Mat_RoadCurb", roadSh, m => SetupRoadMat(m, 1f));
 
         waterMat = CreateOrUpdateMat("Mat_LakeWater", Shader.Find("Stage8F/Water"), m =>
         {
@@ -1428,17 +1452,17 @@ public static class Stage8FBuilder
             m.SetTexture("_BarkNormalTex", T("bark_normal.png"));
             m.SetTexture("_BarkRoughAoTex", T("bark_rough_ao.png"));
         }
-        dict["Mat_Wood_Bark"] = CreateOrUpdateMat("Mat_Wood_Bark", folSh, m => SetupFol(m, new Color(0.32f, 0.22f, 0.15f), Color.black, 1f, 0f));
-        dict["Mat_Wood_DryBark"] = CreateOrUpdateMat("Mat_Wood_DryBark", folSh, m => SetupFol(m, new Color(0.38f, 0.29f, 0.20f), Color.black, 1f, 0f));
-        dict["Mat_Foliage_Bright"] = CreateOrUpdateMat("Mat_Foliage_Bright", folSh, m => SetupFol(m, new Color(0.36f, 0.49f, 0.19f), new Color(0.62f, 0.76f, 0.25f), 0f, 0f));
-        dict["Mat_Foliage_Mid"] = CreateOrUpdateMat("Mat_Foliage_Mid", folSh, m => SetupFol(m, new Color(0.27f, 0.39f, 0.16f), new Color(0.48f, 0.64f, 0.21f), 0f, 0f));
-        dict["Mat_Foliage_Deep"] = CreateOrUpdateMat("Mat_Foliage_Deep", folSh, m => SetupFol(m, new Color(0.19f, 0.30f, 0.13f), new Color(0.36f, 0.52f, 0.18f), 0f, 0f));
-        dict["Mat_Foliage_BushBright"] = CreateOrUpdateMat("Mat_Foliage_BushBright", folSh, m => SetupFol(m, new Color(0.34f, 0.45f, 0.19f), new Color(0.56f, 0.68f, 0.24f), 0f, 0f));
-        dict["Mat_Foliage_BushMid"] = CreateOrUpdateMat("Mat_Foliage_BushMid", folSh, m => SetupFol(m, new Color(0.26f, 0.36f, 0.16f), new Color(0.44f, 0.56f, 0.21f), 0f, 0f));
-        dict["Mat_Foliage_DryScrub"] = CreateOrUpdateMat("Mat_Foliage_DryScrub", folSh, m => SetupFol(m, new Color(0.38f, 0.37f, 0.21f), new Color(0.56f, 0.54f, 0.26f), 0f, 0f));
-        dict["Mat_Foliage_AcaciaSage"] = CreateOrUpdateMat("Mat_Foliage_AcaciaSage", folSh, m => SetupFol(m, new Color(0.33f, 0.40f, 0.24f), new Color(0.52f, 0.60f, 0.30f), 0f, 0f));
-        dict["Mat_Foliage_AridPine"] = CreateOrUpdateMat("Mat_Foliage_AridPine", folSh, m => SetupFol(m, new Color(0.22f, 0.33f, 0.19f), new Color(0.36f, 0.50f, 0.24f), 0f, 0f));
-        grassMat = CreateOrUpdateMat("Mat_GrassTuft", folSh, m => SetupFol(m, new Color(0.35f, 0.46f, 0.19f), new Color(0.58f, 0.70f, 0.24f), 0f, 1f));
+        dict["Mat_Wood_Bark"] = CreateOrUpdateMat("Mat_Wood_Bark", folSh, m => SetupFol(m, new Color(0.28f, 0.19f, 0.13f), Color.black, 1f, 0f));
+        dict["Mat_Wood_DryBark"] = CreateOrUpdateMat("Mat_Wood_DryBark", folSh, m => SetupFol(m, new Color(0.36f, 0.26f, 0.18f), Color.black, 1f, 0f));
+        dict["Mat_Foliage_Bright"] = CreateOrUpdateMat("Mat_Foliage_Bright", folSh, m => SetupFol(m, new Color(0.46f, 0.51f, 0.18f), new Color(0.62f, 0.76f, 0.25f), 0f, 0f));
+        dict["Mat_Foliage_Mid"] = CreateOrUpdateMat("Mat_Foliage_Mid", folSh, m => SetupFol(m, new Color(0.30f, 0.37f, 0.14f), new Color(0.48f, 0.64f, 0.21f), 0f, 0f));
+        dict["Mat_Foliage_Deep"] = CreateOrUpdateMat("Mat_Foliage_Deep", folSh, m => SetupFol(m, new Color(0.18f, 0.24f, 0.10f), new Color(0.36f, 0.52f, 0.18f), 0f, 0f));
+        dict["Mat_Foliage_BushBright"] = CreateOrUpdateMat("Mat_Foliage_BushBright", folSh, m => SetupFol(m, new Color(0.41f, 0.47f, 0.17f), new Color(0.56f, 0.68f, 0.24f), 0f, 0f));
+        dict["Mat_Foliage_BushMid"] = CreateOrUpdateMat("Mat_Foliage_BushMid", folSh, m => SetupFol(m, new Color(0.25f, 0.33f, 0.12f), new Color(0.44f, 0.56f, 0.21f), 0f, 0f));
+        dict["Mat_Foliage_DryScrub"] = CreateOrUpdateMat("Mat_Foliage_DryScrub", folSh, m => SetupFol(m, new Color(0.36f, 0.35f, 0.19f), new Color(0.56f, 0.54f, 0.26f), 0f, 0f));
+        dict["Mat_Foliage_AcaciaSage"] = CreateOrUpdateMat("Mat_Foliage_AcaciaSage", folSh, m => SetupFol(m, new Color(0.37f, 0.41f, 0.19f), new Color(0.52f, 0.60f, 0.30f), 0f, 0f));
+        dict["Mat_Foliage_AridPine"] = CreateOrUpdateMat("Mat_Foliage_AridPine", folSh, m => SetupFol(m, new Color(0.17f, 0.25f, 0.13f), new Color(0.36f, 0.50f, 0.24f), 0f, 0f));
+        grassMat = CreateOrUpdateMat("Mat_GrassTuft", folSh, m => SetupFol(m, new Color(0.38f, 0.45f, 0.17f), new Color(0.58f, 0.70f, 0.24f), 0f, 1f));
 
         var tankSh = Shader.Find("Stage8F/Tank");
         void SetupTankMat(Material m, Color col, float met, float rgh, float hl)
@@ -1451,9 +1475,9 @@ public static class Stage8FBuilder
             m.SetFloat("_EmissiveStrength", 1.1f);
             m.SetTexture("_SandPatinaTex", T("desert_sand_patina.png"));
         }
-        dict["Mat_Tank_ArmorOlive"] = CreateOrUpdateMat("Mat_Tank_ArmorOlive", tankSh, m => SetupTankMat(m, new Color(0.20f, 0.22f, 0.15f), 0.12f, 0.74f, 0f));
-        dict["Mat_Tank_DarkMetal"] = CreateOrUpdateMat("Mat_Tank_DarkMetal", tankSh, m => SetupTankMat(m, new Color(0.18f, 0.19f, 0.20f), 0.85f, 0.42f, 0f));
-        dict["Mat_Tank_Tracks"] = CreateOrUpdateMat("Mat_Tank_Tracks", tankSh, m => SetupTankMat(m, new Color(0.16f, 0.15f, 0.14f), 0.35f, 0.82f, 0f));
+        dict["Mat_Tank_ArmorOlive"] = CreateOrUpdateMat("Mat_Tank_ArmorOlive", tankSh, m => SetupTankMat(m, new Color(0.14f, 0.19f, 0.10f), 0.10f, 0.66f, 0f));
+        dict["Mat_Tank_DarkMetal"] = CreateOrUpdateMat("Mat_Tank_DarkMetal", tankSh, m => SetupTankMat(m, new Color(0.16f, 0.17f, 0.16f), 0.88f, 0.38f, 0f));
+        dict["Mat_Tank_Tracks"] = CreateOrUpdateMat("Mat_Tank_Tracks", tankSh, m => SetupTankMat(m, new Color(0.10f, 0.10f, 0.11f), 0.25f, 0.82f, 0f));
         tankHeadMat = CreateOrUpdateMat("Mat_Tank_Headlight", tankSh, m => SetupTankMat(m, new Color(0.95f, 0.90f, 0.75f), 0.1f, 0.12f, 1f));
         dict["Mat_Tank_Headlight"] = tankHeadMat;
         stressTankMats = new[] { dict["Mat_Tank_ArmorOlive"], dict["Mat_Tank_DarkMetal"], tankHeadMat, dict["Mat_Tank_Tracks"] };
@@ -1468,28 +1492,29 @@ public static class Stage8FBuilder
             m.SetFloat("_EmissionEnergy", emE);
             m.SetFloat("_IsNeutralCal", neutral);
         }
-        dict["Mat_LookDev_Chrome"] = CreateOrUpdateMat("Mat_LookDev_Chrome", ldSh, m => SetupLd(m, new Color(0.94f, 0.95f, 0.96f), 1.0f, 0.04f, Color.black, 0f, 0f));
-        dict["Mat_LookDev_DarkGloss"] = CreateOrUpdateMat("Mat_LookDev_DarkGloss", ldSh, m => SetupLd(m, new Color(0.05f, 0.055f, 0.06f), 0.0f, 0.08f, Color.black, 0f, 0f));
-        lookdevEmMat = CreateOrUpdateMat("Mat_LookDev_Emissive", ldSh, m => SetupLd(m, new Color(1.0f, 0.78f, 0.40f), 0.0f, 0.28f, new Color(1.0f, 0.74f, 0.34f), 4.5f, 0f));
+        // Physically linear LookDev targets converted via .gamma for Unity Linear Color Space (Godot v13r1301 parity)
+        dict["Mat_LookDev_Chrome"] = CreateOrUpdateMat("Mat_LookDev_Chrome", ldSh, m => SetupLd(m, new Color(0.92f, 0.92f, 0.92f).gamma, 1.0f, 0.02f, Color.black, 0f, 0f));
+        dict["Mat_LookDev_DarkGloss"] = CreateOrUpdateMat("Mat_LookDev_DarkGloss", ldSh, m => SetupLd(m, new Color(0.025f, 0.025f, 0.03f).gamma, 0.0f, 0.04f, Color.black, 0f, 0f));
+        lookdevEmMat = CreateOrUpdateMat("Mat_LookDev_Emissive", ldSh, m => SetupLd(m, new Color(1.0f, 0.78f, 0.40f).gamma, 0.0f, 0.30f, new Color(1.0f, 0.72f, 0.32f).gamma, 4.5f, 0f));
         dict["Mat_LookDev_Emissive"] = lookdevEmMat;
-        dict["Mat_LookDev_Metal_R15"] = CreateOrUpdateMat("Mat_LookDev_Metal_R15", ldSh, m => SetupLd(m, new Color(0.82f, 0.80f, 0.76f), 1.0f, 0.15f, Color.black, 0f, 0f));
-        dict["Mat_LookDev_Metal_R40"] = CreateOrUpdateMat("Mat_LookDev_Metal_R40", ldSh, m => SetupLd(m, new Color(0.82f, 0.80f, 0.76f), 1.0f, 0.40f, Color.black, 0f, 0f));
-        dict["Mat_LookDev_Metal_R70"] = CreateOrUpdateMat("Mat_LookDev_Metal_R70", ldSh, m => SetupLd(m, new Color(0.82f, 0.80f, 0.76f), 1.0f, 0.70f, Color.black, 0f, 0f));
-        dict["Mat_LookDev_MidGrey18"] = CreateOrUpdateMat("Mat_LookDev_MidGrey18", ldSh, m => SetupLd(m, new Color(0.18f, 0.18f, 0.18f), 0.0f, 0.55f, Color.black, 0f, 1f));
-        dict["Mat_Rig_Frame"] = CreateOrUpdateMat("Mat_Rig_Frame", ldSh, m => SetupLd(m, new Color(0.16f, 0.17f, 0.18f), 0.7f, 0.48f, Color.black, 0f, 0f));
+        dict["Mat_LookDev_Metal_R15"] = CreateOrUpdateMat("Mat_LookDev_Metal_R15", ldSh, m => SetupLd(m, new Color(0.78f, 0.76f, 0.72f).gamma, 1.0f, 0.15f, Color.black, 0f, 0f));
+        dict["Mat_LookDev_Metal_R40"] = CreateOrUpdateMat("Mat_LookDev_Metal_R40", ldSh, m => SetupLd(m, new Color(0.78f, 0.76f, 0.72f).gamma, 1.0f, 0.40f, Color.black, 0f, 0f));
+        dict["Mat_LookDev_Metal_R70"] = CreateOrUpdateMat("Mat_LookDev_Metal_R70", ldSh, m => SetupLd(m, new Color(0.78f, 0.76f, 0.72f).gamma, 1.0f, 0.70f, Color.black, 0f, 0f));
+        dict["Mat_LookDev_MidGrey18"] = CreateOrUpdateMat("Mat_LookDev_MidGrey18", ldSh, m => SetupLd(m, new Color(0.18f, 0.18f, 0.18f).gamma, 0.0f, 0.85f, Color.black, 0f, 1f));
+        dict["Mat_Rig_Frame"] = CreateOrUpdateMat("Mat_Rig_Frame", ldSh, m => SetupLd(m, new Color(0.06f, 0.06f, 0.065f).gamma, 0.0f, 0.88f, Color.black, 0f, 0f));
         dict["Mat_LookDev_Glass"] = CreateOrUpdateMat("Mat_LookDev_Glass", Shader.Find("Stage8F/LookDevGlass"), m =>
         {
             m.SetColor("_Tint", new Color(0.88f, 0.96f, 0.96f));
             m.SetFloat("_IOR", 1.52f);
         });
 
-        rainStreakMat = CreateOrUpdateMat("Mat_RainStreak", Shader.Find("Stage8F/RainStreak"), m => m.SetColor("_Tint", new Color(0.78f, 0.84f, 0.92f, 0.30f)));
+        rainStreakMat = CreateOrUpdateMat("Mat_RainStreak", Shader.Find("Stage8F/RainStreak"), m => m.SetColor("_Tint", new Color(0.80f, 0.86f, 0.94f, 0.42f)));
         rainCurtainMat = CreateOrUpdateMat("Mat_RainCurtain", Shader.Find("Stage8F/RainCurtain"), m =>
         {
             m.SetTexture("_MainTex", T("rain_curtain_streaks.png"));
-            m.SetColor("_Tint", new Color(0.64f, 0.71f, 0.78f, 0.22f));
+            m.SetColor("_Tint", new Color(0.68f, 0.75f, 0.84f, 0.30f));
         });
-        rainMistMat = CreateOrUpdateMat("Mat_RainMist", Shader.Find("Stage8F/RainMist"), m => m.SetColor("_Tint", new Color(0.68f, 0.74f, 0.80f, 0.14f)));
+        rainMistMat = CreateOrUpdateMat("Mat_RainMist", Shader.Find("Stage8F/RainMist"), m => m.SetColor("_Tint", new Color(0.72f, 0.78f, 0.84f, 0.24f)));
         cloudShadowMat = CreateOrUpdateMat("Mat_CloudShadow", Shader.Find("Stage8F/CloudShadow"), m => { });
 
         return dict;

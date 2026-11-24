@@ -2,6 +2,9 @@
 #define STAGE8F_COMMON_INCLUDED
 
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+#ifndef _CLEARCOAT
+#define _CLEARCOAT 1
+#endif
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/AmbientOcclusion.hlsl"
@@ -31,6 +34,11 @@ float3 _Stage8SkyBreakDir;
 float _Stage8CloudCoverage;
 float _Stage8CloudBreakStrength;
 float4 _Stage8CloudBreakCenterXZ;
+float _Stage8SunSpecularScale;
+float3 _Stage8TankBasePosWS;
+float3 _Stage8RainDirWorld;
+float _Stage8PuddleTime;
+float _Stage8MicroNormalStrength;
 
 void Stage8ApplyPlanarClip(float3 posWS)
 {
@@ -134,6 +142,49 @@ float Stage8SampleRainShelter(float3 posWS)
     return smoothstep(0.18, 0.55, roofY - posWS.y);
 }
 
+// 5-tap filtered overhead exposure (1=exposed, 0=sheltered) and multi-scale canopy/tank sky AO
+void Stage8SampleRainOccAndSkyAO(float3 posWS, out float exposed, out float skyAO)
+{
+    exposed = 1.0;
+    skyAO = 1.0;
+    if (_Stage8RainOccYRange.z < 0.5)
+        return;
+    float2 uv = float2((posWS.x - _Stage8RainOccRect.x) * _Stage8RainOccRect.z,
+                       (posWS.z - _Stage8RainOccRect.y) * _Stage8RainOccRect.w);
+    if (any(uv <= 0.005) || any(uv >= 0.995))
+        return;
+
+    float roof0 = SAMPLE_TEXTURE2D_LOD(_Stage8RainOccTex, sampler_Stage8RainOccTex, uv, 0).r;
+    float h0 = roof0 - posWS.y;
+    float occ0 = 1.0 - smoothstep(0.18, 0.55, h0);
+    float blk0 = smoothstep(0.40, 1.45, h0) * exp(-max(h0 - 2.0, 0.0) * 0.06);
+
+    float2 off = float2(2.65 * _Stage8RainOccRect.z, 2.65 * _Stage8RainOccRect.w);
+    float roof1 = SAMPLE_TEXTURE2D_LOD(_Stage8RainOccTex, sampler_Stage8RainOccTex, clamp(uv + float2(off.x, off.y), 0.002, 0.998), 0).r;
+    float roof2 = SAMPLE_TEXTURE2D_LOD(_Stage8RainOccTex, sampler_Stage8RainOccTex, clamp(uv + float2(-off.x, off.y), 0.002, 0.998), 0).r;
+    float roof3 = SAMPLE_TEXTURE2D_LOD(_Stage8RainOccTex, sampler_Stage8RainOccTex, clamp(uv + float2(off.x, -off.y), 0.002, 0.998), 0).r;
+    float roof4 = SAMPLE_TEXTURE2D_LOD(_Stage8RainOccTex, sampler_Stage8RainOccTex, clamp(uv + float2(-off.x, -off.y), 0.002, 0.998), 0).r;
+
+    float h1 = roof1 - posWS.y;
+    float h2 = roof2 - posWS.y;
+    float h3 = roof3 - posWS.y;
+    float h4 = roof4 - posWS.y;
+
+    float occAvg = 0.25 * (
+        (1.0 - smoothstep(0.18, 0.55, h1)) +
+        (1.0 - smoothstep(0.18, 0.55, h2)) +
+        (1.0 - smoothstep(0.18, 0.55, h3)) +
+        (1.0 - smoothstep(0.18, 0.55, h4)));
+    exposed = saturate(lerp(occAvg, occ0, 0.72));
+
+    float blk1 = smoothstep(0.40, 1.45, h1) * exp(-max(h1 - 2.0, 0.0) * 0.06);
+    float blk2 = smoothstep(0.40, 1.45, h2) * exp(-max(h2 - 2.0, 0.0) * 0.06);
+    float blk3 = smoothstep(0.40, 1.45, h3) * exp(-max(h3 - 2.0, 0.0) * 0.06);
+    float blk4 = smoothstep(0.40, 1.45, h4) * exp(-max(h4 - 2.0, 0.0) * 0.06);
+    float aoBlock = blk0 * 2.2 + blk1 + blk2 + blk3 + blk4;
+    skyAO = clamp(1.0 - (aoBlock / 6.2) * 0.86, 0.16, 1.0);
+}
+
 // Unpack tangent normal with variable scale and orient to world space via simple Orthonormal basis around wn
 float3 Stage8PerturbNormalWS(float3 wn, float2 slopeXY)
 {
@@ -173,8 +224,161 @@ void Stage8SampleTriplanarNormalAndData(
         SAMPLE_TEXTURE2D(dTex, sampD, posWS.xy * scale) * blend.z;
 }
 
-// Option B Procedural Non-Repeating Dynamic/Frozen Convex Rain Beads (Look-Dev, Rock, Tank, Curb)
-// Top faces dense, side slopes animate downward sliding while raining and freeze cleanly when rain stops.
+uint3 Stage8Pcg3dU(uint3 v)
+{
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
+}
+
+float3 Stage8RockH3(int2 p, uint seed)
+{
+    uint3 v = uint3((uint)(p.x + 16384), (uint)(p.y + 16384), seed);
+    return (float3)Stage8Pcg3dU(v) * (1.0 / 4294967295.0);
+}
+
+float Stage8RockVNoise2(float2 p)
+{
+    int2 ip = (int2)floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = Stage8RockH3(ip, 19u).x;
+    float b = Stage8RockH3(ip + int2(1, 0), 19u).x;
+    float c = Stage8RockH3(ip + int2(0, 1), 19u).x;
+    float d = Stage8RockH3(ip + int2(1, 1), 19u).x;
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+// 3-layer Nyquist-antialiased stochastic raindrops + macro patch clusters + active/frozen rain pulse
+float3 Stage8EvalRockBeads2D(float2 p, float rainT, float patchBias, float topBoost, uint seed)
+{
+    float fwMin = min(length(ddx(p)), length(ddy(p)));
+    float fwMax = max(length(ddx(p)), length(ddy(p)));
+    float nyq = 1.0 - smoothstep(0.45, 1.35, lerp(fwMin, fwMax, 0.25));
+    if (nyq < 0.02)
+        return 0.0;
+
+    float nLo = Stage8RockVNoise2(p * 0.21 + float2((float)seed * 0.13, 2.7));
+    float nMi = Stage8RockVNoise2(p * 0.57 - float2(4.1, (float)seed * 0.09));
+    float macro = smoothstep(0.28, 0.80, nLo * 0.65 + nMi * 0.35 + patchBias);
+
+    float cov0 = 0.0;
+    float2 n0 = 0.0;
+    if (topBoost > 0.05)
+    {
+        float2x2 rot0 = float2x2(0.9205, -0.3907, 0.3907, 0.9205);
+        float2x2 rot0Inv = float2x2(0.9205, 0.3907, -0.3907, 0.9205);
+        float2 p0 = mul(rot0, p * 0.62) + float2(-2.9, 4.1);
+        float fw0Min = min(length(ddx(p0)), length(ddy(p0)));
+        float fw0Max = max(length(ddx(p0)), length(ddy(p0)));
+        float nyq0 = 1.0 - smoothstep(0.45, 1.35, lerp(fw0Min, fw0Max, 0.25));
+        int2 c0 = (int2)floor(p0);
+        float2 f0 = frac(p0);
+        float3 h0 = Stage8RockH3(c0, seed + 11u);
+        float2 ctr0 = float2(0.25 + h0.x * 0.50, 0.25 + h0.y * 0.50);
+        float keep0 = step(lerp(0.78, 0.38, macro), h0.z);
+        float cyc0 = frac(rainT * (0.11 + 0.13 * frac(h0.y * 6.1)) + h0.x * 13.7);
+        float pulse0 = (frac(h0.z * 4.3) > 0.60) ? (smoothstep(0.0, 0.16, cyc0) * (1.0 - smoothstep(0.84, 0.99, cyc0))) : 1.0;
+        float r0 = lerp(0.11, 0.26, frac(h0.z * 9.31)) * lerp(0.86, 1.08, pulse0);
+        float2 d0 = (f0 - ctr0) / max(r0, 0.001);
+        cov0 = smoothstep(1.0, 0.54, dot(d0, d0)) * keep0 * pulse0 * topBoost * nyq0;
+        n0 = mul(rot0Inv, d0 * (cov0 * 1.10));
+    }
+
+    int2 c1 = (int2)floor(p);
+    float2 f1 = frac(p);
+    float3 h1 = Stage8RockH3(c1, seed);
+    float2 ctr1 = float2(0.25 + h1.x * 0.50, 0.25 + h1.y * 0.50);
+    float k1Hi = lerp(0.88, 0.72, topBoost);
+    float k1Lo = lerp(0.50, 0.20, topBoost);
+    float keep1 = step(lerp(k1Hi, k1Lo, macro), h1.z);
+    float cyc1 = frac(rainT * (0.14 + 0.16 * frac(h1.x * 5.7)) + h1.y * 11.3);
+    float pulse1 = (frac(h1.z * 3.7) > 0.62) ? (smoothstep(0.0, 0.16, cyc1) * (1.0 - smoothstep(0.84, 0.99, cyc1))) : 1.0;
+    float r1 = lerp(0.075, 0.21, frac(h1.z * 7.13)) * lerp(0.85, 1.08, pulse1);
+    float2 d1 = (f1 - ctr1) / max(r1, 0.001);
+    float cov1 = smoothstep(1.0, 0.54, dot(d1, d1)) * keep1 * pulse1;
+    float2 n1 = d1 * (cov1 * 1.00);
+
+    float2x2 rot2 = float2x2(0.777, -0.629, 0.629, 0.777);
+    float2x2 rot2Inv = float2x2(0.777, 0.629, -0.629, 0.777);
+    float2 p2 = mul(rot2, p * 1.97) + float2(5.3, -3.9);
+    float fw2Min = min(length(ddx(p2)), length(ddy(p2)));
+    float fw2Max = max(length(ddx(p2)), length(ddy(p2)));
+    float nyq2 = 1.0 - smoothstep(0.45, 1.35, lerp(fw2Min, fw2Max, 0.25));
+    int2 c2 = (int2)floor(p2);
+    float2 f2 = frac(p2);
+    float3 h2 = Stage8RockH3(c2, seed + 29u);
+    float2 ctr2 = float2(0.25 + h2.x * 0.50, 0.25 + h2.y * 0.50);
+    float k2Hi = lerp(0.90, 0.76, topBoost);
+    float k2Lo = lerp(0.60, 0.26, topBoost);
+    float keep2 = step(lerp(k2Hi, k2Lo, macro), h2.z);
+    float cyc2 = frac(rainT * (0.20 + 0.18 * frac(h2.y * 4.3)) + h2.x * 9.7);
+    float pulse2 = (frac(h2.z * 5.1) > 0.55) ? (smoothstep(0.0, 0.15, cyc2) * (1.0 - smoothstep(0.82, 0.99, cyc2))) : 1.0;
+    float r2 = lerp(0.070, 0.19, frac(h2.z * 11.7)) * lerp(0.85, 1.08, pulse2);
+    float2 d2 = (f2 - ctr2) / max(r2, 0.001);
+    float cov2 = smoothstep(1.0, 0.52, dot(d2, d2)) * keep2 * pulse2 * nyq2;
+    float2 n2 = mul(rot2Inv, d2 * (cov2 * 0.80));
+
+    float covOut = saturate(max(max(cov0, cov1), cov2 * 0.90) * nyq);
+    float2 nOut = (n0 + n1 * (1.0 - cov0 * 0.60) + n2 * (1.0 - max(cov0, cov1) * 0.65)) * nyq;
+    return float3(covOut, nOut.x, nOut.y);
+}
+
+// Sticky-slip gravity sliding side/cliff drips (stops/freezes cleanly when flowTime pauses)
+float3 Stage8EvalDripLayer(float2 uvDown, float rainT, uint seed)
+{
+    float nyq = 1.0 - smoothstep(0.35, 0.98, length(fwidth(uvDown)));
+    if (nyq < 0.02)
+        return 0.0;
+
+    int ix = (int)floor(uvDown.x);
+    float fx = frac(uvDown.x);
+    float3 hc = Stage8RockH3(int2(ix, (int)seed), 71u);
+    float ySlotF = uvDown.y * 0.36;
+    int iy = (int)floor(ySlotF);
+    float fy = frac(ySlotF);
+    float3 hs = Stage8RockH3(int2(ix, iy), seed + 41u);
+    if (hs.z < 0.46)
+        return 0.0;
+
+    float xCtr = 0.32 + hc.x * 0.36 + sin(uvDown.y * (1.1 + hc.y * 0.8) + hc.z * 6.2831853) * 0.085;
+    float dx = fx - xCtr;
+    float ct = frac(rainT * (0.22 + hs.x * 0.24) + hs.y * 17.3);
+    float slip = smoothstep(0.14, 0.44, ct) * 0.44 + smoothstep(0.54, 0.88, ct) * 0.44;
+    float headY = 0.09 + slip;
+    float vis = smoothstep(0.0, 0.10, ct) * (1.0 - smoothstep(0.84, 0.98, ct));
+    float headR = lerp(0.085, 0.145, hs.y) * vis;
+    float2 dh = float2(dx, (fy - headY) / (0.36 * 1.35));
+    float2 dhn = dh / max(headR, 0.001);
+    float headCov = smoothstep(1.0, 0.42, dot(dhn, dhn)) * vis;
+    float2 headN = dhn * (headCov * 1.15);
+
+    float wakeDy = (headY - fy) / 0.36;
+    float trailLen = lerp(0.55, 1.40, hs.x) * smoothstep(0.14, 0.55, ct);
+    float along = saturate(wakeDy / max(trailLen, 0.01));
+    float trailIn = step(0.0, wakeDy) * (1.0 - smoothstep(0.52, 1.0, along)) * smoothstep(0.0, 0.08, fy) * vis;
+    float wTrail = headR * lerp(0.46, 0.18, along);
+    float txN = clamp(dx / max(wTrail, 0.001), -1.2, 1.2);
+    float trailCov = smoothstep(1.0, 0.32, abs(txN)) * trailIn * 0.80;
+    float2 trailN = float2(txN * trailCov * 0.60, 0.0);
+
+    return float3(saturate(max(headCov, trailCov) * nyq), lerp(trailN, headN, headCov) * nyq);
+}
+
+float3 Stage8EvalSlidingDrips(float2 uvDown, float rainT, uint seed)
+{
+    float3 d1 = Stage8EvalDripLayer(uvDown, rainT, seed);
+    float3 d2 = Stage8EvalDripLayer(uvDown * 1.31 + float2(0.53, 1.39), rainT + 1.7, seed + 109u);
+    return float3(saturate(max(d1.x, d2.x)), d1.yz + d2.yz * (1.0 - d1.x * 0.65));
+}
+
+// Unified Non-Repeating Dynamic/Frozen Convex Rain Beads + Sticky-Slip Side Drips + Upward Coalesced Puddles
 void Stage8EvalRainBeads(
     float3 localOrWorldPos,
     float3 wn,
@@ -188,85 +392,51 @@ void Stage8EvalRainBeads(
     beadMask = 0.0;
     outNormalWS = wn;
     outClearCoat = 0.0;
-    if (wetness <= 0.02)
+    if (wetness <= 0.02 || beadDensityMult <= 0.01)
         return;
 
-    float upWeight = smoothstep(-0.08, 0.45, wn.y);
-    float topCluster = smoothstep(0.30, 0.88, wn.y);
-    float sideSlope = saturate((1.0 - smoothstep(0.55, 0.92, wn.y)) * smoothstep(-0.10, 0.25, wn.y));
+    float upOrient = lerp(0.12, 1.0, smoothstep(-0.35, 0.55, wn.y));
+    float topBoost = smoothstep(0.25, 0.88, wn.y);
+    float sideMask = (1.0 - smoothstep(0.55, 0.90, abs(wn.y))) * smoothstep(-0.15, 0.25, wn.y);
+    float sideScale = lerp(0.55, 1.0, topBoost);
+    float patchBias = lerp(-0.18, 0.24, saturate(topBoost * saturate(beadDensityMult)));
 
-    float totalBead = 0.0;
-    float3 bumpAccum = 0.0;
+    float3 wabs = pow(abs(wn), 4.0);
+    wabs /= max(wabs.x + wabs.y + wabs.z, 1e-4);
 
-    // 3 non-aligned triplanar/world layers at coprime spatial scales
-    float3 wabs = pow(abs(wn), 3.0);
-    wabs /= max(dot(wabs, 1.0), 1e-4);
+    float2 uvX = float2(localOrWorldPos.z, -localOrWorldPos.y);
+    float2 uvY = localOrWorldPos.xz;
+    float2 uvZ = float2(localOrWorldPos.x, -localOrWorldPos.y);
 
-    // Large-scale irregular cluster mask breaking any repetitive bubble-wrap look
-    float clusterMask = smoothstep(0.24, 0.80, Stage8Fbm3(localOrWorldPos.xz * 0.58 + localOrWorldPos.y * 0.37));
+    float3 rbX = (wabs.x > 0.05) ? Stage8EvalRockBeads2D(uvX * 5.8, flowTime, -0.10, 0.0, 29u) : 0.0;
+    float3 rbY = (wabs.y > 0.05) ? Stage8EvalRockBeads2D(uvY * 5.8, flowTime, patchBias, topBoost, 61u) : 0.0;
+    float3 rbZ = (wabs.z > 0.05) ? Stage8EvalRockBeads2D(uvZ * 5.8, flowTime, -0.10, 0.0, 97u) : 0.0;
+    float covB = (wabs.x * rbX.x * sideScale + wabs.y * rbY.x + wabs.z * rbZ.x * sideScale) * upOrient * saturate(beadDensityMult);
 
-    // Coalesced shallow upward-face water puddles ("汇聚水滩") on horizontal ledges/tops
-    float poolFbm = Stage8Fbm3(localOrWorldPos.xz * 6.8 + float2(1.4, -2.3));
-    float topPool = smoothstep(0.50, 0.72, poolFbm) * smoothstep(0.66, 0.90, wn.y) * clusterMask;
+    float3 rdX = (sideMask > 0.05 && wabs.x > 0.05) ? Stage8EvalSlidingDrips(uvX * 2.6, flowTime, 157u) : 0.0;
+    float3 rdZ = (sideMask > 0.05 && wabs.z > 0.05) ? Stage8EvalSlidingDrips(uvZ * 2.6, flowTime, 223u) : 0.0;
+    float covD = (wabs.x * rdX.x + wabs.z * rdZ.x) * sideMask;
 
-    // Choose best local 2D coordinates avoiding stretch on sides vs top
-    float2 pTop = localOrWorldPos.xz;
-    float2 pSide = abs(wn.x) > abs(wn.z)
-        ? float2(localOrWorldPos.z, -localOrWorldPos.y)
-        : float2(localOrWorldPos.x, -localOrWorldPos.y);
+    // Gentle upward coalesced shallow puddle film patches
+    float poolFbm = Stage8Fbm3(localOrWorldPos.xz * 4.2 + float2(1.4, -2.3));
+    float topPool = smoothstep(0.56, 0.78, poolFbm) * smoothstep(0.72, 0.94, wn.y) * wetness;
 
-    static const float scales[3] = { 24.0, 43.0, 67.0 };
-    static const float rads[3]   = { 0.33, 0.27, 0.22 };
-    static const float2x2 rots[3] = {
-        float2x2(0.940, -0.342, 0.342, 0.940),
-        float2x2(0.540,  0.841, -0.841, 0.540),
-        float2x2(-0.766, 0.643, -0.643, -0.766)
-    };
-
-    [unroll]
-    for (int L = 0; L < 3; L++)
-    {
-        float2 baseP = lerp(pSide, pTop, topCluster);
-        float2 p = mul(rots[L], baseP) * scales[L];
-
-        // Side slope gravity slide driven by _Stage8RainFlowTime (freezes instantaneously on K stop)
-        float colHash = Stage8Hash21(int2((int)floor(p.x * 0.5), L), 73u);
-        float dropSpeed = (0.35 + 0.65 * colHash) * sideSlope;
-        p.y -= flowTime * dropSpeed * (1.1 + L * 0.25);
-
-        int2 ip = (int2)floor(p);
-        float2 fp = frac(p);
-        float2 rnd = Stage8Hash22(ip, 19u + (uint)L * 37u);
-        float existProb = lerp(0.28, 0.72, topCluster) * saturate(beadDensityMult) * lerp(0.35, 1.0, clusterMask);
-        if (rnd.x < existProb)
-        {
-            float2 center = 0.22 + 0.56 * Stage8Hash22(ip + int2(17, 29), 91u + (uint)L);
-            float2 delta = fp - center;
-            float elong = 1.0 + sideSlope * 0.48 * _Stage8RainMotionActive;
-            delta.y /= elong;
-            float r = rads[L] * (0.60 + 0.62 * rnd.y);
-            float d = length(delta) / r;
-            if (d < 1.0)
-            {
-                float h = sqrt(max(0.0, 1.0 - d * d));
-                totalBead = max(totalBead, smoothstep(1.0, 0.62, d));
-                float2 slope = -(delta / max(r, 1e-4)) / max(h, 0.30);
-                bumpAccum += float3(slope.x, slope.y, 0.0) * (1.25 * h);
-            }
-        }
-    }
-
-    beadMask = saturate(max(totalBead, topPool * 0.85) * upWeight * wetness);
+    beadMask = saturate(max(max(covB, covD), topPool * 0.70) * wetness);
     if (beadMask > 0.01)
     {
-        float3 poolNormal = lerp(wn, Stage8PerturbNormalWS(wn, bumpAccum.xy * (0.34 * saturate(totalBead * upWeight * wetness))), 1.0 - topPool * 0.78);
-        outNormalWS = poolNormal;
-        outClearCoat = saturate(max(beadMask * 0.65, topPool * wetness * 0.55));
+        float3 dnX = (float3(0.0, -rbX.z, rbX.y) * (sideScale * upOrient) + float3(0.0, -rdX.z, rdX.y) * sideMask) * wabs.x;
+        float3 dnY = float3(rbY.y, 0.0, rbY.z) * (upOrient * wabs.y);
+        float3 dnZ = (float3(rbZ.y, -rbZ.z, 0.0) * (sideScale * upOrient) + float3(rdZ.y, -rdZ.z, 0.0) * sideMask) * wabs.z;
+        float3 bTot = (dnX + dnY + dnZ) * saturate(wetness * saturate(beadDensityMult));
+        bTot -= wn * dot(bTot, wn);
+        float3 beadN = SafeNormalize(wn + bTot * (0.72 * (1.0 - topPool * 0.75)));
+        outNormalWS = beadN;
+        outClearCoat = saturate(max(beadMask * 0.68, topPool * 0.55));
     }
 }
 
-// Unified Camera-Rotation-Aware Fine Quartz Micro-Glints (Noon sunlight & Rain cloud-break light)
-// Never uniform dots and never large white squares: delicate Voronoi mineral grain clusters shifting dynamically on camera pan.
+// Unified Camera-Rotation-Aware Fine Quartz Micro-Glints (Godot v13r1301 parity)
+// Irregular patchy crystal sparkles shifting smoothly when rotating or translating camera.
 half3 Stage8EvalQuartzMicroGlints(
     float3 posWS,
     float3 wn,
@@ -277,35 +447,69 @@ half3 Stage8EvalQuartzMicroGlints(
     float localWet,
     float weatherMode)
 {
-    if (_Stage8OptMicroOptics < 0.5 || closeDetail <= 0.03 || weatherMode > 1.5)
+    if (_Stage8OptMicroOptics < 0.5 || closeDetail <= 0.02 || weatherMode > 1.5 || _Stage8MesopicFactor >= 0.90)
         return 0.0h;
 
-    // Irregular macro patch gating so only scattered regions shimmer from any viewpoint
-    float patchA = Stage8Fbm3(posWS.xz * 0.14 + posWS.y * 0.08 + float2(3.1, -5.7));
-    float patchB = Stage8ValueNoise(posWS.xz * 0.42 - posWS.y * 0.17);
-    float patchGate = smoothstep(0.42, 0.74, patchA * 0.72 + patchB * 0.28);
-    if (patchGate <= 0.01)
-        return 0.0h;
+    float3 camBack = SafeNormalize(-GetViewForwardDir());
+    float distCam = length(_Stage8ActiveCamPos - posWS);
+    float3 glintEye = _Stage8ActiveCamPos - camBack * min(0.40, distCam * 0.35);
+    float3 headView = SafeNormalize(glintEye - posWS);
+    float3 glintView = SafeNormalize(lerp(headView, camBack, 0.76));
 
-    float2 p = posWS.xz * 0.86 + posWS.xy * 0.24 + posWS.zy * 0.24;
-    float f1a, f2a, f1b, f2b;
-    float2 rndA, rndB;
-    Stage8Voronoi(p * 34.0, 311u, f1a, f2a, rndA);
-    Stage8Voronoi(float2(0.76 * p.x - 0.65 * p.y, 0.65 * p.x + 0.76 * p.y) * 58.0, 509u, f1b, f2b, rndB);
+    float3 unW = float3(
+        Stage8ValueNoise(posWS.xz * 0.38 + float2(posWS.y * 0.28, posWS.y * 0.28)) - 0.5,
+        0.18 * (Stage8ValueNoise(posWS.zy * 0.55) - 0.5),
+        Stage8ValueNoise(posWS.xy * 0.38 - float2(3.7, 1.9)) - 0.5
+    ) * 1.35;
+    float3 patchWn = SafeNormalize(wn + unW);
+    float3 glintL = (localWet < 0.5) ? SafeNormalize(mainLightDir) : SafeNormalize(_Stage8SkyBreakDir);
+    float3 halfR = SafeNormalize(glintL + glintView);
+    float macroSlope = smoothstep(0.32, 0.78, max(dot(patchWn, halfR), 0.0));
+    float veinCluster = smoothstep(0.24, 0.66, Stage8ValueNoise(posWS.xz * 0.52 + float2(posWS.y * 0.38, 3.1)));
 
-    float grainA = smoothstep(0.30, 0.04, f1a) * step(0.83, Stage8Hash21((int2)(rndA * 4096.0), 17u));
-    float grainB = smoothstep(0.28, 0.04, f1b) * step(0.86, Stage8Hash21((int2)(rndB * 4096.0), 43u));
+    float3 cp1 = posWS * 38.0;
+    int3 cid1 = (int3)floor(cp1);
+    float3 rh1 = (float3)Stage8Pcg3dU((uint3)(cid1 + int3(8192, 8192, 8192))) * (1.0 / 4294967295.0);
+    float3 ctr1 = float3(0.26 + rh1.x * 0.48, 0.26 + rh1.y * 0.48, 0.26 + frac(rh1.z * 7.3) * 0.48);
+    float cm1 = 1.0 - smoothstep(0.08, 0.26, length(frac(cp1) - ctr1));
+    float nyq1 = 1.0 - smoothstep(0.55, 1.45, lerp(min(length(ddx(cp1)), length(ddy(cp1))), max(length(ddx(cp1)), length(ddy(cp1))), 0.35));
+    float3 jt1 = float3(rh1.x, rh1.y, frac(rh1.x * 13.7 + rh1.y * 7.3)) - 0.5;
+    float3 rn1 = SafeNormalize(wn + jt1 * 0.80);
 
-    float3 facetNA = normalize(wn + float3(rndA.x - 0.5, 0.22, rndA.y - 0.5) * 0.64);
-    float3 facetNB = normalize(wn + float3(rndB.y - 0.5, 0.25, rndB.x - 0.5) * 0.68);
-    float3 lightDir = weatherMode > 0.5 ? normalize(_Stage8SkyBreakDir) : normalize(mainLightDir);
-    float3 hVec = normalize(lightDir + viewDirWS);
+    float3 cp2 = posWS * 64.0;
+    int3 cid2 = (int3)floor(cp2);
+    float3 rh2 = (float3)Stage8Pcg3dU((uint3)(cid2 + int3(16384, 16384, 16384))) * (1.0 / 4294967295.0);
+    float3 ctr2 = float3(0.26 + rh2.x * 0.48, 0.26 + rh2.y * 0.48, 0.26 + frac(rh2.z * 11.7) * 0.48);
+    float cm2 = 1.0 - smoothstep(0.08, 0.26, length(frac(cp2) - ctr2));
+    float nyq2 = (1.0 - smoothstep(0.55, 1.45, lerp(min(length(ddx(cp2)), length(ddy(cp2))), max(length(ddx(cp2)), length(ddy(cp2))), 0.35))) * (1.0 - smoothstep(8.0, 24.0, distCam));
+    float3 jt2 = float3(rh2.x, rh2.y, frac(rh2.x * 11.3 + rh2.y * 5.9)) - 0.5;
+    float3 rn2 = SafeNormalize(wn + jt2 * 0.82);
 
-    float specA = pow(saturate(dot(facetNA, hVec)), 48.0) * grainA;
-    float specB = pow(saturate(dot(facetNB, hVec)), 56.0) * grainB;
-    float3 tint = weatherMode > 0.5 ? float3(0.68, 0.58, 0.54) * 0.14 : mainLightCol * 0.22;
-    float glintVal = (specA * 0.65 + specB * 0.55) * patchGate * closeDetail * lerp(1.0, 0.62, localWet);
-    return (half3)(tint * glintVal);
+    float3 cp3 = posWS * 92.0;
+    int3 cid3 = (int3)floor(cp3);
+    float3 rh3 = (float3)Stage8Pcg3dU((uint3)(cid3 + int3(24576, 24576, 24576))) * (1.0 / 4294967295.0);
+    float3 ctr3 = float3(0.26 + rh3.x * 0.48, 0.26 + rh3.y * 0.48, 0.26 + frac(rh3.z * 17.3) * 0.48);
+    float cm3 = 1.0 - smoothstep(0.08, 0.25, length(frac(cp3) - ctr3));
+    float nyq3 = (1.0 - smoothstep(0.55, 1.45, lerp(min(length(ddx(cp3)), length(ddy(cp3))), max(length(ddx(cp3)), length(ddy(cp3))), 0.35))) * (1.0 - smoothstep(5.0, 15.0, distCam));
+    float3 jt3 = float3(rh3.x, rh3.y, frac(rh3.x * 17.1 + rh3.y * 9.3)) - 0.5;
+    float3 rn3 = SafeNormalize(wn + jt3 * 0.84);
+
+    float dfR = closeDetail * (1.0 - _Stage8MesopicFactor) * veinCluster * macroSlope;
+    if (localWet < 0.5)
+    {
+        float sp1 = pow(max(dot(rn1, halfR), 0.0), 240.0) * step(0.18, rh1.z) * cm1 * nyq1;
+        float sp2 = pow(max(dot(rn2, halfR), 0.0), 240.0) * step(0.20, rh2.z) * cm2 * nyq2;
+        float sp3 = pow(max(dot(rn3, halfR), 0.0), 260.0) * step(0.22, rh3.z) * cm3 * nyq3;
+        float comb = (sp1 * 0.72 + sp2 * 0.58 + sp3 * 0.46) * (1.0 - localWet * 2.0) * dfR;
+        return (half3)(float3(1.0, 0.94, 0.80) * clamp(comb * 1.15, 0.0, 1.08));
+    }
+    else
+    {
+        float spw1 = pow(max(dot(rn1, halfR), 0.0), 180.0) * step(0.24, rh1.z) * cm1 * nyq1;
+        float spw2 = pow(max(dot(rn2, halfR), 0.0), 180.0) * step(0.26, rh2.z) * cm2 * nyq2;
+        float combW = (spw1 * 0.70 + spw2 * 0.50) * localWet * dfR;
+        return (half3)(float3(0.78, 0.84, 0.92) * clamp(combW * 0.30, 0.0, 0.30));
+    }
 }
 
 // Full Forward+ URP 17.6 PBR Surface Lighting + Main Light + Cluster Additional Lights + IBL + Mesopic shift
@@ -339,13 +543,7 @@ half3 Stage8EvaluateLitPBR(
 
     BRDFData brdfDataClearCoat = (BRDFData)0;
 #if defined(_CLEARCOAT) || defined(_CLEARCOATMAP)
-    if (clearCoatMask > 0.01h)
-    {
-        half dummyAlpha = 1.0h;
-        InitializeBRDFData(half3(1, 1, 1), 0.0h, half3(0, 0, 0), clearCoatSmoothness, dummyAlpha, brdfDataClearCoat);
-        brdfDataClearCoat.diffuse = 0.0h;
-        brdfDataClearCoat.specular = kDielectricSpec.rrr;
-    }
+    InitializeBRDFDataClearCoat(clearCoatMask, clearCoatSmoothness, brdfData, brdfDataClearCoat);
 #endif
 
     half4 shadowMask = half4(1, 1, 1, 1);
@@ -374,11 +572,29 @@ half3 Stage8EvaluateLitPBR(
     #endif
     {
         half mainAtten = mainLight.shadowAttenuation * mainLight.distanceAttenuation * lerp(1.0h, aoFactor.directAmbientOcclusion, 0.35h);
-        lightingData.mainLightColor += LightingPhysicallyBased(
-            brdfData, brdfDataClearCoat,
-            mainLight.color, mainLight.direction, mainAtten,
-            inputData.normalWS, inputData.viewDirectionWS,
-            clearCoatMask, false);
+        half specScale = (half)saturate(_Stage8SunSpecularScale);
+        if (specScale > 0.995h)
+        {
+            lightingData.mainLightColor += LightingPhysicallyBased(
+                brdfData, brdfDataClearCoat,
+                mainLight.color, mainLight.direction, mainAtten,
+                inputData.normalWS, inputData.viewDirectionWS,
+                clearCoatMask, false);
+        }
+        else
+        {
+            half3 mainDiffOnly = LightingPhysicallyBased(
+                brdfData, brdfDataClearCoat,
+                mainLight.color, mainLight.direction, mainAtten,
+                inputData.normalWS, inputData.viewDirectionWS,
+                clearCoatMask, true);
+            half3 mainWithSpec = LightingPhysicallyBased(
+                brdfData, brdfDataClearCoat,
+                mainLight.color, mainLight.direction, mainAtten,
+                inputData.normalWS, inputData.viewDirectionWS,
+                clearCoatMask, false);
+            lightingData.mainLightColor += lerp(mainDiffOnly, mainWithSpec, specScale);
+        }
     }
 
     #if defined(_ADDITIONAL_LIGHTS)

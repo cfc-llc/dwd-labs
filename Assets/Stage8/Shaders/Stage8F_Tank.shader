@@ -83,41 +83,59 @@ Shader "Stage8F/Tank"
             }
 
             float4 pat = SAMPLE_TEXTURE2D(_SandPatinaTex, sampler_SandPatinaTex, posWS.xz * 0.45);
-            float weatherVar = lerp(0.92, 1.06, Stage8Fbm3(posWS.xz * 1.35 + posWS.y));
+            float patS = clamp(dot(pat.rgb, float3(0.35, 0.45, 0.20)) * 1.35, 0.25, 1.15);
             float edgeWear = saturate(length(fwidth(wn)) * 0.35);
-            float3 albedo = _BaseColor.rgb * weatherVar * lerp(float3(1,1,1), saturate(input.color0.rgb * 1.04), 0.32);
-            albedo = lerp(albedo, float3(0.32, 0.33, 0.30), edgeWear * 0.35 * (1.0 - _Metallic));
+            float3 alb = _BaseColor.rgb * lerp(0.92, 1.06, Stage8Fbm3(posWS.xz * 1.35 + posWS.y)) * lerp(float3(1,1,1), saturate(input.color0.rgb * 1.04), 0.32);
+            alb = lerp(alb, float3(0.32, 0.33, 0.30), edgeWear * 0.35 * (1.0 - _Metallic));
 
-            // Fine lower-hull & track desert red dust in Noon -> saturated dark terracotta mud splatter in Rain
-            float dustMask = smoothstep(1.35, 0.05, input.posOS.y) * saturate(0.35 + 0.65 * pat.r);
-            float3 dustDryCol = float3(0.66, 0.34, 0.19);
-            float3 mudWetCol = float3(0.30, 0.18, 0.13);
-            albedo = lerp(albedo, lerp(dustDryCol, mudWetCol, _Stage8Wetness), dustMask * lerp(0.42, 0.58, _Stage8Wetness));
+            float tankY = (length(posWS - _Stage8TankBasePosWS) < 8.0) ? (posWS.y - _Stage8TankBasePosWS.y) : input.posOS.y;
+            float soilWBase = smoothstep(1.35, 0.05, tankY) * saturate(0.35 + 0.65 * pat.r);
+            float dryDust = clamp(soilWBase * (0.45 + 0.55 * patS) * 0.68 * (1.0 - _Stage8Wetness * 0.72), 0.0, 0.36);
+            float wetMud = clamp(soilWBase * (0.45 + 0.55 * patS) * _Stage8Wetness * 0.92, 0.0, 0.48);
 
-            float shelter = Stage8SampleRainShelter(posWS);
-            float wet = saturate(_Stage8Wetness * (1.0 - shelter * 0.65) * (0.65 + 0.35 * wn.y));
-            albedo *= lerp(1.0, 0.62, wet * 0.75);
+            // Linear-space deep desert ochre dust & wet mud preserving dark tread silhouette (Godot v13r1301 parity)
+            float3 dryDustCol = float3(0.20, 0.085, 0.032) * lerp(0.85, 1.15, patS);
+            float3 wetMudCol = float3(0.052, 0.022, 0.010) * lerp(0.82, 1.18, patS);
 
-            float metallic = saturate(_Metallic + edgeWear * 0.25 * _Stage8OptSeamBevel);
-            float rough = lerp(_Roughness, 0.34, wet * 0.78);
+            alb = lerp(alb, dryDustCol, dryDust);
+            float metallic = lerp(_Metallic, 0.04, dryDust);
+            metallic = saturate(metallic + edgeWear * 0.22 * _Stage8OptSeamBevel * (1.0 - soilWBase));
+            float rough = clamp(_Roughness + (patS - 0.65) * 0.12 - edgeWear * 0.08, 0.22, 0.94);
+            rough = lerp(rough, 0.90, dryDust);
+
             float3 litN = wn;
-            float clearCoat = wet * 0.38;
-
-            if (closeDetail > 0.05 && _Stage8Wetness > 0.05)
+            float clearCoat = 0.0;
+            if (_Stage8Wetness > 0.01)
             {
-                float beadMask;
-                float3 beadN;
-                float beadCoat;
-                Stage8EvalRainBeads(posWS, wn, _Stage8Wetness * closeDetail, _Stage8RainFlowTime, 0.88, beadMask, beadN, beadCoat);
-                litN = lerp(wn, beadN, beadMask * closeDetail);
-                clearCoat = max(clearCoat, beadCoat * 0.52 * closeDetail);
-                rough = lerp(rough, 0.14, beadMask * 0.85 * closeDetail);
+                float occ = 1.0 - Stage8SampleRainShelter(posWS);
+                float wetEff = _Stage8Wetness * lerp(0.32, 1.0, occ);
+                alb = lerp(alb, alb * lerp(0.76, 0.88, _Metallic), wetEff * 0.72);
+                alb = lerp(alb, wetMudCol, wetMud);
+                metallic = lerp(metallic, 0.04, wetMud * 0.90);
+                rough = lerp(rough, clamp(lerp(0.34, 0.46, patS), 0.26, 0.52), wetMud);
+                rough = lerp(rough, min(rough, 0.34), wetEff * 0.55 * (1.0 - wetMud));
+
+                float cleanArmor = 1.0 - wetMud * 0.78;
+                clearCoat = wetEff * 0.28 * (1.0 - wetMud * 0.7);
+                if (viewDist < 20.0 && wetEff * cleanArmor > 0.02)
+                {
+                    float lodW = (1.0 - smoothstep(9.0, 20.0, viewDist)) * wetEff;
+                    float beadMask;
+                    float3 beadN;
+                    float beadCoat;
+                    Stage8EvalRainBeads(posWS, wn, lodW * cleanArmor, _Stage8RainFlowTime, 0.92, beadMask, beadN, beadCoat);
+                    litN = SafeNormalize(lerp(litN, beadN, beadMask));
+                    float beadFres = pow(1.0 - saturate(dot(litN, viewDir)), 3.0);
+                    alb += float3(0.06, 0.075, 0.095) * beadFres * beadMask * max(wn.y * 0.65 + 0.35, 0.22);
+                    rough = lerp(rough, 0.018, beadMask * 0.94);
+                    clearCoat = saturate(max(clearCoat, beadCoat * 0.95));
+                }
             }
 
             return half4(Stage8EvaluateLitPBR(
                 posWS, litN, viewDir, shadowCoord, screenUV,
-                (half3)albedo, (half)metallic, (half)rough, 1.0h,
-                (half)(clearCoat * _Stage8OptMicroOptics), 0.92h, 0.0h, 0.0h), 1.0h);
+                (half3)alb, (half)metallic, (half)rough, 1.0h,
+                (half)(clearCoat * _Stage8OptMicroOptics), 0.94h, 0.0h, 0.0h), 1.0h);
         }
         ENDHLSL
 

@@ -20,6 +20,8 @@ Shader "Stage8F/VolumetricFog"
         float4 _Stage8VolFogColor;     // rgb=scatter tint, a=sunScatterEnergy
         float4 _Stage8GroundFogParams; // x=groundDensity, y=heightFalloffY, z=baseHeightY, w=horizonHaze
         float4 _Stage8GroundFogColor;  // rgb=ground fog albedo, a=skyAffect
+        float4 _Stage8DepthFogParams;  // x=density, y=beginDist, z=endDist (>0 -> Depth mode, <=0 -> Exp mode), w=curve
+        float4 _Stage8DepthFogColor;   // rgb=fog tint * energy, a=fogSkyAffect
         float4 _Stage8FogHeadlightPosL;
         float4 _Stage8FogHeadlightDir;
         float4 _Stage8FogHeadlightPosR;
@@ -153,18 +155,47 @@ Shader "Stage8F/VolumetricFog"
                 if (transmittance < 0.03) break;
             }
 
-            // Distance aerial haze beyond raymarch window (feather seamlessly across sky horizon so V4 has zero horizontal band)
-            float startHaze = _Stage8GroundFogParams.w;
-            float effDist = isSky ? max(sceneDist, 1400.0) : sceneDist;
-            if (effDist > startHaze && skyElevationClear > 0.01)
+            // Godot-exact atmospheric depth / exponential fog + skyHorizon feathering
+            float fogSkyAffect = saturate(_Stage8DepthFogColor.a);
+            float skyHorizonFeather = 1.0 - smoothstep(0.0, 0.22, max(0.0, rayDir.y));
+            float depthAlpha = 0.0;
+
+            if (_Stage8DepthFogParams.x > 1e-5)
             {
-                float hazeSpan = max(0.0, effDist - startHaze);
-                float skyHBlend = lerp(1.0, _Stage8GroundFogColor.a, smoothstep(0.005, 0.10, max(0.0, rayDir.y)));
-                float skyScale = isSky ? (skyHBlend * skyElevationClear * (nightStrength > 0.05 ? 0.25 : 1.0)) : 1.0;
-                float hazeAlpha = saturate(1.0 - exp(-hazeSpan * _Stage8VolFogParams.x * 1.15)) * skyScale * 0.62;
-                float3 hazeCol = lerp(_Stage8VolFogColor.rgb, _Stage8FogSunColor * 0.45 + _Stage8VolFogColor.rgb * 0.65, saturate(sunCos * 0.5 + 0.5) * 0.35);
-                accumScatter = lerp(accumScatter, hazeCol * (1.0 - transmittance * (1.0 - hazeAlpha)), hazeAlpha);
-                transmittance *= (1.0 - hazeAlpha);
+                if (_Stage8DepthFogParams.z > _Stage8DepthFogParams.y + 1.0)
+                {
+                    float effD = isSky ? _Stage8DepthFogParams.z : sceneDist;
+                    float dT = saturate((effD - _Stage8DepthFogParams.y) / (_Stage8DepthFogParams.z - _Stage8DepthFogParams.y));
+                    depthAlpha = pow(dT, max(_Stage8DepthFogParams.w, 0.05)) * saturate(_Stage8DepthFogParams.x);
+                }
+                else
+                {
+                    float effD = isSky ? 1200.0 : sceneDist;
+                    depthAlpha = saturate(1.0 - exp(-effD * _Stage8DepthFogParams.x));
+                }
+                if (isSky)
+                    depthAlpha *= fogSkyAffect * skyHorizonFeather;
+            }
+            else
+            {
+                float startHaze = _Stage8GroundFogParams.w;
+                float effDist = isSky ? max(sceneDist, 1400.0) : sceneDist;
+                if (effDist > startHaze && skyElevationClear > 0.01)
+                {
+                    float hazeSpan = max(0.0, effDist - startHaze);
+                    float skyHBlend = lerp(1.0, _Stage8GroundFogColor.a, smoothstep(0.005, 0.10, max(0.0, rayDir.y)));
+                    float skyScale = isSky ? (skyHBlend * skyElevationClear * (nightStrength > 0.05 ? 0.25 : 1.0)) : 1.0;
+                    depthAlpha = saturate(1.0 - exp(-hazeSpan * _Stage8VolFogParams.x * 1.15)) * skyScale * 0.62;
+                }
+            }
+
+            if (depthAlpha > 1e-4)
+            {
+                float3 fogCol = (_Stage8DepthFogParams.x > 1e-5) ? _Stage8DepthFogColor.rgb : _Stage8VolFogColor.rgb;
+                float sunHalo = saturate(sunCos * 0.5 + 0.5);
+                fogCol = lerp(fogCol, fogCol + _Stage8FogSunColor * 0.12, sunHalo * 0.28);
+                accumScatter = accumScatter * (1.0 - depthAlpha) + fogCol * depthAlpha;
+                transmittance *= (1.0 - depthAlpha);
             }
 
             return half4(accumScatter, saturate(transmittance));
