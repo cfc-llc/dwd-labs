@@ -47,6 +47,13 @@ public class Stage8Capture : MonoBehaviour
             return;
         }
 
+        if (HasArg(args, "-stage8LightningShowcase"))
+        {
+            Debug.Log($"[Stage8Capture] Starting lightning & engine-fire showcase captures -> out={outDir}, {width}x{height}");
+            StartCoroutine(RunLightningShowcase(outDir, width, height));
+            return;
+        }
+
         string shotsRaw = GetArg(args, "-stage8Shots", "V1,V2,V3,V4");
         string statesRaw = GetArg(args, "-stage8States", "noon,rain,aurora");
         bool measureFps = GetArg(args, "-stage8Fps", "0") == "1";
@@ -84,6 +91,7 @@ public class Stage8Capture : MonoBehaviour
 
         yield return null;
         yield return null;
+        if (ctrl != null) ctrl.SetAutoLightningEnabled(false);
 
         var missing = new List<string>();
         var fpsRows = new List<string> { "shot,state,avg_ms,p99_ms,avg_fps,low1_fps,frames" };
@@ -201,6 +209,7 @@ public class Stage8Capture : MonoBehaviour
 
         yield return null;
         yield return null;
+        if (ctrl != null) ctrl.SetAutoLightningEnabled(false);
 
         Camera freeCam = ctrl != null ? ctrl.freeCamera : null;
         if (ctrl == null || freeCam == null)
@@ -364,6 +373,7 @@ public class Stage8Capture : MonoBehaviour
 
         yield return null;
         yield return null;
+        if (ctrl != null) ctrl.SetAutoLightningEnabled(false);
 
         Camera freeCam = ctrl != null ? ctrl.freeCamera : null;
         if (ctrl == null || freeCam == null)
@@ -453,6 +463,7 @@ public class Stage8Capture : MonoBehaviour
 
         yield return null;
         yield return null;
+        if (ctrl != null) ctrl.SetAutoLightningEnabled(false);
 
         Camera freeCam = ctrl != null ? ctrl.freeCamera : null;
         if (ctrl == null || freeCam == null || ctrl.HeroSR71 == null)
@@ -521,6 +532,110 @@ public class Stage8Capture : MonoBehaviour
             UnityEditor.EditorApplication.Exit(0);
 #else
         Application.Quit(0);
+#endif
+    }
+
+    IEnumerator RunLightningShowcase(string outDir, int width, int height)
+    {
+        IsCapturing = true;
+        Directory.CreateDirectory(outDir);
+        if (QualitySettings.names.Length > 1) QualitySettings.SetQualityLevel(1, true);
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = -1;
+        Application.runInBackground = true;
+        Screen.SetResolution(width, height, FullScreenMode.Windowed);
+
+        var ctrl = FindFirstObjectByType<Stage8Controller>();
+        var viewer = FindFirstObjectByType<Stage8Viewer>();
+        if (HasArg(Environment.GetCommandLineArgs(), "-stage8NoScgi") && ctrl != null)
+            ctrl.optSurfaceCacheGI = false;
+        if (viewer) viewer.hudVisible = false;
+
+        yield return null;
+        yield return null;
+
+        if (ctrl == null)
+        {
+            Debug.LogError("[Stage8Capture] LightningShowcase missing Stage8Controller");
+#if UNITY_EDITOR
+            if (Application.isBatchMode)
+                UnityEditor.EditorApplication.Exit(2);
+#else
+            Application.Quit(2);
+#endif
+            yield break;
+        }
+        ctrl.SetAutoLightningEnabled(false);
+
+        var capturedFiles = new List<string>();
+        var missing = new List<string>();
+        const int warmup = 24;
+
+        var boltShots = new (string file, int camIdx)[]
+        {
+            ("V1_rain_lightning.png", 0),
+            ("V3_rain_lightning.png", 2),
+        };
+        foreach (var bs in boltShots)
+        {
+            ctrl.SetState("rain");
+            ctrl.TriggerDeterministicLightningShowcase();
+            ctrl.SelectCamera(bs.camIdx);
+            var cam = ctrl.GetActiveCamera();
+            if (cam == null) { missing.Add(bs.file); continue; }
+            for (int i = 0; i < warmup; i++) yield return null;
+
+            var img = CaptureCameraOrScreen(cam, width, height, ctrl);
+            File.WriteAllBytes(Path.Combine(outDir, bs.file), img.EncodeToPNG());
+            capturedFiles.Add(bs.file);
+            Debug.Log($"[Stage8Capture] LightningShowcase saved {bs.file}");
+            DestroyImmediate(img);
+        }
+
+        ctrl.ClearFrozenLightning();
+
+        Camera freeCam = ctrl.freeCamera;
+        if (freeCam != null && ctrl.HeroSR71 != null)
+        {
+            ctrl.EnsureDynamicFX();
+            Vector3 firePos = ctrl.DynamicFX != null && ctrl.DynamicFX.FireRoot != null
+                ? ctrl.DynamicFX.FireRoot.transform.position
+                : ctrl.HeroSR71.transform.TransformPoint(new Vector3(3.92f, 3.05f, -6.2f));
+            Vector3 lookTarget = firePos + Vector3.up * 1.4f;
+            Vector3 camPos = ctrl.HeroSR71.transform.TransformPoint(new Vector3(11.8f, 5.2f, -12.5f));
+            var fireShots = new (string file, string state)[]
+            {
+                ("SR71_Fire_noon.png", "noon"),
+                ("SR71_Fire_rain.png", "rain"),
+                ("SR71_Fire_aurora.png", "aurora"),
+            };
+            foreach (var fs in fireShots)
+            {
+                ctrl.SetState(fs.state);
+                ctrl.SelectCamera(-1);
+                freeCam.fieldOfView = 42f;
+                freeCam.transform.SetPositionAndRotation(camPos, Quaternion.LookRotation((lookTarget - camPos).normalized, Vector3.up));
+                for (int i = 0; i < warmup; i++) yield return null;
+
+                var img = CaptureCameraOrScreen(freeCam, width, height, ctrl);
+                File.WriteAllBytes(Path.Combine(outDir, fs.file), img.EncodeToPNG());
+                capturedFiles.Add(fs.file);
+                Debug.Log($"[Stage8Capture] LightningShowcase saved {fs.file}");
+                DestroyImmediate(img);
+            }
+        }
+        else
+        {
+            missing.Add("SR71_Fire_shots: freeCamera or HeroSR71 missing");
+        }
+
+        WriteCaptureJson(Path.Combine(outDir, "lightning_showcase.json"), capturedFiles, missing, width, height);
+        IsCapturing = false;
+#if UNITY_EDITOR
+        if (Application.isBatchMode)
+            UnityEditor.EditorApplication.Exit(missing.Count == 0 ? 0 : 2);
+#else
+        Application.Quit(missing.Count == 0 ? 0 : 2);
 #endif
     }
 

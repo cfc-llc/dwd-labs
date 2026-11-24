@@ -43,6 +43,8 @@ public class Stage8Controller : MonoBehaviour
     public GameObject rainSplashesGo;
     public GameObject rainCurtainsGo;
     public Shader sr71Shader;
+    public Shader fireSmokeShader;
+    public Shader lightningShader;
 
     [Header("Cameras")]
     public Camera[] presetCameras; // 0..4 => V1..V5
@@ -72,6 +74,8 @@ public class Stage8Controller : MonoBehaviour
     float currentRainIntensity = 0f;
     float currentMesopic = 0f;
     bool prevPlaying = false;
+    Stage8DynamicFX dynamicFX;
+    float auroraTime = 0f;
 
     static readonly Vector3 NoonSunDir = new Vector3(0.79055f, 0.5225f, -0.3194f).normalized;
     static readonly Vector3 RainSunDir = new Vector3(0.42f, 0.56f, 0.71f).normalized;   // Godot (0.42,0.56,-0.71) -> Unity Z flipped
@@ -89,6 +93,45 @@ public class Stage8Controller : MonoBehaviour
     static readonly Vector3[] SR71WheelsLocal = { new Vector3(0f, 0f, -6.774f), new Vector3(2.55f, 0f, 4.026f), new Vector3(-2.55f, 0f, 4.026f) };
     GameObject sr71Instance;
     public GameObject HeroSR71 => sr71Instance;
+    public Stage8DynamicFX DynamicFX => dynamicFX;
+    public float AuroraTime => auroraTime;
+
+    public void EnsureDynamicFX()
+    {
+        if (!Application.isPlaying || sr71Instance == null || dynamicFX != null) return;
+        dynamicFX = GetComponent<Stage8DynamicFX>();
+        if (dynamicFX == null) dynamicFX = gameObject.AddComponent<Stage8DynamicFX>();
+        Shader srSh = sr71Shader != null ? sr71Shader : Shader.Find("Stage8F/SR71");
+        Shader fsSh = fireSmokeShader != null ? fireSmokeShader : Shader.Find("Stage8F/FireSmoke");
+        Shader ltSh = lightningShader != null ? lightningShader : Shader.Find("Stage8F/Lightning");
+        dynamicFX.Initialize(sr71Instance, srSh, fsSh, ltSh);
+    }
+
+    public void SpawnFrozenLightning()
+    {
+        EnsureDynamicFX();
+        if (dynamicFX != null) dynamicFX.SpawnFrozenLightning();
+        PushShaderGlobals();
+    }
+
+    public void ClearFrozenLightning()
+    {
+        if (dynamicFX != null) dynamicFX.ClearFrozenLightning();
+        PushShaderGlobals();
+    }
+
+    public void TriggerDeterministicLightningShowcase()
+    {
+        EnsureDynamicFX();
+        if (dynamicFX != null) dynamicFX.TriggerDeterministicLightningShowcase();
+        PushShaderGlobals();
+    }
+
+    public void SetAutoLightningEnabled(bool enabled)
+    {
+        EnsureDynamicFX();
+        if (dynamicFX != null) dynamicFX.SetAutoLightningEnabled(enabled);
+    }
 
     void Awake()
     {
@@ -266,6 +309,7 @@ public class Stage8Controller : MonoBehaviour
             try { mf.gameObject.AddComponent<MeshCollider>().sharedMesh = mf.sharedMesh; } catch (Exception) { }
         }
         Debug.Log($"[Stage8] SR-71 installed at {pos} yaw {SR71YawUnity} (glass={(glass != null ? glassSrc.shader.name : "glTFast")}, opaque={upgradedCount}x {(srSh ? srSh.name : "glTFast")})");
+        EnsureDynamicFX();
     }
 
     // 2026-11-24 (Claude Opus 5.5 · claude.ai, J: make it real-time like Godot): the rain-occlusion map is rebuilt
@@ -595,12 +639,12 @@ public class Stage8Controller : MonoBehaviour
         Shader.SetGlobalFloat("_Stage8VolFogEnabled", 1f);
         if (isRain)
         {
-            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00105f * heavy, 560f, 0.50f, steps));
-            Shader.SetGlobalVector("_Stage8VolFogColor", new Vector4(0.24f, 0.29f, 0.36f, 1.25f * heavy));
-            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00115f * heavy, 15.0f, -1.65f, 120f));
-            Shader.SetGlobalVector("_Stage8GroundFogColor", new Vector4(0.22f, 0.26f, 0.32f, 0.42f * heavy));
-            Shader.SetGlobalVector("_Stage8DepthFogParams", new Vector4(0.00165f * heavy, 72f, 0f, 1.0f));
-            Shader.SetGlobalVector("_Stage8DepthFogColor", new Vector4(0.28f, 0.33f, 0.39f, 0.54f * heavy));
+            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00078f * heavy, 560f, 0.49f, steps));
+            Shader.SetGlobalVector("_Stage8VolFogColor", new Vector4(0.21f, 0.26f, 0.32f, 1.18f * heavy));
+            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00084f * heavy, 12.5f, -1.65f, 140f));
+            Shader.SetGlobalVector("_Stage8GroundFogColor", new Vector4(0.18f, 0.22f, 0.28f, 0.36f * heavy));
+            Shader.SetGlobalVector("_Stage8DepthFogParams", new Vector4(0.00132f * heavy, 105f, 0f, 1.0f));
+            Shader.SetGlobalVector("_Stage8DepthFogColor", new Vector4(0.28f, 0.33f, 0.39f, 0.48f * heavy));
             Shader.SetGlobalVector("_Stage8HorizonFogColor", new Vector4(0.28f, 0.33f, 0.39f, 1.0f)); // Matches EvalSkyRain linear horizonMist
         }
         else if (isAurora)
@@ -633,6 +677,13 @@ public class Stage8Controller : MonoBehaviour
         Shader.SetGlobalVector("_Stage8FogHeadlightPosR", hlR);
         Shader.SetGlobalVector("_Stage8FogHeadlightDir", hlD);
         Shader.SetGlobalVector("_Stage8FogEmissivePos", new Vector4(emP.x, emP.y, emP.z, nightStrength));
+
+        if (Application.isPlaying)
+        {
+            EnsureDynamicFX();
+            if (dynamicFX != null)
+                dynamicFX.UpdateFX(0f, currentState, sunLight);
+        }
 
         PushShaderGlobals();
 
@@ -668,6 +719,8 @@ public class Stage8Controller : MonoBehaviour
         Shader.SetGlobalFloat("_Stage8OptSeamBevel", optSeamBevel ? 1f : 0f);
         Shader.SetGlobalFloat("_Stage8OptHeavyAtmos", optHeavyAtmos ? 1f : 0f);
         Shader.SetGlobalVector("_Stage8SkyBreakDir", RainSunDir);
+        Shader.SetGlobalFloat("_Stage8AuroraTime", auroraTime);
+        Shader.SetGlobalFloat("_Stage8LightningFlash", dynamicFX != null ? dynamicFX.LightningFlash : 0f);
         var activeCam = GetActiveCamera();
         if (activeCam != null)
             Shader.SetGlobalVector("_Stage8ActiveCamPos", activeCam.transform.position);
@@ -693,10 +746,17 @@ public class Stage8Controller : MonoBehaviour
 
     void Update()
     {
-        if (Application.isPlaying && currentState == "rain" && !freezeRipples)
+        if (Application.isPlaying)
         {
-            rainFlowTime += Time.deltaTime;
-            rippleTime += Time.deltaTime;
+            EnsureDynamicFX();
+            auroraTime += Time.deltaTime;
+            if (currentState == "rain" && !freezeRipples)
+            {
+                rainFlowTime += Time.deltaTime;
+                rippleTime += Time.deltaTime;
+            }
+            if (dynamicFX != null)
+                dynamicFX.UpdateFX(Time.deltaTime, currentState, sunLight);
         }
         PushShaderGlobals();
         RenderInstancedDetailsAndTanks();

@@ -129,12 +129,67 @@ public class Stage8FVolumetricFogFeature : ScriptableRendererFeature
         }
     }
 
+    class PostFogFXPass : ScriptableRenderPass
+    {
+        static readonly ShaderTagId PostFogTag = new ShaderTagId("Stage8FPostFogFX");
+
+        class PassData
+        {
+            public RendererListHandle rendererList;
+        }
+
+        public PostFogFXPass()
+        {
+            renderPassEvent = RenderPassEvent.BeforeRenderingPostProcessing + 1;
+            profilingSampler = new ProfilingSampler("Stage8F_PostFogFX");
+            ConfigureInput(ScriptableRenderPassInput.Depth);
+        }
+
+        public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
+        {
+            var camData = frameData.Get<UniversalCameraData>();
+            if (camData.camera.cameraType != CameraType.Game && camData.camera.cameraType != CameraType.SceneView && camData.camera.cameraType != CameraType.Reflection)
+                return;
+            if (camData.camera.name.Contains("RainOcc"))
+                return;
+
+            var resourceData = frameData.Get<UniversalResourceData>();
+            var renderingData = frameData.Get<UniversalRenderingData>();
+            var lightData = frameData.Get<UniversalLightData>();
+            if (!resourceData.activeColorTexture.IsValid() || !resourceData.activeDepthTexture.IsValid())
+                return;
+
+            var drawSettings = RenderingUtils.CreateDrawingSettings(
+                PostFogTag, renderingData, camData, lightData, SortingCriteria.CommonTransparent);
+            var filterSettings = new FilteringSettings(RenderQueueRange.transparent);
+            var rlParams = new RendererListParams(renderingData.cullResults, drawSettings, filterSettings);
+            var rlHandle = renderGraph.CreateRendererList(rlParams);
+
+            using (var builder = renderGraph.AddRasterRenderPass<PassData>("Stage8F PostFog FX", out var passData, profilingSampler))
+            {
+                passData.rendererList = rlHandle;
+                builder.UseRendererList(rlHandle);
+                builder.SetRenderAttachment(resourceData.activeColorTexture, 0, AccessFlags.ReadWrite);
+                builder.SetRenderAttachmentDepth(resourceData.activeDepthTexture, AccessFlags.Read);
+                if (resourceData.cameraDepthTexture.IsValid() && !resourceData.cameraDepthTexture.Equals(resourceData.activeDepthTexture))
+                    builder.UseTexture(resourceData.cameraDepthTexture, AccessFlags.Read);
+
+                builder.SetRenderFunc(static (PassData data, RasterGraphContext ctx) =>
+                {
+                    ctx.cmd.DrawRendererList(data.rendererList);
+                });
+            }
+        }
+    }
+
     VolumetricFogPass pass;
+    PostFogFXPass postFogPass;
 
     public override void Create()
     {
         if (fogMaterial != null)
             pass = new VolumetricFogPass(fogMaterial, enableInSceneView);
+        postFogPass = new PostFogFXPass();
     }
 
     public override void AddRenderPasses(ScriptableRenderer renderer, ref RenderingData renderingData)
@@ -144,8 +199,12 @@ public class Stage8FVolumetricFogFeature : ScriptableRendererFeature
             var sh = Shader.Find("Stage8F/VolumetricFog");
             if (sh != null) fogMaterial = CoreUtils.CreateEngineMaterial(sh);
         }
-        if (fogMaterial == null) return;
-        if (pass == null) pass = new VolumetricFogPass(fogMaterial, enableInSceneView);
-        renderer.EnqueuePass(pass);
+        if (fogMaterial != null)
+        {
+            if (pass == null) pass = new VolumetricFogPass(fogMaterial, enableInSceneView);
+            renderer.EnqueuePass(pass);
+        }
+        if (postFogPass == null) postFogPass = new PostFogFXPass();
+        renderer.EnqueuePass(postFogPass);
     }
 }

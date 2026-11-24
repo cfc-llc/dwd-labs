@@ -118,6 +118,8 @@ public static class Stage8FVerification
         var ctrl = UnityEngine.Object.FindFirstObjectByType<Stage8Controller>();
         Assert(ctrl != null && ctrl.sceneData != null, "Stage8Controller + Stage8FSceneData wired");
         Assert(ctrl.sr71Shader != null && ctrl.sr71Shader.name == "Stage8F/SR71", "Stage8Controller sr71Shader wired to Stage8F/SR71");
+        Assert(ctrl.fireSmokeShader != null && ctrl.fireSmokeShader.name == "Stage8F/FireSmoke", "Stage8Controller fireSmokeShader wired to Stage8F/FireSmoke");
+        Assert(ctrl.lightningShader != null && ctrl.lightningShader.name == "Stage8F/Lightning", "Stage8Controller lightningShader wired to Stage8F/Lightning");
         Assert(ctrl.sceneData.puddles.Length == 3, $"3 curated LowPoly puddles (count={ctrl.sceneData.puddles.Length})");
         Assert(ctrl.sceneData.stressTankMatrices.Length == 499, $"499 stress tank slots (500 total) (count={ctrl.sceneData.stressTankMatrices.Length})");
         Assert(ctrl.presetCameras != null && ctrl.presetCameras.Length == 5 && ctrl.presetCameras.All(c => c != null), "V1..V5 physical cameras present");
@@ -181,8 +183,35 @@ public static class Stage8FVerification
         yield return null;
         Assert(Shader.GetGlobalFloat("_Stage8RainMotionActive") < 0.5f && Shader.GetGlobalFloat("_Stage8Wetness") > 0.9f, "K key freezes rain motion immediately while keeping wetness/puddles");
 
+        // Dynamic FX checks: starboard engine fire active in rain/aurora/noon + multi-bolt frozen lightning + animated aurora
+        ctrl.SetState("rain");
+        yield return null;
+        Assert(ctrl.DynamicFX != null && ctrl.DynamicFX.FireRoot != null && ctrl.DynamicFX.FireRoot.activeInHierarchy && ctrl.DynamicFX.FireLight != null && ctrl.DynamicFX.FireLight.enabled, "Rain: SR-71 starboard fire active & light enabled");
+        Assert(ctrl.DynamicFX != null && ctrl.DynamicFX.FireRoot != null && ctrl.DynamicFX.FireRoot.transform.localPosition.x > 3.0f, "SR-71 fire positioned on starboard (right) engine nacelle");
+
+        ctrl.TriggerDeterministicLightningShowcase();
+        yield return null;
+        yield return null;
+        Assert(ctrl.DynamicFX != null && ctrl.DynamicFX.ActiveBoltCount == 3, $"Lightning showcase spawns 3 concurrent frozen bolts (count={(ctrl.DynamicFX != null ? ctrl.DynamicFX.ActiveBoltCount : -1)})");
+        var b0 = ctrl.DynamicFX.GetSlotDebugInfo(0);
+        var b1 = ctrl.DynamicFX.GetSlotDebugInfo(1);
+        var b2 = ctrl.DynamicFX.GetSlotDebugInfo(2);
+        Assert(b0.meshVisible && b0.lightEnabled && b0.isCg && b0.shadowsOn, "Lightning bolt 0 is shadow-casting CG strike");
+        Assert(b1.meshVisible && b1.lightEnabled && !b1.isCg && !b1.shadowsOn, "Lightning bolt 1 is non-shadow CC sky arc");
+        Assert(b2.meshVisible && b2.lightEnabled && b2.isCg && b2.shadowsOn, "Lightning bolt 2 is shadow-casting CG strike");
+        Assert(Shader.GetGlobalFloat("_Stage8LightningFlash") > 0.5f, "Rain lightning sky/cloud flash global active");
+        ctrl.ClearFrozenLightning();
+        yield return null;
+        Assert(ctrl.DynamicFX.ActiveBoltCount == 0, "ClearFrozenLightning clears frozen bolts cleanly");
+
         ctrl.SetState("aurora");
         yield return null;
+        float au0 = Shader.GetGlobalFloat("_Stage8AuroraTime");
+        yield return null;
+        yield return null;
+        float au1 = Shader.GetGlobalFloat("_Stage8AuroraTime");
+        Assert(au1 > au0, $"Aurora shader animation time advances ({au0:0.###} -> {au1:0.###})");
+        Assert(ctrl.DynamicFX != null && ctrl.DynamicFX.FireRoot != null && ctrl.DynamicFX.FireRoot.activeInHierarchy && ctrl.DynamicFX.FireLight != null && ctrl.DynamicFX.FireLight.enabled, "Aurora: SR-71 starboard fire active");
         // 2026-11-24 (Claude Opus 5.5 · claude.ai, J): with the SR-71 as hero vehicle the hidden tank's headlights must stay off.
         if (ctrl.HeroSR71 != null)
         {
@@ -220,6 +249,8 @@ public static class Stage8FVerification
         ctrl.optMicroOptics = true;
         ctrl.optSeamBevel = true;
         ctrl.SetState("noon");
+        yield return null;
+        Assert(ctrl.DynamicFX != null && ctrl.DynamicFX.FireRoot != null && ctrl.DynamicFX.FireRoot.activeInHierarchy && ctrl.DynamicFX.FireLight != null && ctrl.DynamicFX.FireLight.enabled, "Noon: SR-71 starboard fire remains active");
 
         // Free viewer P9 check
         ctrl.SelectCamera(-1);

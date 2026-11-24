@@ -684,6 +684,8 @@ public static class Stage8FBuilder
         ctrl.tankHeadlightMaterial = tankHeadMat;
         ctrl.lookdevEmissiveMaterial = lookdevEmMat;
         ctrl.sr71Shader = Shader.Find("Stage8F/SR71");
+        ctrl.fireSmokeShader = Shader.Find("Stage8F/FireSmoke");
+        ctrl.lightningShader = Shader.Find("Stage8F/Lightning");
 
         // Global Volume
         var volGo = new GameObject("GlobalVolume");
@@ -1735,9 +1737,9 @@ public static class Stage8FBuilder
         rainCurtainMat = CreateOrUpdateMat("Mat_RainCurtain", Shader.Find("Stage8F/RainCurtain"), m =>
         {
             m.SetTexture("_MainTex", T("rain_curtain_streaks.png"));
-            m.SetColor("_Tint", new Color(0.68f, 0.75f, 0.84f, 0.36f));
+            m.SetColor("_Tint", new Color(0.68f, 0.75f, 0.84f, 0.32f));
         });
-        rainMistMat = CreateOrUpdateMat("Mat_RainMist", Shader.Find("Stage8F/RainMist"), m => m.SetColor("_Tint", new Color(0.72f, 0.78f, 0.84f, 0.32f)));
+        rainMistMat = CreateOrUpdateMat("Mat_RainMist", Shader.Find("Stage8F/RainMist"), m => m.SetColor("_Tint", new Color(0.72f, 0.78f, 0.84f, 0.27f)));
         cloudShadowMat = CreateOrUpdateMat("Mat_CloudShadow", Shader.Find("Stage8F/CloudShadow"), m => { });
 
         return dict;

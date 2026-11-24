@@ -64,6 +64,17 @@ public class Stage8Viewer : MonoBehaviour
             }
 
             if (kb.kKey.wasPressedThisFrame) controller.ToggleFreezeRain();
+            if (kb.fKey.wasPressedThisFrame)
+            {
+                bool shiftHeld = (kb.leftShiftKey != null && kb.leftShiftKey.isPressed) || (kb.rightShiftKey != null && kb.rightShiftKey.isPressed);
+                if (shiftHeld)
+                    controller.ClearFrozenLightning();
+                else
+                {
+                    if (controller.currentState != "rain") controller.SetState("rain");
+                    controller.SpawnFrozenLightning();
+                }
+            }
 
             if (kb.tKey.wasPressedThisFrame)
             {
@@ -243,12 +254,24 @@ public class Stage8Viewer : MonoBehaviour
         string qualLabel = controller.qualityIndex == 2 ? "High(4xMSAA)" : (controller.qualityIndex == 1 ? "Mid(2xMSAA)" : "Low");
         string weatherCn = controller.currentState == "noon" ? "正午" : (controller.currentState == "aurora" ? "极光夜" : (controller.freezeRipples ? "雨停冻结(K)" : "暴雨"));
 
+        string boltStatus = controller.DynamicFX != null ? controller.DynamicFX.StatusSummary : "待机";
+
         string text =
             $"<b>8A-1F+1M Unity 6.7 URP 17.7 Forward+ SCGI</b> | FPS: {fpsSmooth:0.0} | 移速: {baseMoveSpeed:0.0}m/s\n" +
             $"视角: {camLabel} [1-5/WASD+RMB/滚轮调速/Ctrl慢速/P] | 天气: {weatherCn} [F1-F3/L/K]\n" +
             $"坦克: {controller.stressTankCount} [T/F5-F7] | 画质: {qualLabel} [G] | 隐藏: [H]\n" +
-            $"微光学[Z]:{(controller.optMicroOptics ? "ON" : "OFF")} 倒角接缝[X]:{(controller.optSeamBevel ? "ON" : "OFF")} AgX[C]:{(controller.optFilmicPost ? "ON" : "OFF")} 浓雾[V]:{(controller.optHeavyAtmos ? "ON" : "OFF")} SCGI[B]:{(controller.optSurfaceCacheGI ? "ON" : "OFF")}";
+            $"微光学[Z]:{(controller.optMicroOptics ? "ON" : "OFF")} 倒角接缝[X]:{(controller.optSeamBevel ? "ON" : "OFF")} AgX[C]:{(controller.optFilmicPost ? "ON" : "OFF")} 浓雾[V]:{(controller.optHeavyAtmos ? "ON" : "OFF")} SCGI[B]:{(controller.optSurfaceCacheGI ? "ON" : "OFF")}\n" +
+            $"右引擎着火冒烟: 常亮(三天气) | 闪电[F]: {boltStatus} [Shift+F恢复]";
 
-        GUI.Box(new Rect(14f, 14f, 570f, 94f), text, boxStyle);
+        GUI.Box(new Rect(14f, 14f, 610f, 114f), text, boxStyle);
+        if (GUI.Button(new Rect(14f, 134f, 210f, 28f), "生成/刷新凝固闪电 [F]"))
+        {
+            if (controller.currentState != "rain") controller.SetState("rain");
+            controller.SpawnFrozenLightning();
+        }
+        if (GUI.Button(new Rect(232f, 134f, 190f, 28f), "恢复自动闪电 [Shift+F]"))
+        {
+            controller.ClearFrozenLightning();
+        }
     }
 }

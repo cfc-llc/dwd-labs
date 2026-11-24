@@ -36,6 +36,8 @@ Shader "Stage8F/Skybox"
             float _Stage8RainIntensity;
             float _Stage8WeatherMode;
             float4 _Stage8SkyBreakDir;
+            float _Stage8AuroraTime;
+            float _Stage8LightningFlash;
 
             struct Attributes { float4 positionOS : POSITION; };
             struct Varyings { float4 posCS : SV_POSITION; float3 dirWS : TEXCOORD0; };
@@ -156,7 +158,9 @@ Shader "Stage8F/Skybox"
                     float3 thunderBase = float3(0.024, 0.032, 0.046);
                     float3 silverCloud = float3(0.72, 0.78, 0.86);
                     float3 cloudC = lerp(thunderBase, silverCloud, silverRim * 0.90);
+                    cloudC += float3(0.45, 0.65, 1.0) * _Stage8LightningFlash * (0.28 + 0.72 * billow) * smoothstep(0.01, 0.35, y);
                     skyCol = lerp(skyCol, cloudC, stormD * 0.88 * smoothstep(0.03, 0.18, y));
+                    skyCol += float3(0.22, 0.34, 0.56) * _Stage8LightningFlash * smoothstep(-0.02, 0.25, y) * 0.45;
 
                     float gap = smoothstep(0.58, 0.22, baseC);
                     float breakCore = pow(breakDot, 20.0);
@@ -194,25 +198,26 @@ Shader "Stage8F/Skybox"
                         skyCol += float3(0.84, 0.90, 1.0) * starB * 1.40 * smoothstep(0.02, 0.10, y);
                     }
 
+                    float t = _Stage8AuroraTime * 0.42;
                     float northW = smoothstep(0.32, -0.28, dir.z);
                     float2 aUV = float2(dir.x / max(-dir.z + 0.55, 0.25), y);
 
-                    float patch1 = smoothstep(0.36, 0.76, SkyFbm4(float2(aUV.x * 1.50 + 1.2, 2.1)));
-                    float patch2 = smoothstep(0.38, 0.78, SkyFbm4(float2(aUV.x * 1.35 - 2.4, 5.7)));
+                    float patch1 = smoothstep(0.36, 0.76, SkyFbm4(float2(aUV.x * 1.50 + 1.2 + t * 0.14, 2.1 + t * 0.06)));
+                    float patch2 = smoothstep(0.38, 0.78, SkyFbm4(float2(aUV.x * 1.35 - 2.4 - t * 0.11, 5.7 + t * 0.05)));
 
-                    float fold1 = SkyFbm4(float2(aUV.x * 5.6, 1.7)) * 2.4;
-                    float ray1 = smoothstep(0.24, 0.84, SkyFbm4(float2(aUV.x * 32.0 + fold1, aUV.y * 0.42))) * (0.28 + 0.72 * pow(0.5 + 0.5 * sin(aUV.x * 92.0 + fold1 * 4.5), 1.8));
+                    float fold1 = SkyFbm4(float2(aUV.x * 5.6 + t * 0.24, 1.7 - t * 0.10)) * 2.4;
+                    float ray1 = smoothstep(0.24, 0.84, SkyFbm4(float2(aUV.x * 32.0 + fold1 + t * 0.55, aUV.y * 0.42 - t * 0.18))) * (0.28 + 0.72 * pow(0.5 + 0.5 * sin(aUV.x * 92.0 + fold1 * 4.5 + t * 1.35), 1.8));
 
-                    float fold2 = SkyFbm4(float2(aUV.x * 4.8 + 7.1, 4.3)) * 2.1;
-                    float ray2 = smoothstep(0.26, 0.85, SkyFbm4(float2(aUV.x * 26.0 - fold2, aUV.y * 0.42 + 3.0))) * (0.26 + 0.74 * pow(0.5 + 0.5 * cos(aUV.x * 76.0 - fold2 * 3.8), 1.8));
+                    float fold2 = SkyFbm4(float2(aUV.x * 4.8 + 7.1 - t * 0.20, 4.3 + t * 0.09)) * 2.1;
+                    float ray2 = smoothstep(0.26, 0.85, SkyFbm4(float2(aUV.x * 26.0 - fold2 - t * 0.45, aUV.y * 0.42 + 3.0 + t * 0.15))) * (0.26 + 0.74 * pow(0.5 + 0.5 * cos(aUV.x * 76.0 - fold2 * 3.8 - t * 1.15), 1.8));
 
-                    float warpX = SkyFbm4(float2(aUV.x * 2.2, 9.1)) * 0.055;
-                    float curve1 = sin(aUV.x * 3.0 + 0.7) * 0.048 + cos(aUV.x * 6.3 - 0.5) * 0.020 + warpX;
+                    float warpX = SkyFbm4(float2(aUV.x * 2.2 + t * 0.18, 9.1)) * 0.055;
+                    float curve1 = sin(aUV.x * 3.0 + 0.7 + t * 0.36) * 0.048 + cos(aUV.x * 6.3 - 0.5 - t * 0.48) * 0.020 + warpX;
                     float hRel1 = aUV.y - (0.048 + curve1 + aUV.x * 0.026);
                     float len1 = lerp(34.0, 14.5, ray1);
                     float shape1 = smoothstep(-0.005, 0.007, hRel1) * exp(-max(hRel1, 0.0) * len1);
 
-                    float curve2 = cos(aUV.x * 2.4 - 0.5) * 0.052 + sin(aUV.x * 5.2 + 1.1) * 0.022 - warpX;
+                    float curve2 = cos(aUV.x * 2.4 - 0.5 - t * 0.30) * 0.052 + sin(aUV.x * 5.2 + 1.1 + t * 0.42) * 0.022 - warpX;
                     float hRel2 = aUV.y - (0.145 + curve2 - aUV.x * 0.020);
                     float len2 = lerp(30.0, 13.0, ray2);
                     float shape2 = smoothstep(-0.005, 0.007, hRel2) * exp(-max(hRel2, 0.0) * len2);
@@ -227,7 +232,8 @@ Shader "Stage8F/Skybox"
                     float vg2 = smoothstep(0.048, 0.165, max(hRel2, 0.0));
                     float3 c2 = lerp(emerald * 1.18, lerp(teal, violet * 1.35, smoothstep(0.34, 0.80, vg2)), smoothstep(0.14, 0.58, vg2));
 
-                    float aPower = max(_AuroraIntensity, (_Stage8WeatherMode >= 1.5) ? 1.0 : 0.0);
+                    float breathe = 0.88 + 0.12 * sin(t * 1.15);
+                    float aPower = max(_AuroraIntensity, (_Stage8WeatherMode >= 1.5) ? 1.0 : 0.0) * breathe;
                     float totalFade = northW * smoothstep(0.010, 0.040, y) * aPower;
                     skyCol += c1 * (shape1 * patch1 * (0.24 + 1.55 * ray1) * 2.25 * totalFade);
                     skyCol += c2 * (shape2 * patch2 * (0.24 + 1.48 * ray2) * 2.15 * totalFade);
