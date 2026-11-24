@@ -39,6 +39,8 @@ float3 _Stage8TankBasePosWS;
 float3 _Stage8RainDirWorld;
 float _Stage8PuddleTime;
 float _Stage8MicroNormalStrength;
+float _Stage8ShadowSoftness;
+float _Stage8ShadowTaps;
 
 void Stage8ApplyPlanarClip(float3 posWS)
 {
@@ -512,7 +514,66 @@ half3 Stage8EvalQuartzMicroGlints(
     }
 }
 
-// Full Forward+ URP 17.6 PBR Surface Lighting + Main Light + Cluster Additional Lights + IBL + Mesopic shift
+// Rotated Vogel-disk Main Light soft shadow filter (smooth natural penumbra without hard razor edges)
+half Stage8SampleSoftMainShadow(float4 shadowCoord, float3 posWS, float2 screenUV, half NdotL)
+{
+#if (defined(_MAIN_LIGHT_SHADOWS) || defined(_MAIN_LIGHT_SHADOWS_CASCADE)) && !defined(_MAIN_LIGHT_SHADOWS_SCREEN)
+    if (BEYOND_SHADOW_FAR(shadowCoord))
+        return 1.0h;
+
+    half cascadeIdx = 0.0h;
+    #if defined(_MAIN_LIGHT_SHADOWS_CASCADE)
+        cascadeIdx = ComputeCascadeIndex(posWS);
+        if (cascadeIdx >= 4.0h)
+            return 1.0h;
+    #endif
+
+    // Keep penumbra world width more consistent across cascades instead of giant jumps
+    float cascadeScale = (cascadeIdx < 0.5h) ? 1.0 : ((cascadeIdx < 1.5h) ? 0.58 : ((cascadeIdx < 2.5h) ? 0.34 : 0.22));
+    float softScale = max(_Stage8ShadowSoftness, 0.85);
+    float radiusTexels = softScale * 2.8 * cascadeScale;
+
+    #if defined(_MAIN_LIGHT_SHADOWS_CASCADE)
+        float2 quadOrigin = floor(shadowCoord.xy * 2.0) * 0.5;
+        float2 quadMin = quadOrigin + _MainLightShadowmapSize.xy * 1.5;
+        float2 quadMax = quadOrigin + 0.5 - _MainLightShadowmapSize.xy * 1.5;
+    #else
+        float2 quadMin = _MainLightShadowmapSize.xy * 1.5;
+        float2 quadMax = 1.0 - quadMin;
+    #endif
+
+    // Interleaved gradient noise per pixel rotates the Vogel disk to eliminate visible tap banding
+    float2 pix = screenUV * _ScreenParams.xy;
+    float phi = frac(52.9829189 * frac(dot(pix, float2(0.06711056, 0.00583715)))) * 6.2831853;
+
+    int taps = (_Stage8ShadowTaps > 6.0) ? 12 : 4;
+    float2 maxRadiusUV = radiusTexels * _MainLightShadowmapSize.xy;
+    float slopeExtra = saturate(1.0 - (float)NdotL) * 0.00018;
+    float sum = 0.0;
+    [loop]
+    for (int k = 0; k < taps; k++)
+    {
+        float f = ((float)k + 0.5) / (float)taps;
+        float rNorm = sqrt(f);
+        float ang = phi + (float)k * 2.39996323;
+        float2 dir = float2(cos(ang), sin(ang));
+        float2 suv = clamp(shadowCoord.xy + dir * (rNorm * maxRadiusUV), quadMin, quadMax);
+        float zTest = shadowCoord.z - slopeExtra * rNorm * 0.5;
+        sum += SAMPLE_TEXTURE2D_SHADOW(_MainLightShadowmapTexture, sampler_LinearClampCompare, float3(suv, zTest));
+    }
+
+    half atten = LerpWhiteTo((half)(sum / (float)taps), GetMainLightShadowParams().x);
+    return lerp(atten, 1.0h, GetMainLightShadowFade(posWS));
+#elif defined(_MAIN_LIGHT_SHADOWS_SCREEN)
+    half4 shadowParams = GetMainLightShadowParams();
+    half atten = LerpWhiteTo(SampleScreenSpaceShadowmap(shadowCoord), shadowParams.x);
+    return lerp(atten, 1.0h, GetMainLightShadowFade(posWS));
+#else
+    return 1.0h;
+#endif
+}
+
+// Full Forward+ URP 17.6 PBR Surface Lighting + Soft Main Light Shadows + Cluster Additional Lights + IBL + Mesopic shift
 half3 Stage8EvaluateLitPBR(
     float3 posWS,
     float3 normalWS,
@@ -526,7 +587,8 @@ half3 Stage8EvaluateLitPBR(
     half clearCoatMask,
     half clearCoatSmoothness,
     half3 emission,
-    half skipMesopic)
+    half skipMesopic,
+    half dielectricSpecScale)
 {
     InputData inputData = (InputData)0;
     inputData.positionWS = posWS;
@@ -541,6 +603,14 @@ half3 Stage8EvaluateLitPBR(
     BRDFData brdfData;
     InitializeBRDFData(albedo, metallic, half3(0, 0, 0), smoothness, alpha, brdfData);
 
+    // Calibrate non-metal F0 / grazing Fresnel (matches Godot dielectric SPECULAR=0.08..0.14 to avoid silvery wash at grazing night angles)
+    if (metallic < 0.05h && dielectricSpecScale < 0.99h)
+    {
+        half ds = saturate(dielectricSpecScale);
+        brdfData.specular *= ds;
+        brdfData.grazingTerm = lerp(brdfData.specular.r, brdfData.grazingTerm, ds);
+    }
+
     BRDFData brdfDataClearCoat = (BRDFData)0;
 #if defined(_CLEARCOAT) || defined(_CLEARCOATMAP)
     InitializeBRDFDataClearCoat(clearCoatMask, clearCoatSmoothness, brdfData, brdfDataClearCoat);
@@ -549,6 +619,8 @@ half3 Stage8EvaluateLitPBR(
     half4 shadowMask = half4(1, 1, 1, 1);
     AmbientOcclusionFactor aoFactor = CreateAmbientOcclusionFactor(screenUV, ao);
     Light mainLight = GetMainLight(inputData.shadowCoord, inputData.positionWS, shadowMask);
+    half rawNoL = saturate(dot(inputData.normalWS, mainLight.direction));
+    mainLight.shadowAttenuation = Stage8SampleSoftMainShadow(inputData.shadowCoord, inputData.positionWS, screenUV, rawNoL);
 
     MixRealtimeAndBakedGI(mainLight, inputData.normalWS, inputData.bakedGI, aoFactor);
 
@@ -607,6 +679,14 @@ half3 Stage8EvaluateLitPBR(
 
     half3 finalCol = CalculateLightingColor(lightingData, 1.0h);
 
+    // Subtle AgX-like highlight desaturation rolloff under Neutral tonemapper to eliminate cartoony Noon oversaturation
+    if (skipMesopic < 0.5h && _Stage8MesopicFactor < 0.35)
+    {
+        half hiLum = dot(finalCol, half3(0.2126h, 0.7152h, 0.0722h));
+        half desat = smoothstep(0.38h, 2.10h, hiLum) * 0.25h;
+        finalCol = lerp(finalCol, half3(hiLum, hiLum, hiLum), desat);
+    }
+
     // Subtle Purkinje mesopic twilight shift (skipped on neutral MidGrey18 calibration targets)
     if (skipMesopic < 0.5h && _Stage8MesopicFactor > 0.01)
     {
@@ -617,6 +697,27 @@ half3 Stage8EvaluateLitPBR(
     }
 
     return max(finalCol, 0.0h);
+}
+
+half3 Stage8EvaluateLitPBR(
+    float3 posWS,
+    float3 normalWS,
+    float3 viewDirWS,
+    float4 shadowCoord,
+    float2 screenUV,
+    half3 albedo,
+    half metallic,
+    half roughness,
+    half ao,
+    half clearCoatMask,
+    half clearCoatSmoothness,
+    half3 emission,
+    half skipMesopic)
+{
+    return Stage8EvaluateLitPBR(
+        posWS, normalWS, viewDirWS, shadowCoord, screenUV,
+        albedo, metallic, roughness, ao, clearCoatMask, clearCoatSmoothness,
+        emission, skipMesopic, 1.0h);
 }
 
 #endif

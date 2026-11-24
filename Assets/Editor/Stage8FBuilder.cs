@@ -428,6 +428,7 @@ public static class Stage8FBuilder
             rawScene.meshes[terrainNode.meshIndex],
             rawScene.meshes[waterNode.meshIndex],
             trackTriGrid,
+            roadGrid,
             roadPts, roadTrackPts, waterPts, rockFootprints, treeRawPts,
             heroPos, rigPos,
             ref puddles,
@@ -445,7 +446,7 @@ public static class Stage8FBuilder
         var puddleMesh = Stage8FTerrainAndScatter.BuildCuratedPuddlesMesh(ref puddles, sculptedSampler, waterPts, roadPts);
         puddleMesh = Stage8FGeometryTools.SaveMeshAsset(puddleMesh, $"{Stage8FGeometryTools.MeshDir}/LowPolyPuddles.asset");
 
-        var roadMesh = Stage8FGeometryTools.BuildTerrainConformingRoadMesh(rawScene.meshes[roadNode.meshIndex], sculptedSampler);
+        var roadMesh = Stage8FGeometryTools.BuildTerrainConformingRoadMesh(rawScene.meshes[roadNode.meshIndex], sculptedSampler, trackTriGrid);
         roadMesh = Stage8FGeometryTools.SaveMeshAsset(roadMesh, $"{Stage8FGeometryTools.MeshDir}/Road_Network_Fixed.asset");
 
         Stage8FGeometryTools.SaveMeshAsset(Stage8FTerrainAndScatter.BuildCloudCanopyMesh(), $"{Stage8FGeometryTools.MeshDir}/CloudShadowCanopy.asset");
@@ -697,8 +698,8 @@ public static class Stage8FBuilder
         var sun = sunGo.AddComponent<Light>();
         sun.type = LightType.Directional;
         sun.shadows = LightShadows.Soft;
-        sun.shadowBias = 0.025f;
-        sun.shadowNormalBias = 0.0f;
+        sun.shadowBias = 0.035f;
+        sun.shadowNormalBias = 0.28f;
         var sunUal = sunGo.AddComponent<UniversalAdditionalLightData>();
         sunUal.usePipelineSettings = false;
         ctrl.sunLight = sun;
@@ -709,7 +710,8 @@ public static class Stage8FBuilder
         terrainGo.AddComponent<MeshCollider>().sharedMesh = sculptedTerrainMesh;
 
         var skirtMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/Terrain_HorizonSkirt.asset");
-        CreateRenderObject("Terrain_HorizonSkirt", root.transform, skirtMesh, new[] { mats["Mat_DesertSand"] }, false, true, 0);
+        var skirtGo = CreateRenderObject("Terrain_HorizonSkirt", root.transform, skirtMesh, new[] { mats["Mat_DesertSand"] }, false, true, 0);
+        skirtGo.AddComponent<MeshCollider>().sharedMesh = skirtMesh;
 
         // Lake & 3 Curated Puddles (Water layer = 4 so PlanarReflCam skips them)
         var lakeMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/Lake_WaterPlane_Subdivided.asset");
@@ -720,7 +722,8 @@ public static class Stage8FBuilder
 
         // Road Network
         var roadMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/Road_Network_Fixed.asset");
-        CreateRenderObject("Road_Network", root.transform, roadMesh, new[] { mats["Mat_RoadTrack"], mats["Mat_RoadCurb"] }, false, true, 0);
+        var roadGo = CreateRenderObject("Road_Network", root.transform, roadMesh, new[] { mats["Mat_RoadTrack"], mats["Mat_RoadCurb"] }, false, true, 0);
+        roadGo.AddComponent<MeshCollider>().sharedMesh = roadMesh;
 
         // Build full node hierarchy from Scene_8A1F_Full.glb (landmarks, boulders, foliage, HeroTank, LookDevRig)
         var landmarksGroup = new GameObject("Landmarks").transform; landmarksGroup.SetParent(root.transform, false);
@@ -826,6 +829,9 @@ public static class Stage8FBuilder
                     mr.sharedMaterials = slotMats;
                     mr.shadowCastingMode = ShadowCastingMode.On;
                     mr.receiveShadows = true;
+
+                    if (!nd.name.StartsWith("ShoreTuft"))
+                        nodeObjects[ni].AddComponent<MeshCollider>().sharedMesh = meshAsset;
 
                     // Collect overhead triangles inside RainOcclusion bake region [-110, 110]
                     Vector3 wp = nodeObjects[ni].transform.position;
@@ -1044,7 +1050,7 @@ public static class Stage8FBuilder
         main.prewarm = true;
         main.duration = 1.4f;
         main.startLifetime = 1.15f;
-        main.startSpeed = 42f;
+        main.startSpeed = 0f;
         main.startSize = 0.024f;
         main.startColor = new Color(0.80f, 0.86f, 0.92f, 0.44f);
         main.maxParticles = 8500;
@@ -1056,6 +1062,7 @@ public static class Stage8FBuilder
         shape.scale = new Vector3(135f, 8f, 135f);
         var vel = ps.velocityOverLifetime;
         vel.enabled = true;
+        vel.space = ParticleSystemSimulationSpace.World;
         vel.x = new ParticleSystem.MinMaxCurve(rainDir.x * 42f);
         vel.y = new ParticleSystem.MinMaxCurve(rainDir.y * 42f);
         vel.z = new ParticleSystem.MinMaxCurve(rainDir.z * 42f);
@@ -1171,7 +1178,7 @@ public static class Stage8FBuilder
 
             var cam = go.AddComponent<Camera>();
             cam.fieldOfView = vfov;
-            cam.nearClipPlane = i == 4 ? 0.12f : 0.30f;
+            cam.nearClipPlane = i == 4 ? 0.10f : 0.30f;
             cam.farClipPlane = 9500f;
             cam.allowHDR = true;
             cam.enabled = (i == 0);
@@ -1189,7 +1196,7 @@ public static class Stage8FBuilder
         freeGo.transform.SetPositionAndRotation(ctrl.presetCameras[0].transform.position, ctrl.presetCameras[0].transform.rotation);
         var freeCam = freeGo.AddComponent<Camera>();
         freeCam.fieldOfView = ctrl.presetCameras[0].fieldOfView;
-        freeCam.nearClipPlane = 0.25f;
+        freeCam.nearClipPlane = 0.08f;
         freeCam.farClipPlane = 9500f;
         freeCam.allowHDR = true;
         freeCam.enabled = false;
@@ -1234,8 +1241,8 @@ public static class Stage8FBuilder
             pcRp.additionalLightsShadowmapResolution = 2048;
             pcRp.msaaSampleCount = 4;
             pcRp.supportsHDR = true;
-            pcRp.shadowDepthBias = 0.025f;
-            pcRp.shadowNormalBias = 0.0f;
+            pcRp.shadowDepthBias = 0.035f;
+            pcRp.shadowNormalBias = 0.28f;
             var so = new SerializedObject(pcRp);
             var soft = so.FindProperty("m_SoftShadowsSupported"); if (soft != null) soft.boolValue = true;
             var softQ = so.FindProperty("m_SoftShadowQuality"); if (softQ != null) softQ.intValue = 3;
@@ -1273,9 +1280,9 @@ public static class Stage8FBuilder
         bloom.intensity.Override(0.18f);
         bloom.scatter.Override(0.62f);
         var ca = EnsureVolComp<ColorAdjustments>();
-        ca.postExposure.Override(0.02f);
-        ca.contrast.Override(14f);
-        ca.saturation.Override(6f);
+        ca.postExposure.Override(0.0f);
+        ca.contrast.Override(6f);
+        ca.saturation.Override(-14f);
         EditorUtility.SetDirty(vp);
         volProfile = vp;
 
@@ -1294,10 +1301,10 @@ public static class Stage8FBuilder
                     var s = fso.FindProperty("m_Settings");
                     if (s != null)
                     {
-                        SetFloatProp(s, "Intensity", 0.65f);
+                        SetFloatProp(s, "Intensity", 0.55f);
                         SetFloatProp(s, "DirectLightingStrength", 0.18f);
                         SetFloatProp(s, "Radius", 1.85f);
-                        SetFloatProp(s, "Falloff", 160f);
+                        SetFloatProp(s, "Falloff", 450f);
                     }
                     fso.ApplyModifiedPropertiesWithoutUndo();
                     EditorUtility.SetDirty(feat);
@@ -1454,15 +1461,15 @@ public static class Stage8FBuilder
         }
         dict["Mat_Wood_Bark"] = CreateOrUpdateMat("Mat_Wood_Bark", folSh, m => SetupFol(m, new Color(0.28f, 0.19f, 0.13f), Color.black, 1f, 0f));
         dict["Mat_Wood_DryBark"] = CreateOrUpdateMat("Mat_Wood_DryBark", folSh, m => SetupFol(m, new Color(0.36f, 0.26f, 0.18f), Color.black, 1f, 0f));
-        dict["Mat_Foliage_Bright"] = CreateOrUpdateMat("Mat_Foliage_Bright", folSh, m => SetupFol(m, new Color(0.46f, 0.51f, 0.18f), new Color(0.62f, 0.76f, 0.25f), 0f, 0f));
-        dict["Mat_Foliage_Mid"] = CreateOrUpdateMat("Mat_Foliage_Mid", folSh, m => SetupFol(m, new Color(0.30f, 0.37f, 0.14f), new Color(0.48f, 0.64f, 0.21f), 0f, 0f));
+        dict["Mat_Foliage_Bright"] = CreateOrUpdateMat("Mat_Foliage_Bright", folSh, m => SetupFol(m, new Color(0.39f, 0.44f, 0.18f), new Color(0.56f, 0.68f, 0.24f), 0f, 0f));
+        dict["Mat_Foliage_Mid"] = CreateOrUpdateMat("Mat_Foliage_Mid", folSh, m => SetupFol(m, new Color(0.28f, 0.35f, 0.14f), new Color(0.45f, 0.58f, 0.20f), 0f, 0f));
         dict["Mat_Foliage_Deep"] = CreateOrUpdateMat("Mat_Foliage_Deep", folSh, m => SetupFol(m, new Color(0.18f, 0.24f, 0.10f), new Color(0.36f, 0.52f, 0.18f), 0f, 0f));
-        dict["Mat_Foliage_BushBright"] = CreateOrUpdateMat("Mat_Foliage_BushBright", folSh, m => SetupFol(m, new Color(0.41f, 0.47f, 0.17f), new Color(0.56f, 0.68f, 0.24f), 0f, 0f));
+        dict["Mat_Foliage_BushBright"] = CreateOrUpdateMat("Mat_Foliage_BushBright", folSh, m => SetupFol(m, new Color(0.35f, 0.41f, 0.17f), new Color(0.52f, 0.62f, 0.23f), 0f, 0f));
         dict["Mat_Foliage_BushMid"] = CreateOrUpdateMat("Mat_Foliage_BushMid", folSh, m => SetupFol(m, new Color(0.25f, 0.33f, 0.12f), new Color(0.44f, 0.56f, 0.21f), 0f, 0f));
         dict["Mat_Foliage_DryScrub"] = CreateOrUpdateMat("Mat_Foliage_DryScrub", folSh, m => SetupFol(m, new Color(0.36f, 0.35f, 0.19f), new Color(0.56f, 0.54f, 0.26f), 0f, 0f));
         dict["Mat_Foliage_AcaciaSage"] = CreateOrUpdateMat("Mat_Foliage_AcaciaSage", folSh, m => SetupFol(m, new Color(0.37f, 0.41f, 0.19f), new Color(0.52f, 0.60f, 0.30f), 0f, 0f));
         dict["Mat_Foliage_AridPine"] = CreateOrUpdateMat("Mat_Foliage_AridPine", folSh, m => SetupFol(m, new Color(0.17f, 0.25f, 0.13f), new Color(0.36f, 0.50f, 0.24f), 0f, 0f));
-        grassMat = CreateOrUpdateMat("Mat_GrassTuft", folSh, m => SetupFol(m, new Color(0.38f, 0.45f, 0.17f), new Color(0.58f, 0.70f, 0.24f), 0f, 1f));
+        grassMat = CreateOrUpdateMat("Mat_GrassTuft", folSh, m => SetupFol(m, new Color(0.33f, 0.39f, 0.17f), new Color(0.52f, 0.64f, 0.23f), 0f, 1f));
 
         var tankSh = Shader.Find("Stage8F/Tank");
         void SetupTankMat(Material m, Color col, float met, float rgh, float hl)

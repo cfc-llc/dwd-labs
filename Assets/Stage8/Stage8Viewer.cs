@@ -7,10 +7,16 @@ public class Stage8Viewer : MonoBehaviour
     public bool hudVisible = true;
     public bool flythroughActive = false;
 
+    [Header("Free Camera Controls")]
+    public float baseMoveSpeed = 14f;
+
     float yaw;
     float pitch;
     float flyTime = 0f;
     float fpsSmooth = 60f;
+    const float CamCollisionRadius = 0.32f;
+    const float CamSkinWidth = 0.025f;
+    const int SolidCollisionMask = ~(1 << 4); // All solid geometry except Water layer (4)
 
     void Start()
     {
@@ -76,6 +82,13 @@ public class Stage8Viewer : MonoBehaviour
             if (kb.vKey.wasPressedThisFrame) { controller.optHeavyAtmos = !controller.optHeavyAtmos; controller.ApplyState(controller.currentState, false); }
             if (kb.hKey.wasPressedThisFrame) hudVisible = !hudVisible;
 
+            if (mouse != null)
+            {
+                float scrollY = mouse.scroll.ReadValue().y;
+                if (Mathf.Abs(scrollY) > 0.01f)
+                    baseMoveSpeed = Mathf.Clamp(baseMoveSpeed * (scrollY > 0f ? 1.18f : 0.85f), 1.5f, 90f);
+            }
+
             bool wantsMove = kb.wKey.isPressed || kb.aKey.isPressed || kb.sKey.isPressed || kb.dKey.isPressed || kb.qKey.isPressed || kb.eKey.isPressed;
             if (wantsMove)
             {
@@ -103,8 +116,15 @@ public class Stage8Viewer : MonoBehaviour
                 if (kb.eKey.isPressed) move += Vector3.up;
                 if (kb.qKey.isPressed) move -= Vector3.up;
 
-                float spd = kb.leftShiftKey.isPressed ? 75f : 26f;
-                ft.position += move.normalized * (spd * dt);
+                if (move.sqrMagnitude > 1e-6f)
+                {
+                    bool fast = kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
+                    bool slow = kb.leftCtrlKey.isPressed || kb.rightCtrlKey.isPressed;
+                    float spd = fast ? Mathf.Max(baseMoveSpeed * 3.6f, 52f) : (slow ? Mathf.Min(baseMoveSpeed * 0.24f, 2.8f) : baseMoveSpeed);
+                    if (!fast)
+                        spd *= ComputeProximityDamping(ft.position, ft.forward);
+                    MoveCameraWithCollision(ft, move.normalized * (spd * dt));
+                }
             }
         }
 
@@ -146,6 +166,64 @@ public class Stage8Viewer : MonoBehaviour
         }
     }
 
+    static float ComputeProximityDamping(Vector3 pos, Vector3 fwd)
+    {
+        float minD = 3.5f;
+        Vector3[] dirs =
+        {
+            fwd, -fwd, Vector3.right, Vector3.left, Vector3.up, Vector3.down, Vector3.forward, Vector3.back
+        };
+        for (int i = 0; i < dirs.Length; i++)
+        {
+            if (Physics.Raycast(pos, dirs[i], out RaycastHit hit, 3.5f, SolidCollisionMask, QueryTriggerInteraction.Ignore))
+            {
+                if (hit.distance < minD) minD = hit.distance;
+            }
+        }
+        return Mathf.Lerp(0.32f, 1.0f, Mathf.Clamp01((minD - 0.35f) / 3.15f));
+    }
+
+    static void MoveCameraWithCollision(Transform ft, Vector3 delta)
+    {
+        Vector3 pos = ft.position;
+        Vector3 rem = delta;
+        for (int iter = 0; iter < 3 && rem.sqrMagnitude > 1e-8f; iter++)
+        {
+            float dist = rem.magnitude;
+            Vector3 dir = rem / dist;
+            if (Physics.SphereCast(pos, CamCollisionRadius, dir, out RaycastHit hit, dist + CamSkinWidth, SolidCollisionMask, QueryTriggerInteraction.Ignore))
+            {
+                float safeAdvance = Mathf.Max(0f, hit.distance - CamSkinWidth);
+                pos += dir * safeAdvance;
+                Vector3 leftover = rem - dir * safeAdvance;
+                rem = Vector3.ProjectOnPlane(leftover, hit.normal);
+            }
+            else
+            {
+                pos += rem;
+                rem = Vector3.zero;
+            }
+        }
+
+        // Gentle radial depenetration for acute corners / thin mesh edges
+        Vector3[] pushDirs = { Vector3.up, Vector3.down, Vector3.right, Vector3.left, Vector3.forward, Vector3.back };
+        for (int i = 0; i < pushDirs.Length; i++)
+        {
+            if (Physics.Raycast(pos, pushDirs[i], out RaycastHit pHit, CamCollisionRadius, SolidCollisionMask, QueryTriggerInteraction.Ignore))
+            {
+                float pushOut = CamCollisionRadius - pHit.distance + 0.015f;
+                if (pushOut > 0f) pos += pHit.normal * pushOut;
+            }
+        }
+
+        // Maintain ground & water clearance without snapping onto overhead tree canopies
+        if (Physics.SphereCast(pos + Vector3.up * 0.14f, 0.22f, Vector3.down, out RaycastHit floorHit, 0.52f, SolidCollisionMask, QueryTriggerInteraction.Ignore))
+            pos.y = Mathf.Max(pos.y, floorHit.point.y + 0.32f);
+        pos.y = Mathf.Max(pos.y, -1.30f);
+
+        ft.position = pos;
+    }
+
     static Vector3 CatmullRom(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, float t)
     {
         float t2 = t * t, t3 = t2 * t;
@@ -165,8 +243,8 @@ public class Stage8Viewer : MonoBehaviour
         string weatherCn = controller.currentState == "noon" ? "正午" : (controller.currentState == "aurora" ? "极光夜" : (controller.freezeRipples ? "雨停冻结(K)" : "暴雨"));
 
         string text =
-            $"<b>8A-1F+1M Unity 6 URP 17.6 Forward+</b> | FPS: {fpsSmooth:0.0}\n" +
-            $"视角: {camLabel} [1-5/WASD+RMB/P] | 天气: {weatherCn} [F1-F3/L/K]\n" +
+            $"<b>8A-1F+1M Unity 6 URP 17.6 Forward+</b> | FPS: {fpsSmooth:0.0} | 移速: {baseMoveSpeed:0.0}m/s\n" +
+            $"视角: {camLabel} [1-5/WASD+RMB/滚轮调速/Ctrl慢速/P] | 天气: {weatherCn} [F1-F3/L/K]\n" +
             $"坦克: {controller.stressTankCount} [T/F5-F7] | 画质: {qualLabel} [G] | 隐藏: [H]\n" +
             $"微光学[Z]:{(controller.optMicroOptics ? "ON" : "OFF")} 倒角接缝[X]:{(controller.optSeamBevel ? "ON" : "OFF")} 胶片[C]:{(controller.optFilmicPost ? "ON" : "OFF")} 浓雾[V]:{(controller.optHeavyAtmos ? "ON" : "OFF")}";
 

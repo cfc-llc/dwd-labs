@@ -87,13 +87,16 @@ Shader "Stage8F/Skybox"
 
             float3 EvalSkyNoon(float3 dir, float y, float3 sunDir)
             {
-                float tMid = smoothstep(0.0, 0.20, max(y, 0.0));
-                float tTop = smoothstep(0.14, 0.72, max(y, 0.0));
+                float tMid = smoothstep(0.0, 0.24, max(y, 0.0));
+                float tTop = smoothstep(0.16, 0.72, max(y, 0.0));
                 float3 skyCol = lerp(_SkyHorizon.rgb, _SkyMid.rgb, tMid);
                 skyCol = lerp(skyCol, _SkyZenith.rgb, tTop);
 
-                float3 lowerCol = lerp(_SkyHorizon.rgb * 0.78, _SkyGround.rgb, smoothstep(-0.01, -0.24, y));
-                float3 col = lerp(lowerCol, skyCol, smoothstep(-0.025, 0.045, y));
+                float hazeBand = 1.0 - smoothstep(0.0, 0.11, max(y, 0.0));
+                skyCol = lerp(skyCol, _SkyHorizon.rgb, hazeBand * 0.65);
+
+                float3 lowerCol = lerp(_SkyHorizon.rgb, _SkyGround.rgb, smoothstep(-0.015, -0.28, y));
+                float3 col = lerp(lowerCol, skyCol, smoothstep(-0.035, 0.045, y));
 
                 float cosTheta = max(dot(dir, sunDir), 0.0);
                 float disc = smoothstep(0.9992, 0.99975, cosTheta);
@@ -158,7 +161,7 @@ Shader "Stage8F/Skybox"
                     float gap = smoothstep(0.58, 0.22, baseC);
                     float breakCore = pow(breakDot, 20.0);
                     float breakHalo = pow(breakDot, 5.5);
-                    skyCol += float3(0.94, 0.97, 1.0) * (breakCore * 2.25 + breakHalo * 0.78) * (0.38 + 0.62 * gap) * smoothstep(0.04, 0.18, y);
+                    skyCol += float3(0.94, 0.97, 1.0) * (breakCore * 1.45 + breakHalo * 0.55) * (0.38 + 0.62 * gap) * smoothstep(0.04, 0.18, y);
 
                     float curtain = SkyFbm4(float2(dir.x * 13.0 + y * 3.4, dir.z * 3.5 - y * 1.8));
                     float hband = smoothstep(-0.08, 0.03, y) * (1.0 - smoothstep(0.05, 0.28, y));
@@ -230,8 +233,8 @@ Shader "Stage8F/Skybox"
                     skyCol += c2 * (shape2 * patch2 * (0.24 + 1.48 * ray2) * 2.15 * totalFade);
                 }
 
-                float3 lowerCol = lerp(horizonNight * 0.80, float3(0.024, 0.042, 0.072), smoothstep(0.0, -0.22, y));
-                return lerp(lowerCol, skyCol, smoothstep(-0.025, 0.03, y));
+                float3 lowerCol = lerp(horizonNight, float3(0.024, 0.042, 0.072), smoothstep(0.0, -0.24, y));
+                return lerp(lowerCol, skyCol, smoothstep(-0.04, 0.04, y));
             }
 
             Varyings vert(Attributes input)

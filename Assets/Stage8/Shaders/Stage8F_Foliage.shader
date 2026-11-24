@@ -140,7 +140,7 @@ Shader "Stage8F/Foliage"
                 return half4(Stage8EvaluateLitPBR(
                     posWS, litN, viewDir, shadowCoord, screenUV,
                     (half3)clamp(albedo, 0.008, 0.92), 0.0h, (half)rough, (half)canopyAO,
-                    (half)(clearCoat * _Stage8OptMicroOptics), 0.92h, 0.0h, 0.0h), 1.0h);
+                    (half)(clearCoat * _Stage8OptMicroOptics), 0.92h, 0.0h, 0.0h, (half)lerp(0.22, 0.55, localWet)), 1.0h);
             }
             else
             {
@@ -180,7 +180,7 @@ Shader "Stage8F/Foliage"
                 return half4(Stage8EvaluateLitPBR(
                     posWS, litN, viewDir, shadowCoord, screenUV,
                     (half3)clamp(albedo, 0.008, 0.92), 0.0h, (half)rough, (half)clamp(canopyAO, 0.18, 1.0),
-                    (half)(crownSheenMask * 0.22 * _Stage8OptMicroOptics), 0.86h, (half3)sss, 0.0h), 1.0h);
+                    (half)(crownSheenMask * 0.22 * _Stage8OptMicroOptics), 0.86h, (half3)sss, 0.0h, (half)lerp(0.20, 0.55, localWet)), 1.0h);
             }
         }
         ENDHLSL

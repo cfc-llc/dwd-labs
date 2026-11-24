@@ -134,9 +134,9 @@ Shader "Stage8F/Rock"
 
             float3 dnClose = 0.0;
             float microMult = lerp(0.35, 1.0, _Stage8OptMicroOptics);
-            if (distCam < 105.0 && _Stage8OptMicroOptics > 0.5)
+            if (distCam < 120.0 && _Stage8OptMicroOptics > 0.5)
             {
-                float facetW = 1.0 - smoothstep(48.0, 102.0, distCam);
+                float facetW = 1.0 - smoothstep(50.0, 116.0, distCam);
                 float3 pcX = SAMPLE_TEXTURE2D(_SandstonePatinaTex, sampler_SandstonePatinaTex, posWS.zy * 0.26).rgb;
                 float3 pcY = SAMPLE_TEXTURE2D(_SandstonePatinaTex, sampler_SandstonePatinaTex, posWS.xz * 0.26).rgb;
                 float3 pcZ = SAMPLE_TEXTURE2D(_SandstonePatinaTex, sampler_SandstonePatinaTex, posWS.xy * 0.26).rgb;
@@ -149,20 +149,20 @@ Shader "Stage8F/Rock"
                     TEXTURE2D_ARGS(_SandstoneMicroNormalTex, sampler_SandstoneMicroNormalTex),
                     TEXTURE2D_ARGS(_SandstoneMicroHrTex, sampler_SandstoneMicroHrTex),
                     posWS, wn, 0.26, dnFacet, raoFacet);
-                dnClose = dnFacet * (0.48 * facetW);
+                dnClose = dnFacet * (0.68 * facetW);
                 col *= lerp(1.0, lerp(0.86, 1.05, raoFacet.g), facetW * 0.80);
                 texRough = lerp(texRough, raoFacet.r, facetW * 0.55);
 
-                if (distCam < 26.0)
+                if (distCam < 38.0)
                 {
-                    float nearW = 1.0 - smoothstep(10.0, 26.0, distCam);
+                    float nearW = 1.0 - smoothstep(14.0, 38.0, distCam);
                     float3 dnC2;
                     float4 raoClose;
                     Stage8SampleTriplanarNormalAndData(
                         TEXTURE2D_ARGS(_SandstoneMicroNormalTex, sampler_SandstoneMicroNormalTex),
                         TEXTURE2D_ARGS(_SandstoneMicroHrTex, sampler_SandstoneMicroHrTex),
                         posWS, wn, 0.72, dnC2, raoClose);
-                    dnClose += dnC2 * (0.28 * nearW);
+                    dnClose += dnC2 * (0.46 * nearW);
                     col *= lerp(1.0, lerp(0.88, 1.04, raoClose.g), nearW * 0.55);
                     texRough = lerp(texRough, raoClose.r, nearW * 0.35);
                 }
@@ -208,10 +208,10 @@ Shader "Stage8F/Rock"
             float anyPool = saturate(normalMicroPuddle * 0.82);
             float wetRim = smoothstep(0.22, 0.56, basinDepth) * _Stage8Wetness * smoothstep(0.75, 0.92, wn.y);
 
-            float normalFarFade = 1.0 - smoothstep(220.0, 480.0, distCam);
+            float normalFarFade = 1.0 - smoothstep(260.0, 560.0, distCam);
             float poolDamp = 1.0 - anyPool * 0.88;
             float3 rivDeltaW = (wallRight * rivTn.x + float3(0.0, 1.0, 0.0) * rivTn.y) * (0.42 * activeRiv);
-            float3 deltaW = (dnMeso * 0.22 + dnMicro * (0.12 * microMult * microDistFade) + dnClose * 0.65) * (_Stage8MicroNormalStrength * normalFarFade * poolDamp) + rivDeltaW;
+            float3 deltaW = (dnMeso * 0.44 + dnMicro * (0.28 * microMult * microDistFade) + dnClose * 1.10) * (_Stage8MicroNormalStrength * normalFarFade * poolDamp) + rivDeltaW;
             deltaW -= wn * dot(deltaW, wn);
             float3 litNormal = SafeNormalize(wn + deltaW);
             litNormal = SafeNormalize(lerp(litNormal, float3(0.0, 1.0, 0.0), anyPool * 0.90));
@@ -260,10 +260,11 @@ Shader "Stage8F/Rock"
             roughness = lerp(roughness, 0.06, rockBeadCov * 0.88);
 
             float ao = lerp(0.78, 1.0, cavityAO) * (1.0 - saturate(input.rockMeta.y) * 0.28) * lerp(1.0, skyAO, 0.35);
+            half rockSpecScale = (half)lerp(0.20, 0.68, saturate(localWet * 0.45 + anyPool + rockBeadCov));
             return half4(Stage8EvaluateLitPBR(
                 posWS, litNormal, viewDir, shadowCoord, screenUV,
                 (half3)clamp(col, 0.008, 0.94), 0.0h, (half)roughness, (half)ao,
-                (half)(clearCoat * _Stage8OptMicroOptics), 0.90h, glintEm, 0.0h), 1.0h);
+                (half)(clearCoat * _Stage8OptMicroOptics), 0.90h, glintEm, 0.0h, rockSpecScale), 1.0h);
         }
         ENDHLSL
 

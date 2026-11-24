@@ -75,7 +75,7 @@ Shader "Stage8F/RainCurtain"
                 float3 camPos = GetCameraPositionWS();
                 float3 viewDirW = normalize(camPos - i.posWS);
                 float3 rainUpW = normalize(float3(0.34, 1.0, 0.06));
-                float axisVis = 1.0 - smoothstep(0.68, 0.90, abs(dot(viewDirW, rainUpW)));
+                float axisVis = 1.0 - smoothstep(0.55, 0.96, abs(dot(viewDirW, rainUpW)));
                 if (axisVis <= 0.001) discard;
 
                 float shelter = Stage8SampleRainShelter(i.posWS);
@@ -88,10 +88,11 @@ Shader "Stage8F/RainCurtain"
                 float depthSoft = smoothstep(0.0, dfade, sceneEye - curEye);
                 if (depthSoft <= 0.001) discard;
 
+                // UV.y is 0 at cylinder bottom and vScale at cylinder top -> adding +flowTime moves rain strictly DOWNWARD
                 float spdA = i.ringIdx < 0.5 ? 1.90 : (i.ringIdx < 1.5 ? 1.35 : 0.85);
                 float spdB = i.ringIdx < 0.5 ? 1.48 : (i.ringIdx < 1.5 ? 1.05 : 0.66);
-                float2 uvA = float2(i.uv.x, i.uv.y - _Stage8RainFlowTime * spdA);
-                float2 uvB = float2(i.uv.x * 1.41 + 0.37, i.uv.y * 1.42 + 0.21 - _Stage8RainFlowTime * spdB);
+                float2 uvA = float2(i.uv.x, i.uv.y + _Stage8RainFlowTime * spdA);
+                float2 uvB = float2(i.uv.x * 1.41 + 0.37, i.uv.y * 1.42 + 0.21 + _Stage8RainFlowTime * spdB);
 
                 float rPrim = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, uvA).r;
                 float3 texB = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, uvB).rgb;

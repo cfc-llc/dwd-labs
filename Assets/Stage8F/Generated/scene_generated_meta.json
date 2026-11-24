@@ -1,5 +1,5 @@
 {
-  "road_soil_rect": [ -140, -120, 140, 160],
+  "road_soil_rect": [ -140, -120, 140, 480],
   "oasis_biome_rect": [ -220, -180, 220, 260],
   "puddles": [
     {
@@ -8,7 +8,7 @@
       "cz": -58.6,
       "rx": 3,
       "rz": 2.1,
-      "surfaceY": 0.344911,
+      "surfaceY": 0.343519,
       "depth": 0.165
     },
     {
@@ -17,7 +17,7 @@
       "cz": -43.6,
       "rx": 1.9,
       "rz": 1.3,
-      "surfaceY": 0.208841,
+      "surfaceY": 0.238508,
       "depth": 0.105
     },
     {
@@ -26,12 +26,12 @@
       "cz": -46.8,
       "rx": 1.75,
       "rz": 1.25,
-      "surfaceY": 0.156124,
+      "surfaceY": 0.162176,
       "depth": 0.105
     }
   ],
-  "terrain_verts": 310074,
-  "terrain_tris": 103358,
+  "terrain_verts": 306312,
+  "terrain_tris": 102104,
   "lake_tris": 688,
   "puddle_tris": 33,
   "grass_count": 520,

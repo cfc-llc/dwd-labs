@@ -191,8 +191,8 @@ Shader "Stage8F/Terrain"
             sandCol *= lerp(float3(1.0, 1.0, 1.0), pat, 0.50 * (1.0 - effLakebed * 0.45));
 
             float microMult = lerp(0.35, 1.0, _Stage8OptMicroOptics);
-            float fineFade = 1.0 - smoothstep(40.0, 120.0, distCam);
-            float distFade = 1.0 - smoothstep(170.0, 380.0, distCam);
+            float fineFade = 1.0 - smoothstep(50.0, 145.0, distCam);
+            float distFade = 1.0 - smoothstep(190.0, 420.0, distCam);
 
             float2 uvRip = xz * 0.072 + warpVec * 0.26;
             float2 nRip = UnpackNormal(SAMPLE_TEXTURE2D(_SandNormalTex, sampler_SandNormalTex, uvRip)).xy;
@@ -201,11 +201,11 @@ Shader "Stage8F/Terrain"
             float sandRoughTex = raoRip.r;
             float sandAoTex = raoRip.g;
             float sandH = raoRip.b;
-            float2 slopeSand = (nRip * 0.075) * microMult;
+            float2 slopeSand = (nRip * 0.22) * microMult;
 
-            if (distCam < 105.0 && _Stage8OptMicroOptics > 0.5)
+            if (distCam < 120.0 && _Stage8OptMicroOptics > 0.5)
             {
-                float facetW = 1.0 - smoothstep(46.0, 102.0, distCam);
+                float facetW = 1.0 - smoothstep(48.0, 116.0, distCam);
                 float2x2 rot23 = float2x2(0.9205, -0.3907, 0.3907, 0.9205);
                 float2x2 rot23T = float2x2(0.9205, 0.3907, -0.3907, 0.9205);
                 float2 uvFacet = mul(rot23, xz) * 0.22;
@@ -214,17 +214,17 @@ Shader "Stage8F/Terrain"
 
                 float2 nmFacet = UnpackNormal(SAMPLE_TEXTURE2D(_SandMicroNormalTex, sampler_SandMicroNormalTex, uvFacet)).xy;
                 float3 mhrFacet = SAMPLE_TEXTURE2D(_SandMicroHrTex, sampler_SandMicroHrTex, uvFacet).rgb;
-                slopeSand += mul(rot23T, nmFacet) * (0.34 * facetW);
+                slopeSand += mul(rot23T, nmFacet) * (0.68 * facetW);
                 sandCol *= lerp(1.0, lerp(0.86, 1.05, mhrFacet.g), facetW * 0.85 * (1.0 - effLakebed * 0.45));
                 sandRoughTex = lerp(sandRoughTex, mhrFacet.r, facetW * 0.65);
 
-                if (distCam < 26.0 && effLakebed < 0.5)
+                if (distCam < 38.0 && effLakebed < 0.5)
                 {
-                    float nearW = 1.0 - smoothstep(10.0, 26.0, distCam);
+                    float nearW = 1.0 - smoothstep(14.0, 38.0, distCam);
                     float2 uvClose = mul(rot23, xz) * 0.68;
                     float2 nmA = UnpackNormal(SAMPLE_TEXTURE2D(_SandMicroNormalTex, sampler_SandMicroNormalTex, uvClose)).xy;
                     float3 mhrA = SAMPLE_TEXTURE2D(_SandMicroHrTex, sampler_SandMicroHrTex, uvClose).rgb;
-                    slopeSand += mul(rot23T, nmA) * (0.18 * nearW);
+                    slopeSand += mul(rot23T, nmA) * (0.42 * nearW);
                     sandCol *= lerp(1.0, lerp(0.90, 1.04, mhrA.g), nearW * 0.70);
                     sandRoughTex = lerp(sandRoughTex, mhrA.r, nearW * 0.35);
                 }
@@ -232,7 +232,8 @@ Shader "Stage8F/Terrain"
 
             // 2. Oasis & Pediment Map (khakis, sage moss & canopy humus matching Godot v13r1301)
             float2 biomeUV = (xz - _OasisBiomeRect.xy) / max(_OasisBiomeRect.zw - _OasisBiomeRect.xy, 1.0);
-            float inBiome = step(0.001, biomeUV.x) * step(biomeUV.x, 0.999) * step(0.001, biomeUV.y) * step(biomeUV.y, 0.999);
+            float inBiome = smoothstep(0.0, 0.04, biomeUV.x) * (1.0 - smoothstep(0.96, 1.0, biomeUV.x))
+                          * smoothstep(0.0, 0.04, biomeUV.y) * (1.0 - smoothstep(0.96, 1.0, biomeUV.y));
             float4 bSample = SAMPLE_TEXTURE2D(_OasisBiomeMap, sampler_OasisBiomeMap, saturate(biomeUV)) * inBiome;
 
             float dustBreak = PcgNoise2(xz * 0.12) * 0.70 + PcgNoise2(xz * 0.35) * 0.30;
@@ -322,17 +323,18 @@ Shader "Stage8F/Terrain"
             float canopyCreep = smoothstep(0.32, 0.78, stMask.r) * 0.24 * (1.0 - rainOcc);
             float localWet = saturate(max(rainOcc * faceToRain, canopyCreep) * _Stage8Wetness);
             float organicStain = smoothstep(0.28, 0.76, stMask.r * 0.60 + stB * 0.40) * localWet;
-            float flatMask = smoothstep(0.980, 0.996, wn.y) * (1.0 - effLakebed) * smoothstep(0.10, 0.60, aboveWater) * (1.0 - smoothstep(125.0, 230.0, distCam));
+            float flatMask = smoothstep(0.980, 0.996, wn.y) * (1.0 - effLakebed) * smoothstep(0.10, 0.60, aboveWater) * (1.0 - smoothstep(90.0, 260.0, distCam));
 
             float pN1 = PcgNoise2(xz * 0.072 + float2(3.1, 7.4));
             float pN2 = PcgNoise2(xz * 0.195 - float2(5.2, 1.9));
             float hollowScore = input.concavity * 0.48 + (pN1 * 0.62 + pN2 * 0.38) * 0.44 + (1.0 - sandH) * 0.10 + bSample.b * 0.14;
             float puddleHalo = smoothstep(0.24, 0.56, hollowScore) * flatMask * smoothstep(0.22, 0.65, rainOcc) * _Stage8PuddleLevel;
 
+            float rivDistFade = 1.0 - smoothstep(70.0, 200.0, distCam);
             float slopeSteep = smoothstep(0.72, 0.935, wn.y) * (1.0 - smoothstep(0.86, 0.945, wn.y)) * smoothstep(0.15, 0.72, localWet) * (1.0 - effLakebed);
             float rivFlow = 0.0;
             float2 rivGrad = 0.0;
-            if (slopeSteep > 0.01 && distCam < 160.0)
+            if (slopeSteep > 0.01 && rivDistFade > 0.01)
             {
                 float2 dhDir = float2(wn.x, wn.z);
                 float dhLen = length(dhDir);
@@ -341,9 +343,9 @@ Shader "Stage8F/Terrain"
                 float2 rivUV = float2(dot(xz, acU), dot(xz, dhU) - _Stage8PuddleTime * 0.42) * float2(0.26, 0.16);
                 float rivA = SAMPLE_TEXTURE2D(_WaterStainMaskRoughTex, sampler_WaterStainMaskRoughTex, rivUV).g;
                 float rivB = SAMPLE_TEXTURE2D(_WaterStainMaskRoughTex, sampler_WaterStainMaskRoughTex, rivUV * 0.55 + float2(0.23, 0.0)).g;
-                rivFlow = max(rivA, rivB * 0.82) * slopeSteep;
+                rivFlow = max(rivA, rivB * 0.82) * slopeSteep * rivDistFade;
                 float2 rivTN = UnpackNormal(SAMPLE_TEXTURE2D(_WaterStainNormalTex, sampler_WaterStainNormalTex, rivUV)).xy;
-                rivGrad = acU * rivTN.x + dhU * rivTN.y;
+                rivGrad = (acU * rivTN.x + dhU * rivTN.y) * rivDistFade;
             }
 
             float rimZone = 4.0 * localWet * (1.0 - localWet) * (1.0 - smoothstep(45.0, 115.0, distCam));
@@ -359,9 +361,9 @@ Shader "Stage8F/Terrain"
             float3 wetCol = lerp(col, umberClay, 0.40) * 0.46;
             col = lerp(col, wetCol, damp);
             col *= lerp(1.0, 0.80, organicStain * 0.55);
-            col *= lerp(1.0, 0.74, puddleHalo * 0.65);
+            col *= lerp(1.0, 0.86, puddleHalo * 0.55);
             col *= lerp(1.0, 0.68, smoothstep(0.35, 0.85, input.concavity) * localWet);
-            col = lerp(col, col * 0.80, rivFlow * 0.35);
+            col = lerp(col, col * 0.88, rivFlow * 0.30);
 
             // Anchor trees & tank into overcast sky hemisphere occlusion contact shadows
             float canopyShadow = lerp(1.0, skyAO, saturate(_Stage8Wetness * 0.94 + 0.18));
@@ -376,20 +378,21 @@ Shader "Stage8F/Terrain"
             half3 glitterEm = Stage8EvalQuartzMicroGlints(
                 posWS, litNormal, viewDir, lDir, mainLight.color, closeDetail, localWet, _Stage8WeatherMode);
 
-            float dryRough = clamp(lerp(lerp(sandRoughTex, 0.90, effLakebed), 0.96, mossW), 0.80, 0.98);
-            float rainFilmRough = lerp(0.80, 0.66, organicStain);
+            float dryRough = clamp(lerp(lerp(sandRoughTex, 0.90, effLakebed), 0.96, mossW), 0.82, 0.98);
+            float rainFilmRough = lerp(0.84, 0.70, organicStain);
             float wetRough = lerp(dryRough, rainFilmRough, localWet);
-            wetRough = lerp(wetRough, 0.58, rivFlow * 0.55);
+            wetRough = lerp(wetRough, 0.64, rivFlow * 0.35);
             wetRough = lerp(wetRough, 0.30, shoreWet * (1.0 - mossW * 0.6) * (1.0 - localWet * 0.5));
             float finalRough = clamp(lerp(wetRough, 0.92, (1.0 - skyAO) * _Stage8Wetness * 0.65), 0.034, 0.98);
 
             float ao = lerp(0.84, 1.0, sandAoTex) * lerp(1.0, 0.86, input.concavity * 0.45);
-            half clearCoat = (half)(saturate(localWet * 0.06 * skyAO * skyAO) * _Stage8OptMicroOptics);
+            half clearCoat = 0.0h;
+            half sandSpecScale = (half)(lerp(0.16, 0.24, localWet) * lerp(0.12, 1.0, skyAO * skyAO));
 
             return half4(Stage8EvaluateLitPBR(
                 posWS, litNormal, viewDir, shadowCoord, screenUV,
                 (half3)clamp(col, 0.008, 0.94), 0.0h, (half)finalRough, (half)ao,
-                clearCoat, 0.80h, glitterEm, 0.0h), 1.0h);
+                clearCoat, 0.80h, glitterEm, 0.0h, sandSpecScale), 1.0h);
         }
         ENDHLSL
 

@@ -22,6 +22,7 @@ Shader "Stage8F/VolumetricFog"
         float4 _Stage8GroundFogColor;  // rgb=ground fog albedo, a=skyAffect
         float4 _Stage8DepthFogParams;  // x=density, y=beginDist, z=endDist (>0 -> Depth mode, <=0 -> Exp mode), w=curve
         float4 _Stage8DepthFogColor;   // rgb=fog tint * energy, a=fogSkyAffect
+        float4 _Stage8HorizonFogColor; // rgb=exact linear sky horizon color, a=horizon dissolve strength
         float4 _Stage8FogHeadlightPosL;
         float4 _Stage8FogHeadlightDir;
         float4 _Stage8FogHeadlightPosR;
@@ -94,8 +95,8 @@ Shader "Stage8F/VolumetricFog"
 
                 float hRel = max(0.0, p.y - hBase);
                 float groundFactor = exp(-hRel / hScale);
-                float rainMistFactor = exp(-hRel / 2.35) * rainMistActive * smoothstep(2.5, 16.0, t) * (1.0 - smoothstep(140.0, 320.0, t));
-                float localDensity = volDens + groundDens * groundFactor + 0.0042 * rainMistFactor;
+                float rainMistFactor = exp(-hRel / 3.2) * rainMistActive * smoothstep(2.0, 12.0, t);
+                float localDensity = volDens + groundDens * groundFactor + 0.0038 * rainMistFactor;
                 if (localDensity <= 1e-6) continue;
 
                 // Real shadow cascade lookup for authentic sun volumetric shafts (Zero fake beam meshes)
@@ -104,7 +105,7 @@ Shader "Stage8F/VolumetricFog"
                 if (t < 240.0 && _Stage8VolFogColor.a > 0.01)
                 {
                     float4 sc = TransformWorldToShadowCoord(p);
-                    shadow = MainLightRealtimeShadow(sc);
+                    shadow = lerp(MainLightRealtimeShadow(sc), 1.0, smoothstep(180.0, 240.0, t));
                 }
                 #endif
 
@@ -170,7 +171,7 @@ Shader "Stage8F/VolumetricFog"
                 }
                 else
                 {
-                    float effD = isSky ? 1200.0 : sceneDist;
+                    float effD = isSky ? 1400.0 : max(0.0, sceneDist - _Stage8DepthFogParams.y);
                     depthAlpha = saturate(1.0 - exp(-effD * _Stage8DepthFogParams.x));
                 }
                 if (isSky)
@@ -189,13 +190,22 @@ Shader "Stage8F/VolumetricFog"
                 }
             }
 
-            if (depthAlpha > 1e-4)
+            // Seamless horizon dissolution: dissolves far desert floor (680..2200m) and sky horizon lip into exact skybox y=0 tint
+            float horizonStr = saturate(_Stage8HorizonFogColor.a);
+            float terrainHorizonDissolve = isSky ? 0.0 : smoothstep(680.0, 2200.0, sceneDist) * horizonStr;
+            float skyHorizonBand = isSky ? ((1.0 - smoothstep(0.0, 0.075, max(0.0, rayDir.y))) * horizonStr * lerp(0.55, 0.78, step(0.05, nightStrength))) : 0.0;
+
+            float3 fogCol = (_Stage8DepthFogParams.x > 1e-5) ? _Stage8DepthFogColor.rgb : _Stage8VolFogColor.rgb;
+            float sunHalo = saturate(sunCos * 0.5 + 0.5);
+            fogCol = lerp(fogCol, fogCol + _Stage8FogSunColor * 0.10, sunHalo * 0.24);
+
+            float outAlpha = max(depthAlpha, max(terrainHorizonDissolve, skyHorizonBand));
+            if (outAlpha > 1e-4)
             {
-                float3 fogCol = (_Stage8DepthFogParams.x > 1e-5) ? _Stage8DepthFogColor.rgb : _Stage8VolFogColor.rgb;
-                float sunHalo = saturate(sunCos * 0.5 + 0.5);
-                fogCol = lerp(fogCol, fogCol + _Stage8FogSunColor * 0.12, sunHalo * 0.28);
-                accumScatter = accumScatter * (1.0 - depthAlpha) + fogCol * depthAlpha;
-                transmittance *= (1.0 - depthAlpha);
+                float hBlend = saturate(max(terrainHorizonDissolve, skyHorizonBand) / max(outAlpha, 1e-4));
+                float3 mergedFog = lerp(fogCol, _Stage8HorizonFogColor.rgb, hBlend);
+                accumScatter = accumScatter * (1.0 - outAlpha) + mergedFog * outAlpha;
+                transmittance *= (1.0 - outAlpha);
             }
 
             return half4(accumScatter, saturate(transmittance));

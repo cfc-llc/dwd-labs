@@ -1002,7 +1002,9 @@ public static class Stage8FGeometryTools
 
     static float SmoothStep(float e0, float e1, float x)
     {
-        float t = Mathf.Clamp01((x - e0) / Mathf.Max(1e-6f, e1 - e0));
+        float d = e1 - e0;
+        if (Mathf.Abs(d) < 1e-6f) return x >= e1 ? 1f : 0f;
+        float t = Mathf.Clamp01((x - e0) / d);
         return t * t * (3f - 2f * t);
     }
 
@@ -1233,10 +1235,100 @@ public static class Stage8FGeometryTools
         return mesh;
     }
 
-    public static Mesh BuildTerrainConformingRoadMesh(Stage8FGlbData.MeshData rawRoad, Stage8FTerrainAndScatter.SpatialTriGridXZ terrainSampler)
+    public static Mesh BuildTerrainConformingRoadMesh(
+        Stage8FGlbData.MeshData rawRoad,
+        Stage8FTerrainAndScatter.SpatialTriGridXZ terrainSampler,
+        Stage8FTerrainAndScatter.SpatialTriGridXZ trackTriGrid = null)
     {
-        // Keep Part A GLB road heights intact (fixing -Y open-sheet winding only) so sculpted curb sand drifts half-bury outer shoulders naturally!
+        // Keep Part A GLB road heights intact (fixing -Y open-sheet winding only) so sculpted curb sand drifts half-bury outer shoulders naturally,
+        // while physically depressing interior T-junction crossing curbs slightly below asphalt so no raised curb ridge crosses junctions.
         var mesh = BuildRawGlbMesh(rawRoad, "Road_Network_Fixed", fixOpenSheetWinding: true, flatFacet: false);
+        if (trackTriGrid != null && mesh.subMeshCount > 1)
+        {
+            var verts = new List<Vector3>();
+            var cols = new List<Color>();
+            mesh.GetVertices(verts);
+            mesh.GetColors(cols);
+            while (cols.Count < verts.Count) cols.Add(Color.white);
+
+            int curbSub = -1;
+            for (int pi = 0; pi < rawRoad.primitives.Count; pi++)
+                if (rawRoad.primitives[pi].materialName.Contains("Curb")) { curbSub = pi; break; }
+
+            if (curbSub >= 0 && curbSub < mesh.subMeshCount)
+            {
+                var curbVerts = new HashSet<int>(mesh.GetTriangles(curbSub));
+                float[] probeRadii = { 0.35f, 0.75f, 1.25f, 1.85f, 2.55f, 3.30f };
+                const int dirCount = 16;
+                var dirX = new float[dirCount];
+                var dirZ = new float[dirCount];
+                for (int d = 0; d < dirCount; d++)
+                {
+                    float a = (Mathf.PI * 2f) * d / dirCount;
+                    dirX[d] = Mathf.Cos(a);
+                    dirZ[d] = Mathf.Sin(a);
+                }
+
+                var interiorFlag = new Dictionary<int, float>();
+                foreach (int vi in curbVerts)
+                {
+                    Color initC = cols[vi];
+                    initC.a = 1f;
+                    cols[vi] = initC;
+                }
+                foreach (int vi in curbVerts)
+                {
+                    Vector3 p = verts[vi];
+                    bool directHit = trackTriGrid.SampleHeight(p.x, p.z, out float directTy, out _);
+                    var hitDir = new bool[dirCount];
+                    float sumTy = directHit ? directTy : 0f;
+                    int cntTy = directHit ? 1 : 0;
+
+                    for (int d = 0; d < dirCount; d++)
+                    {
+                        foreach (float r in probeRadii)
+                        {
+                            if (trackTriGrid.SampleHeight(p.x + dirX[d] * r, p.z + dirZ[d] * r, out float ty, out _))
+                            {
+                                hitDir[d] = true;
+                                sumTy += ty;
+                                cntTy++;
+                                break;
+                            }
+                        }
+                    }
+
+                    bool hasOpp = false;
+                    int hitCnt = 0;
+                    for (int d = 0; d < dirCount; d++)
+                    {
+                        if (hitDir[d]) hitCnt++;
+                        if (d < dirCount / 2 && hitDir[d] && hitDir[d + dirCount / 2]) hasOpp = true;
+                        if (d < dirCount / 2 && hitDir[d] && (hitDir[(d + dirCount / 2 - 1 + dirCount) % dirCount] || hitDir[(d + dirCount / 2 + 1) % dirCount]))
+                        {
+                            // Require both directions near opposite AND majority track surround
+                            if (hitCnt >= 6) hasOpp = true;
+                        }
+                    }
+
+                    if (hasOpp && cntTy > 0)
+                        interiorFlag[vi] = sumTy / cntTy;
+                }
+
+                foreach (var kv in interiorFlag)
+                {
+                    int vi = kv.Key;
+                    Vector3 p = verts[vi];
+                    p.y = Mathf.Min(p.y, kv.Value - 0.015f);
+                    verts[vi] = p;
+                    Color c = cols[vi];
+                    c.a = 0f;
+                    cols[vi] = c;
+                }
+                mesh.SetVertices(verts);
+                mesh.SetColors(cols);
+            }
+        }
         mesh.RecalculateNormals();
         mesh.RecalculateBounds();
         return mesh;
