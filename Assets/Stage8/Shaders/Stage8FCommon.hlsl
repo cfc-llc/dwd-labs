@@ -41,6 +41,7 @@ float _Stage8PuddleTime;
 float _Stage8MicroNormalStrength;
 float _Stage8ShadowSoftness;
 float _Stage8ShadowTaps;
+float _Stage8UseNativeAgX;
 
 void Stage8ApplyPlanarClip(float3 posWS)
 {
@@ -611,7 +612,13 @@ half3 Stage8EvaluateLitPBR(
     inputData.viewDirectionWS = SafeNormalize(viewDirWS);
     inputData.shadowCoord = shadowCoord;
     inputData.normalizedScreenSpaceUV = screenUV;
+#if defined(_SCREEN_SPACE_IRRADIANCE)
+    // URP 17.7.0 signature: SampleScreenSpaceGI(float2 positionSS, float invPreExposureMultiplier)
+    float2 scgiPosSS = screenUV * _ScaledScreenParams.xy;
+    inputData.bakedGI = (half3)SampleScreenSpaceGI(scgiPosSS, GetInvPreExposureMultiplier());
+#else
     inputData.bakedGI = SampleSH(inputData.normalWS);
+#endif
 
     half smoothness = saturate(1.0h - roughness);
     half alpha = 1.0h;
@@ -696,7 +703,7 @@ half3 Stage8EvaluateLitPBR(
     half3 finalCol = CalculateLightingColor(lightingData, 1.0h);
 
     // Subtle AgX-like highlight desaturation rolloff under Neutral tonemapper to eliminate cartoony Noon oversaturation
-    if (skipMesopic < 0.5h && _Stage8MesopicFactor < 0.35)
+    if (_Stage8UseNativeAgX < 0.5 && skipMesopic < 0.5h && _Stage8MesopicFactor < 0.35)
     {
         half hiLum = dot(finalCol, half3(0.2126h, 0.7152h, 0.0722h));
         half desat = smoothstep(0.38h, 2.10h, hiLum) * 0.25h;

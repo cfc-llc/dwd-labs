@@ -925,6 +925,40 @@ public static class Stage8FBuilder
         // Locked Physical Cameras V1..V5 + FreeViewerCam + PlanarReflCam
         BuildCamerasAndReflCam(root.transform, layout, ctrl);
 
+        // Configure RenderingLayers & Exclude Transparent/Canopy/Skirt from SCGI; Lights cover Layers 0 & 1
+        foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+        {
+            string rName = r.gameObject.name;
+            bool excludeScgi =
+                rName == "Lake_WaterPlane" ||
+                rName == "LowPolyPuddles" ||
+                rName == "CloudShadowCanopy" ||
+                rName == "Terrain_HorizonSkirt" ||
+                rName.Contains("Ball_Glass") ||
+                rName.StartsWith("Rain") ||
+                rName.Contains("Puddle");
+            if (!excludeScgi)
+            {
+                foreach (var m in r.sharedMaterials)
+                {
+                    if (m != null && m.shader != null)
+                    {
+                        string sn = m.shader.name;
+                        if (sn == "Stage8F/Water" || sn == "Stage8F/Puddle" || sn == "Stage8F/LookDevGlass" ||
+                            sn == "Stage8F/RainStreak" || sn == "Stage8F/RainCurtain" || sn == "Stage8F/RainMist" ||
+                            sn == "Stage8F/CloudShadow" || sn == "Stage8F/VolumetricFog" || sn == "Stage8F/RainDepthBake")
+                        {
+                            excludeScgi = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            r.renderingLayerMask = excludeScgi ? 1u : (1u | (1u << 1));
+        }
+        foreach (var l in root.GetComponentsInChildren<Light>(true))
+            l.renderingLayerMask = unchecked((int)(1u | (1u << 1)));
+
         ctrl.SetState("noon");
         ctrl.SelectCamera(0);
 
@@ -1341,10 +1375,11 @@ public static class Stage8FBuilder
         fUac.antialiasingQuality = AntialiasingQuality.High;
         ctrl.freeCamera = freeCam;
 
-        // Planar Reflection Camera (Water Layer 4 excluded)
+        // Planar Reflection Camera (Water Layer 4 excluded; Reflection cameraType avoids allocating duplicate SCGI cache)
         var reflGo = new GameObject("PlanarReflCam");
         reflGo.transform.SetParent(root, false);
         var reflCam = reflGo.AddComponent<Camera>();
+        reflCam.cameraType = CameraType.Reflection;
         reflCam.cullingMask = ~(1 << 4);
         reflCam.allowHDR = true;
         reflCam.enabled = false;
@@ -1358,6 +1393,12 @@ public static class Stage8FBuilder
 
     static void ConfigureUrpAssetsAndProfiles(out Material fogMat, out VolumeProfile volProfile)
     {
+        // Enforce Direct3D12 (DXR) + disable Static Batching + Raw mesh buffers required by Surface Cache GI
+        PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64, false);
+        PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[] { GraphicsDeviceType.Direct3D12, GraphicsDeviceType.Direct3D11 });
+        PlayerSettings.SetStaticBatchingForPlatform(BuildTarget.StandaloneWindows64, false);
+        UnityEditor.Rendering.EditorGraphicsSettings.defaultMeshBufferTarget = UnityEditor.Rendering.DefaultMeshBufferTarget.Raw;
+
         int pcIdx = Array.IndexOf(QualitySettings.names, "PC");
         if (pcIdx >= 0 && QualitySettings.GetQualityLevel() != pcIdx)
             QualitySettings.SetQualityLevel(pcIdx, true);
@@ -1408,23 +1449,33 @@ public static class Stage8FBuilder
             return c;
         }
         var tm = EnsureVolComp<Tonemapping>();
-        tm.mode.Override(TonemappingMode.Neutral);
+        tm.mode.Override(TonemappingMode.AgX);
         var bloom = EnsureVolComp<Bloom>();
         bloom.threshold.Override(1.16f);
         bloom.intensity.Override(0.18f);
         bloom.scatter.Override(0.62f);
         var ca = EnsureVolComp<ColorAdjustments>();
         ca.postExposure.Override(0.0f);
-        ca.contrast.Override(6f);
-        ca.saturation.Override(-14f);
+        ca.contrast.Override(4f);
+        ca.saturation.Override(-4f);
+        var scgi = EnsureVolComp<SurfaceCacheGIVolumeOverride>();
+        scgi.enabled.Override(true);
+        scgi.ApplyPreset(SurfaceCacheGIVolumeOverride.PresetQuality.High);
+        scgi.intensity.Override(1.0f);
+        scgi.volumeSize.Override(128f);
+        scgi.volumeCascadeCount.Override(4);
+        scgi.volumeDistanceFallback.Override(true);
+        scgi.lightTransportRenderingLayerMask.Override(1u << 1);
+        EditorUtility.SetDirty(scgi);
         EditorUtility.SetDirty(vp);
         volProfile = vp;
 
-        // Configure PC_Renderer: SSAO + Stage8FVolumetricFogFeature
+        // Configure PC_Renderer: SSAO + Stage8FVolumetricFogFeature + SurfaceCacheGIRendererFeature
         var pcRenderer = AssetDatabase.LoadAssetAtPath<ScriptableRendererData>("Assets/Settings/PC_Renderer.asset");
         if (pcRenderer != null)
         {
             Stage8FVolumetricFogFeature volFeat = null;
+            SurfaceCacheGIRendererFeature scgiFeat = null;
             foreach (var feat in pcRenderer.rendererFeatures)
             {
                 if (!feat) continue;
@@ -1435,7 +1486,7 @@ public static class Stage8FBuilder
                     var s = fso.FindProperty("m_Settings");
                     if (s != null)
                     {
-                        SetFloatProp(s, "Intensity", 0.55f);
+                        SetFloatProp(s, "Intensity", 0.40f);
                         SetFloatProp(s, "DirectLightingStrength", 0.18f);
                         SetFloatProp(s, "Radius", 1.85f);
                         SetFloatProp(s, "Falloff", 450f);
@@ -1446,6 +1497,10 @@ public static class Stage8FBuilder
                 else if (feat is Stage8FVolumetricFogFeature vf)
                 {
                     volFeat = vf;
+                }
+                else if (feat is SurfaceCacheGIRendererFeature scf)
+                {
+                    scgiFeat = scf;
                 }
             }
             if (volFeat == null)
@@ -1468,6 +1523,28 @@ public static class Stage8FBuilder
                 }
                 rso.ApplyModifiedPropertiesWithoutUndo();
             }
+            if (scgiFeat == null)
+            {
+                scgiFeat = ScriptableObject.CreateInstance<SurfaceCacheGIRendererFeature>();
+                scgiFeat.name = "SurfaceCacheGIRendererFeature";
+                scgiFeat.hideFlags |= HideFlags.HideInHierarchy;
+                AssetDatabase.AddObjectToAsset(scgiFeat, pcRenderer);
+                AssetDatabase.SaveAssets();
+                var rso = new SerializedObject(pcRenderer);
+                var featsProp = rso.FindProperty("m_RendererFeatures");
+                int idx = featsProp.arraySize;
+                featsProp.InsertArrayElementAtIndex(idx);
+                featsProp.GetArrayElementAtIndex(idx).objectReferenceValue = scgiFeat;
+                var mapProp = rso.FindProperty("m_RendererFeatureMap");
+                if (mapProp != null && AssetDatabase.TryGetGUIDAndLocalFileIdentifier(scgiFeat, out _, out long localId))
+                {
+                    mapProp.arraySize = featsProp.arraySize;
+                    mapProp.GetArrayElementAtIndex(idx).longValue = localId;
+                }
+                rso.ApplyModifiedPropertiesWithoutUndo();
+            }
+            scgiFeat.SetActive(true);
+            EditorUtility.SetDirty(scgiFeat);
             volFeat.fogMaterial = fogMat;
             volFeat.SetActive(true);
             EditorUtility.SetDirty(volFeat);
@@ -1636,7 +1713,11 @@ public static class Stage8FBuilder
         // Physically linear LookDev targets converted via .gamma for Unity Linear Color Space (Godot v13r1301 parity)
         dict["Mat_LookDev_Chrome"] = CreateOrUpdateMat("Mat_LookDev_Chrome", ldSh, m => SetupLd(m, new Color(0.92f, 0.92f, 0.92f).gamma, 1.0f, 0.02f, Color.black, 0f, 0f));
         dict["Mat_LookDev_DarkGloss"] = CreateOrUpdateMat("Mat_LookDev_DarkGloss", ldSh, m => SetupLd(m, new Color(0.025f, 0.025f, 0.03f).gamma, 0.0f, 0.04f, Color.black, 0f, 0f));
-        lookdevEmMat = CreateOrUpdateMat("Mat_LookDev_Emissive", ldSh, m => SetupLd(m, new Color(1.0f, 0.896f, 0.665f), 0.0f, 0.30f, new Color(1.0f, 0.865f, 0.601f), 4.5f, 0f));
+        lookdevEmMat = CreateOrUpdateMat("Mat_LookDev_Emissive", ldSh, m =>
+        {
+            SetupLd(m, new Color(1.0f, 0.896f, 0.665f), 0.0f, 0.30f, new Color(1.0f, 0.72f, 0.30f) * 4.5f, 1.0f, 0f);
+            m.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeIndirectEmission;
+        });
         dict["Mat_LookDev_Emissive"] = lookdevEmMat;
         dict["Mat_LookDev_Metal_R15"] = CreateOrUpdateMat("Mat_LookDev_Metal_R15", ldSh, m => SetupLd(m, new Color(0.78f, 0.76f, 0.72f).gamma, 1.0f, 0.15f, Color.black, 0f, 0f));
         dict["Mat_LookDev_Metal_R40"] = CreateOrUpdateMat("Mat_LookDev_Metal_R40", ldSh, m => SetupLd(m, new Color(0.78f, 0.76f, 0.72f).gamma, 1.0f, 0.40f, Color.black, 0f, 0f));

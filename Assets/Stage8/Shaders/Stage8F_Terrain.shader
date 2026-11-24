@@ -462,6 +462,7 @@ Shader "Stage8F/Terrain"
             #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
             #pragma multi_compile _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #pragma multi_compile _ _SCREEN_SPACE_OCCLUSION
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE
             #pragma multi_compile_instancing
             ENDHLSL
         }
@@ -541,6 +542,41 @@ Shader "Stage8F/Terrain"
                 return o;
             }
             half4 DNFrag(V i) : SV_Target { return half4(NormalizeNormalPerPixel(i.nWS), 0); }
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "Meta"
+            Tags { "LightMode"="Meta" }
+            Cull Off
+            HLSLPROGRAM
+            #pragma vertex MetaVert
+            #pragma fragment MetaFrag
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/MetaInput.hlsl"
+            struct MetaAttr
+            {
+                float4 positionOS : POSITION;
+                float2 uv1 : TEXCOORD1;
+                float2 uv2 : TEXCOORD2;
+            };
+            struct MetaVary
+            {
+                float4 positionCS : SV_POSITION;
+            };
+            MetaVary MetaVert(MetaAttr input)
+            {
+                MetaVary o;
+                o.positionCS = UnityMetaVertexPosition(input.positionOS.xyz, input.uv1, input.uv2);
+                return o;
+            }
+            half4 MetaFrag(MetaVary input) : SV_Target
+            {
+                MetaInput metaInput = (MetaInput)0;
+                metaInput.Albedo = (half3)lerp(_BaseColor.rgb, _DeepSandColor.rgb, 0.35);
+                metaInput.Emission = 0.0h;
+                return UnityMetaFragment(metaInput);
+            }
             ENDHLSL
         }
     }

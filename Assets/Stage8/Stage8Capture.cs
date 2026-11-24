@@ -71,6 +71,8 @@ public class Stage8Capture : MonoBehaviour
 
         var ctrl = FindFirstObjectByType<Stage8Controller>();
         var viewer = FindFirstObjectByType<Stage8Viewer>();
+        if (HasArg(Environment.GetCommandLineArgs(), "-stage8NoScgi") && ctrl != null)
+            ctrl.optSurfaceCacheGI = false;
         if (viewer) viewer.hudVisible = false;
 
         yield return null;
@@ -111,8 +113,8 @@ public class Stage8Capture : MonoBehaviour
                 var prevTarget = cam.targetTexture;
                 cam.targetTexture = rt;
 
-                // Warmup full Unity frames (never WaitForEndOfFrame which can hang in -batchmode!)
-                for (int i = 0; i < 6; i++)
+                // Warmup full Unity frames so SCGI temporal accumulation settles cleanly (never WaitForEndOfFrame which can hang in -batchmode!)
+                for (int i = 0; i < 36; i++)
                     yield return null;
 
                 if (measureFps)
@@ -166,14 +168,12 @@ public class Stage8Capture : MonoBehaviour
 
         IsCapturing = false;
         Debug.Log($"[Stage8Capture] Done: files={capturedFiles.Count}, missing={missing.Count}");
-        if (Application.isBatchMode)
-        {
 #if UNITY_EDITOR
+        if (Application.isBatchMode)
             UnityEditor.EditorApplication.Exit(missing.Count == 0 && capturedFiles.Count > 0 ? 0 : 2);
 #else
-            Application.Quit(missing.Count == 0 && capturedFiles.Count > 0 ? 0 : 2);
+        Application.Quit(missing.Count == 0 && capturedFiles.Count > 0 ? 0 : 2);
 #endif
-        }
     }
 
     IEnumerator RunWalkaround(string outDir, int width, int height)
@@ -188,6 +188,8 @@ public class Stage8Capture : MonoBehaviour
 
         var ctrl = FindFirstObjectByType<Stage8Controller>();
         var viewer = FindFirstObjectByType<Stage8Viewer>();
+        if (HasArg(Environment.GetCommandLineArgs(), "-stage8NoScgi") && ctrl != null)
+            ctrl.optSurfaceCacheGI = false;
         if (viewer) viewer.hudVisible = false;
 
         yield return null;
@@ -349,6 +351,8 @@ public class Stage8Capture : MonoBehaviour
 
         var ctrl = FindFirstObjectByType<Stage8Controller>();
         var viewer = FindFirstObjectByType<Stage8Viewer>();
+        if (HasArg(Environment.GetCommandLineArgs(), "-stage8NoScgi") && ctrl != null)
+            ctrl.optSurfaceCacheGI = false;
         if (viewer) viewer.hudVisible = false;
 
         yield return null;

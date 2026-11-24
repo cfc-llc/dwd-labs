@@ -122,18 +122,42 @@ public static class Stage8FVerification
         Assert(ctrl.presetCameras != null && ctrl.presetCameras.Length == 5 && ctrl.presetCameras.All(c => c != null), "V1..V5 physical cameras present");
 
         Assert(ctrl.postVolume != null && ctrl.postVolume.sharedProfile != null &&
-               ctrl.postVolume.sharedProfile.TryGet<Tonemapping>(out var tm) && tm.active && tm.mode.value == TonemappingMode.Neutral,
-               "Persistent VolumeProfile Neutral Tonemapping active");
+               ctrl.postVolume.sharedProfile.TryGet<Tonemapping>(out var tm) && tm.active && tm.mode.value == TonemappingMode.AgX,
+               "Persistent VolumeProfile AgX Tonemapping active");
+        Assert(ctrl.postVolume.sharedProfile.TryGet<SurfaceCacheGIVolumeOverride>(out var scgi) && scgi.active && scgi.enabled.value,
+               "Persistent VolumeProfile SurfaceCacheGI active and enabled");
 
         var pcRenderer = AssetDatabase.LoadAssetAtPath<ScriptableRendererData>("Assets/Settings/PC_Renderer.asset");
         Assert(pcRenderer != null && pcRenderer.rendererFeatures.Any(f => f is Stage8FVolumetricFogFeature vf && vf.fogMaterial != null && vf.isActive),
                "PC_Renderer has active Stage8FVolumetricFogFeature with serialized Material");
+        Assert(pcRenderer != null && pcRenderer.rendererFeatures.Any(f => f is SurfaceCacheGIRendererFeature scf && scf.isActive),
+               "PC_Renderer has active SurfaceCacheGIRendererFeature");
+
+        Assert(UnityEditor.Rendering.EditorGraphicsSettings.defaultMeshBufferTarget == UnityEditor.Rendering.DefaultMeshBufferTarget.Raw,
+               "DefaultMeshBufferTarget is Raw for Surface Cache GI");
+        Assert(!PlayerSettings.GetStaticBatchingForPlatform(BuildTarget.StandaloneWindows64),
+               "Static Batching disabled on StandaloneWindows64 for Surface Cache GI");
+
+        foreach (string opaqueShader in new[] { "Stage8F/Terrain", "Stage8F/Rock", "Stage8F/Road", "Stage8F/Foliage", "Stage8F/Tank", "Stage8F/LookDev" })
+        {
+            var sh = Shader.Find(opaqueShader);
+            Assert(sh != null, $"Shader found: {opaqueShader}");
+            var tmpMat = new Material(sh);
+            int metaPass = tmpMat.FindPass("Meta");
+            UnityEngine.Object.DestroyImmediate(tmpMat);
+            Assert(metaPass != -1, $"Opaque shader has Meta pass for SCGI: {opaqueShader}");
+        }
     }
 
     static void OnLog(string cond, string stack, LogType type)
     {
         if (type == LogType.Error || type == LogType.Exception || type == LogType.Assert)
         {
+            if (stack != null && stack.Contains("UnityEditor.Search.SearchInit.IndexationOnStartup"))
+            {
+                lines.Add($"IGNORED_EDITOR_BETA_BUG: {cond}");
+                return;
+            }
             errorCount++;
             lines.Add($"LOG_ERROR: {cond}");
         }

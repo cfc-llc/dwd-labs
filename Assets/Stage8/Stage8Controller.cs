@@ -60,6 +60,9 @@ public class Stage8Controller : MonoBehaviour
     public bool optFilmicPost = true;
     public bool optHeavyAtmos = true;
 
+    [Header("Unity 6.7 GI")]
+    public bool optSurfaceCacheGI = true;
+
     RenderTexture planarReflRT;
     float rainFlowTime = 0f;
     float rippleTime = 0f;
@@ -88,6 +91,7 @@ public class Stage8Controller : MonoBehaviour
 
     void Awake()
     {
+        if (planarReflCam != null) planarReflCam.cameraType = CameraType.Reflection;
         if (Application.isPlaying) InstallSR71();
     }
 
@@ -132,12 +136,24 @@ public class Stage8Controller : MonoBehaviour
         foreach (var r in sr71Instance.GetComponentsInChildren<Renderer>(true))
         {
             r.shadowCastingMode = ShadowCastingMode.On;
-            if (glass == null) continue;
-            var mats = r.sharedMaterials;
-            bool changed = false;
-            for (int i = 0; i < mats.Length; i++)
-                if (mats[i] != null && mats[i].name.StartsWith("Mat_SR71_CanopyGlass")) { mats[i] = glass; changed = true; }
-            if (changed) r.sharedMaterials = mats;
+            if (glass != null)
+            {
+                var mats = r.sharedMaterials;
+                bool changed = false;
+                for (int i = 0; i < mats.Length; i++)
+                    if (mats[i] != null && mats[i].name.StartsWith("Mat_SR71_CanopyGlass")) { mats[i] = glass; changed = true; }
+                if (changed) r.sharedMaterials = mats;
+            }
+            bool isGlass = false;
+            foreach (var m in r.sharedMaterials)
+            {
+                if (m != null && ((m.shader != null && m.shader.name == "Stage8F/LookDevGlass") || m.name.Contains("CanopyGlass")))
+                {
+                    isGlass = true;
+                    break;
+                }
+            }
+            r.renderingLayerMask = isGlass ? 1u : (1u | (1u << 1));
         }
         foreach (var mf in sr71Instance.GetComponentsInChildren<MeshFilter>(true))
         {
@@ -367,20 +383,21 @@ public class Stage8Controller : MonoBehaviour
         RenderSettings.ambientIntensity = isAurora ? 0.72f : (isRain ? 0.96f : 0.90f);
         RenderSettings.reflectionIntensity = 1.0f;
 
-        // Volume Post Processing (Neutral Tonemapping kept active for contract; contrast/saturation calibrated to avoid Noon cartoon oversaturation)
+        // Volume Post Processing (Unity 6.7 native AgX Tonemapping + Surface Cache GI)
+        Shader.SetGlobalFloat("_Stage8UseNativeAgX", optFilmicPost ? 1f : 0f);
         if (postVolume != null && postVolume.sharedProfile != null)
         {
             if (postVolume.sharedProfile.TryGet<Tonemapping>(out var tm))
             {
                 tm.active = optFilmicPost;
-                tm.mode.Override(TonemappingMode.Neutral);
+                tm.mode.Override(TonemappingMode.AgX);
             }
             if (postVolume.sharedProfile.TryGet<ColorAdjustments>(out var ca))
             {
                 ca.active = true;
                 ca.postExposure.Override(isAurora ? -0.04f : (isRain ? 0.04f : 0.0f));
-                ca.contrast.Override(optFilmicPost ? (isAurora ? 10f : (isRain ? 8f : 6f)) : 0f);
-                ca.saturation.Override(optFilmicPost ? (isAurora ? -2f : (isRain ? -6f : -14f)) : -8f);
+                ca.contrast.Override(optFilmicPost ? (isAurora ? 8f : (isRain ? 6f : 4f)) : 0f);
+                ca.saturation.Override(optFilmicPost ? (isAurora ? 0f : -4f) : -4f);
                 ca.colorFilter.Override(isAurora ? new Color(0.86f, 0.93f, 1.05f) : Color.white);
             }
             if (postVolume.sharedProfile.TryGet<Bloom>(out var bloom))
@@ -389,6 +406,21 @@ public class Stage8Controller : MonoBehaviour
                 bloom.threshold.Override(isAurora ? 0.88f : (isRain ? 1.15f : 1.18f));
                 bloom.intensity.Override(isAurora ? 0.34f : (isRain ? 0.16f : 0.14f));
                 bloom.scatter.Override(0.62f);
+            }
+            if (postVolume.sharedProfile.TryGet<SurfaceCacheGIVolumeOverride>(out var scgi))
+            {
+                scgi.active = true;
+                scgi.enabled.Override(optSurfaceCacheGI);
+                scgi.ApplyPreset(qualityIndex >= 2
+                    ? SurfaceCacheGIVolumeOverride.PresetQuality.High
+                    : (qualityIndex == 1
+                        ? SurfaceCacheGIVolumeOverride.PresetQuality.Medium
+                        : SurfaceCacheGIVolumeOverride.PresetQuality.Low));
+                scgi.intensity.Override(1.0f);
+                scgi.volumeSize.Override(128f);
+                scgi.volumeCascadeCount.Override(4);
+                scgi.volumeDistanceFallback.Override(true);
+                scgi.lightTransportRenderingLayerMask.Override(1u << 1);
             }
         }
 
@@ -415,7 +447,12 @@ public class Stage8Controller : MonoBehaviour
         if (tankHeadlightMaterial != null)
             tankHeadlightMaterial.SetFloat("_EmissiveStrength", isAurora ? 14.0f : 1.1f);
         if (lookdevEmissiveMaterial != null)
-            lookdevEmissiveMaterial.SetFloat("_EmissionEnergy", isAurora ? 13.5f : (isRain ? 4.8f : 4.5f));
+        {
+            float emEnergy = isAurora ? 13.5f : (isRain ? 4.8f : 4.5f);
+            lookdevEmissiveMaterial.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeIndirectEmission;
+            lookdevEmissiveMaterial.SetColor("_EmissionColor", new Color(1.0f, 0.72f, 0.30f, 1f) * emEnergy);
+            lookdevEmissiveMaterial.SetFloat("_EmissionEnergy", 1.0f);
+        }
         if (lookdevEmissiveLight != null)
         {
             lookdevEmissiveLight.enabled = true;

@@ -72,7 +72,7 @@ public class Stage8FBenchmark : MonoBehaviour
             ctrl.SelectCamera(Stage8Capture.ShotToCamIndex(cell.shot));
             if (viewer) viewer.flythroughActive = false;
 
-            for (int w = 0; w < 8; w++) yield return null;
+            for (int w = 0; w < 24; w++) yield return null;
 
             var dts = new List<double>(600);
             double startT = Time.realtimeSinceStartupAsDouble;
