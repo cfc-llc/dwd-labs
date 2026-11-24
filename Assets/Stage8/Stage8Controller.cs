@@ -79,7 +79,7 @@ public class Stage8Controller : MonoBehaviour
     // 2026-11-24 (Claude Opus 5.5 · claude.ai, J accepted SR-71 rev 2): the SR-71 replaces the hero tank as the
     // showcase vehicle at runtime (play mode and builds only, so the scene file stays untouched). The tank keeps its
     // GameObject and lights (tests and stress instances still use it); only its renderers are switched off.
-    // Blender (16,-66,0.304) yaw -40 deg -> Unity (x, z, y) mirror => position (16, y, -66), yaw +40 deg.
+    // Blender (16,-66,0.304) yaw -40 deg -> Unity (x, z, y) mirror => position (16, y, -66), yaw +40 deg (Neon's frame).
     static readonly Vector3 SR71Pos = new Vector3(16f, 0.304f, -66f);
     const float SR71YawUnity = 40f;
     static readonly Vector3[] SR71WheelsLocal = { new Vector3(0f, 0f, -6.774f), new Vector3(2.55f, 0f, 4.026f), new Vector3(-2.55f, 0f, 4.026f) };
@@ -112,7 +112,9 @@ public class Stage8Controller : MonoBehaviour
                 if (h.collider != null && h.collider.name.StartsWith("Terrain_DesertChassis")) top = Mathf.Max(top, h.point.y);
         }
         if (!float.IsNegativeInfinity(top)) pos.y = top - 0.03f;
-        sr71Instance = Instantiate(prefab, pos, rot, tankRoot != null ? tankRoot.transform.parent : transform);
+        // Neon's scene converts glTF->Unity by negating Z (Stage8FGlbReader), glTFast negates X: the two frames differ by
+        // a 180 deg turn about Y, so the glTFast-imported aircraft gets that extra turn to face the same way as in Blender.
+        sr71Instance = Instantiate(prefab, pos, rot * Quaternion.Euler(0f, 180f, 0f), tankRoot != null ? tankRoot.transform.parent : transform);
         sr71Instance.name = "Hero_SR71";
 
         // Canopy glass: reuse Neon's tuned refractive look-dev glass shader (glTFast has no true transmission on URP).
