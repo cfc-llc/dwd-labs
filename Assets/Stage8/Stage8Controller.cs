@@ -76,6 +76,68 @@ public class Stage8Controller : MonoBehaviour
 
     static readonly Matrix4x4[] BatchBuf = new Matrix4x4[500];
 
+    // 2026-11-24 (Claude Opus 5.5 · claude.ai, J accepted SR-71 rev 2): the SR-71 replaces the hero tank as the
+    // showcase vehicle at runtime (play mode and builds only, so the scene file stays untouched). The tank keeps its
+    // GameObject and lights (tests and stress instances still use it); only its renderers are switched off.
+    // Blender (16,-66,0.304) yaw -40 deg -> Unity (x, z, y) mirror => position (16, y, -66), yaw +40 deg.
+    static readonly Vector3 SR71Pos = new Vector3(16f, 0.304f, -66f);
+    const float SR71YawUnity = 40f;
+    static readonly Vector3[] SR71WheelsLocal = { new Vector3(0f, 0f, -6.774f), new Vector3(2.55f, 0f, 4.026f), new Vector3(-2.55f, 0f, 4.026f) };
+    GameObject sr71Instance;
+
+    void Awake()
+    {
+        if (Application.isPlaying) InstallSR71();
+    }
+
+    void InstallSR71()
+    {
+        if (sr71Instance != null) return;
+        var prefab = Resources.Load<GameObject>("SR71_Blackbird");
+        if (prefab == null) { Debug.LogError("[Stage8] SR-71 asset missing: Resources/SR71_Blackbird.glb"); return; }
+        if (tankRoot != null)
+        {
+            foreach (var r in tankRoot.GetComponentsInChildren<Renderer>(true)) r.enabled = false;
+            foreach (var l in tankRoot.GetComponentsInChildren<Light>(true)) l.enabled = false;
+        }
+        var rot = Quaternion.Euler(0f, SR71YawUnity, 0f);
+        var pos = SR71Pos;
+        // Ground the wheels on the sculpted Part B terrain collider.
+        Physics.SyncTransforms();
+        float top = float.NegativeInfinity;
+        foreach (var w in SR71WheelsLocal)
+        {
+            Vector3 wp = pos + rot * w;
+            foreach (var h in Physics.RaycastAll(new Vector3(wp.x, 400f, wp.z), Vector3.down, 800f, ~0, QueryTriggerInteraction.Ignore))
+                if (h.collider != null && h.collider.name.StartsWith("Terrain_DesertChassis")) top = Mathf.Max(top, h.point.y);
+        }
+        if (!float.IsNegativeInfinity(top)) pos.y = top - 0.03f;
+        sr71Instance = Instantiate(prefab, pos, rot, tankRoot != null ? tankRoot.transform.parent : transform);
+        sr71Instance.name = "Hero_SR71";
+
+        // Canopy glass: reuse Neon's tuned refractive look-dev glass shader (glTFast has no true transmission on URP).
+        Material glassSrc = null;
+        foreach (var r in FindObjectsByType<Renderer>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            if (r.name.Contains("Ball_Glass") && r.sharedMaterial != null) { glassSrc = r.sharedMaterial; break; }
+        Material glass = null;
+        if (glassSrc != null)
+        {
+            glass = new Material(glassSrc) { name = "Mat_SR71_CanopyGlass_Unity" };
+            if (glass.HasProperty("_Tint")) glass.SetColor("_Tint", new Color(0.62f, 0.72f, 0.80f));
+        }
+        foreach (var r in sr71Instance.GetComponentsInChildren<Renderer>(true))
+        {
+            r.shadowCastingMode = ShadowCastingMode.On;
+            if (glass == null) continue;
+            var mats = r.sharedMaterials;
+            bool changed = false;
+            for (int i = 0; i < mats.Length; i++)
+                if (mats[i] != null && mats[i].name.StartsWith("Mat_SR71_CanopyGlass")) { mats[i] = glass; changed = true; }
+            if (changed) r.sharedMaterials = mats;
+        }
+        Debug.Log($"[Stage8] SR-71 installed at {pos} yaw {SR71YawUnity} (glass={(glass != null ? glassSrc.shader.name : "glTFast")})");
+    }
+
     void OnEnable()
     {
         EnsurePlanarRT();
