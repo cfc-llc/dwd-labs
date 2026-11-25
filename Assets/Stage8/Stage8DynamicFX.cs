@@ -154,7 +154,7 @@ public class Stage8DynamicFX : MonoBehaviour
                 startSpeedMin: 2.0f, startSpeedMax: 3.3f, sizeMin: 1.00f, sizeMax: 1.60f, gravityMod: -0.05f, prewarm: true,
                 sizeCurve: new AnimationCurve(new Keyframe(0f, 0.72f), new Keyframe(0.28f, 1.12f), new Keyframe(1f, 0.35f)),
                 colorGrad: MakeGrad(
-                    new[] { (0f, new Color(1.0f, 0.80f, 0.28f, 0.95f)), (0.30f, new Color(1.0f, 0.40f, 0.04f, 0.92f)), (0.72f, new Color(0.85f, 0.12f, 0.015f, 0.55f)), (1f, new Color(0.25f, 0.04f, 0.01f, 0f)) }),
+                    new[] { (0f, new Color(1.0f, 0.88f, 0.45f, 0.95f)), (0.30f, new Color(1.0f, 0.46f, 0.06f, 0.92f)), (0.72f, new Color(0.85f, 0.12f, 0.015f, 0.55f)), (1f, new Color(0.25f, 0.04f, 0.01f, 0f)) }),
                 boxSize: new Vector3(0.75f, 0.18f, 0.85f), sortFudge: -1f);
             flamePs.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
             flamePs.transform.rotation = Quaternion.LookRotation(new Vector3(0.42f, 1.0f, 0.20f).normalized);
@@ -176,37 +176,40 @@ public class Stage8DynamicFX : MonoBehaviour
             smokeMat.SetColor("_SmokeLitColor", new Color(0.36f, 0.34f, 0.33f));
             smokeMat.SetColor("_FireGlowColor", new Color(1.0f, 0.40f, 0.07f));
             smokeMat.SetFloat("_FireUnderlight", 0.44f);
-            smokePs = CreateParticleEmitter(FireRoot.transform, "SR71_FireSmoke", smokeMat, maxParticles: 240, rate: 58f, lifetime: 3.9f,
-                startSpeedMin: 4.0f, startSpeedMax: 5.0f, sizeMin: 2.25f, sizeMax: 3.05f, gravityMod: 0f, prewarm: true,
-                sizeCurve: new AnimationCurve(new Keyframe(0f, 0.65f), new Keyframe(0.22f, 0.98f), new Keyframe(0.62f, 1.12f), new Keyframe(1f, 1.22f)),
+            smokePs = CreateParticleEmitter(FireRoot.transform, "SR71_FireSmoke", smokeMat, maxParticles: 180, rate: 36f, lifetime: 4.1f,
+                startSpeedMin: 4.6f, startSpeedMax: 6.4f, sizeMin: 7.15f, sizeMax: 10.60f, gravityMod: 0f, prewarm: true,
+                sizeCurve: new AnimationCurve(new Keyframe(0f, 0.226f), new Keyframe(0.25f, 0.491f), new Keyframe(0.65f, 0.800f), new Keyframe(1f, 1.0f)),
                 colorGrad: MakeGrad(
-                    new[] { (0f, new Color(0.85f, 0.80f, 0.76f, 0f)), (0.06f, new Color(0.95f, 0.93f, 0.90f, 0.86f)), (0.48f, new Color(0.90f, 0.90f, 0.90f, 0.78f)), (0.82f, new Color(0.84f, 0.84f, 0.86f, 0.36f)), (1f, new Color(0.80f, 0.80f, 0.82f, 0f)) }),
+                    new[] { (0f, new Color(0.85f, 0.80f, 0.76f, 0f)), (0.06f, new Color(0.95f, 0.93f, 0.90f, 0.86f)), (0.45f, new Color(0.90f, 0.90f, 0.90f, 0.74f)), (0.80f, new Color(0.84f, 0.84f, 0.86f, 0.36f)), (1f, new Color(0.80f, 0.80f, 0.82f, 0f)) }),
                 boxSize: new Vector3(0.75f, 0.28f, 0.85f), sortFudge: 1f);
             smokePs.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
             var sMain = smokePs.main;
-            sMain.startLifetime = new ParticleSystem.MinMaxCurve(3.75f, 4.05f);
-            smokePs.transform.rotation = Quaternion.LookRotation(new Vector3(0.75f, 0.68f, 0.36f).normalized);
+            sMain.startLifetime = new ParticleSystem.MinMaxCurve(3.6f, 4.6f);
+            smokePs.transform.rotation = Quaternion.LookRotation(new Vector3(0.72f, 0.72f, 0.35f).normalized);
             var sShape = smokePs.shape;
             sShape.shapeType = ParticleSystemShapeType.Cone;
             sShape.scale = Vector3.one;
-            sShape.angle = 6.0f;
-            sShape.radius = 0.24f;
-            sShape.radiusThickness = 0.65f;
+            sShape.angle = 13.0f;
+            sShape.radius = 0.28f;
+            sShape.radiusThickness = 0.75f;
             var sVel = smokePs.velocityOverLifetime;
             sVel.enabled = false;
             var sForce = smokePs.forceOverLifetime;
             sForce.enabled = true;
             sForce.space = ParticleSystemSimulationSpace.World;
             sForce.x = new ParticleSystem.MinMaxCurve(0.95f);
-            sForce.y = new ParticleSystem.MinMaxCurve(0.55f);
+            sForce.y = new ParticleSystem.MinMaxCurve(0.65f);
             sForce.z = new ParticleSystem.MinMaxCurve(0.45f);
             var sLim = smokePs.limitVelocityOverLifetime;
             sLim.enabled = true;
-            sLim.limit = new ParticleSystem.MinMaxCurve(4.4f);
-            sLim.dampen = 0.16f;
+            sLim.limit = new ParticleSystem.MinMaxCurve(99f);
+            sLim.dampen = 0f;
+            sLim.drag = new ParticleSystem.MinMaxCurve(0.08f, 0.11f);
+            sLim.multiplyDragByParticleSize = false;
+            sLim.multiplyDragByParticleVelocity = false;
             var sRot = smokePs.rotationOverLifetime;
             sRot.enabled = true;
-            sRot.z = new ParticleSystem.MinMaxCurve(-0.20f, 0.20f);
+            sRot.z = new ParticleSystem.MinMaxCurve(-0.22f, 0.22f);
             var sNoise = smokePs.noise;
             sNoise.enabled = false;
             var sPr = smokePs.GetComponent<ParticleSystemRenderer>();
@@ -751,7 +754,7 @@ public class Stage8DynamicFX : MonoBehaviour
         {
             var f = smokePs.forceOverLifetime;
             f.x = new ParticleSystem.MinMaxCurve(isRain ? 1.85f : 0.95f);
-            f.y = new ParticleSystem.MinMaxCurve(isRain ? 0.35f : 0.55f);
+            f.y = new ParticleSystem.MinMaxCurve(isRain ? 0.45f : 0.65f);
             f.z = new ParticleSystem.MinMaxCurve(isRain ? 0.65f : 0.45f);
         }
         if (flamePs != null)

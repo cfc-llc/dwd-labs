@@ -234,10 +234,10 @@ Shader "Stage8F/FireSmoke"
                     // Restrained fire underlight strictly near lower breach base (added cleanly after color tint)
                     float dFire = length(input.centerWS - _FireOriginWS.xyz);
                     float uGlow = exp(-dFire * 0.62) * smoothstep(0.15, -0.70, worldN.y) * _FireUnderlight;
-                    col += _FireGlowColor.rgb * uGlow * (0.65 + 0.60 * ridge);
+                    col += _FireGlowColor.rgb * uGlow * (0.75 + 0.65 * ridge);
                     col = lerp(col, _Stage8HorizonFogColor.rgb, distFog);
 
-                    float a = clamp(alphaShape * input.color.a * depthFade, 0.0, 0.88);
+                    float a = clamp(alphaShape * input.color.a * depthFade, 0.0, 0.90);
                     return half4(max(col, 0.0), a);
                 }
             }
