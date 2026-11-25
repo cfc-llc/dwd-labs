@@ -566,7 +566,8 @@ Shader "Stage8F/Terrain"
             half4 MetaFrag(MetaVary input) : SV_Target
             {
                 MetaInput metaInput = (MetaInput)0;
-                metaInput.Albedo = (half3)lerp(_BaseColor.rgb, _DeepSandColor.rgb, 0.35);
+                half3 trueSandAlb = lerp(half3(0.64h, 0.155h, 0.045h), (half3)_BaseColor.rgb, 0.20h);
+                metaInput.Albedo = (_IsLakeBed > 0.5) ? (half3)_LakeBedColor.rgb : trueSandAlb;
                 metaInput.Emission = 0.0h;
                 return UnityMetaFragment(metaInput);
             }

@@ -685,6 +685,15 @@ half3 Stage8EvaluateLitPBR(
         inputData.viewDirectionWS,
         inputData.normalizedScreenSpaceUV);
 
+    // Physical Noon Monument Valley warm terracotta desert-floor bounce (supplements single-bounce SCGI; zero in rain/aurora)
+    float noonBounceMask = (1.0 - saturate(_Stage8Wetness)) * (1.0 - saturate(_Stage8MesopicFactor * 2.5));
+    if (noonBounceMask > 0.01)
+    {
+        float bounceFacing = lerp(0.70, 1.12, saturate(1.0 - max(inputData.normalWS.y, 0.0) * 0.55));
+        half3 desertBounceIrr = half3(0.068h, 0.024h, 0.016h) * (half)(noonBounceMask * aoFactor.indirectAmbientOcclusion * bounceFacing);
+        lightingData.giColor += brdfData.diffuse * desertBounceIrr;
+    }
+
     #if defined(_LIGHT_LAYERS)
     uint meshRenderingLayers = GetMeshRenderingLayer();
     if (IsMatchingLightLayer(mainLight.layerMask, meshRenderingLayers))
@@ -727,12 +736,18 @@ half3 Stage8EvaluateLitPBR(
     half3 envMain = lightingData.giColor + lightingData.mainLightColor;
     half3 localHot = lightingData.additionalLightsColor + lightingData.emissionColor;
 
-    // Subtle AgX-like highlight desaturation rolloff under Neutral tonemapper to eliminate cartoony Noon oversaturation
+    // Hue-preserving highlight soft-knee fallback when _Stage8UseNativeAgX is off
     if (_Stage8UseNativeAgX < 0.5 && skipMesopic < 0.5h && _Stage8MesopicFactor < 0.35)
     {
+        half cMax = max(envMain.r, max(envMain.g, envMain.b));
+        if (cMax > 0.68h)
+        {
+            half knee = 0.68h + (cMax - 0.68h) / (1.0h + (cMax - 0.68h) * 0.65h);
+            envMain *= (knee / cMax);
+        }
         half hiLum = dot(envMain, half3(0.2126h, 0.7152h, 0.0722h));
-        half desat = smoothstep(0.38h, 2.10h, hiLum) * 0.25h;
-        envMain = lerp(envMain, half3(hiLum, hiLum, hiLum), desat);
+        half hiDesat = smoothstep(0.55h, 1.90h, hiLum) * 0.09h;
+        envMain = lerp(envMain, half3(hiLum, hiLum, hiLum), hiDesat);
     }
 
     // Cooler moonlit indigo Purkinje mesopic shift at night (never cools local warm firelight, headlights, or emissives)

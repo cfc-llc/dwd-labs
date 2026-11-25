@@ -96,7 +96,7 @@ Shader "Stage8F/Skybox"
                 skyCol = lerp(skyCol, _SkyZenith.rgb, tTop);
 
                 float hazeBand = 1.0 - smoothstep(0.0, 0.11, max(y, 0.0));
-                skyCol = lerp(skyCol, _SkyHorizon.rgb, hazeBand * 0.65);
+                skyCol = lerp(skyCol, _SkyHorizon.rgb, hazeBand * 0.35);
 
                 float3 lowerCol = lerp(_SkyHorizon.rgb, _SkyGround.rgb, smoothstep(-0.015, -0.28, y));
                 float3 col = lerp(lowerCol, skyCol, smoothstep(-0.035, 0.045, y));
