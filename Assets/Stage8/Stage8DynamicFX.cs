@@ -170,27 +170,43 @@ public class Stage8DynamicFX : MonoBehaviour
             smokeMat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
             smokeMat.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
             smokeMat.SetTexture("_SmokeAtlas", smokeAtlas);
-            smokeMat.SetColor("_SmokeBaseColor", new Color(0.028f, 0.029f, 0.032f));
-            smokeMat.SetColor("_SmokeLitColor", new Color(0.36f, 0.34f, 0.33f));
+            smokeMat.SetColor("_SmokeBaseColor", new Color(0.022f, 0.023f, 0.026f));
+            smokeMat.SetColor("_SmokeLitColor", new Color(0.26f, 0.245f, 0.235f));
             smokeMat.SetColor("_FireGlowColor", new Color(1.0f, 0.40f, 0.07f));
-            smokeMat.SetFloat("_FireUnderlight", 0.42f);
-            smokePs = CreateParticleEmitter(FireRoot.transform, "SR71_FireSmoke", smokeMat, maxParticles: 168, rate: 38f, lifetime: 4.3f,
-                startSpeedMin: 4.5f, startSpeedMax: 6.3f, sizeMin: 1.85f, sizeMax: 2.85f, gravityMod: -0.02f, prewarm: true,
-                sizeCurve: new AnimationCurve(new Keyframe(0f, 0.62f), new Keyframe(0.25f, 1.32f), new Keyframe(0.65f, 2.12f), new Keyframe(1f, 2.62f)),
+            smokeMat.SetFloat("_FireUnderlight", 0.45f);
+            smokePs = CreateParticleEmitter(FireRoot.transform, "SR71_FireSmoke", smokeMat, maxParticles: 180, rate: 42f, lifetime: 4.2f,
+                startSpeedMin: 4.4f, startSpeedMax: 6.0f, sizeMin: 2.70f, sizeMax: 3.95f, gravityMod: 0f, prewarm: true,
+                sizeCurve: new AnimationCurve(new Keyframe(0f, 0.65f), new Keyframe(0.25f, 1.35f), new Keyframe(0.65f, 2.15f), new Keyframe(1f, 2.65f)),
                 colorGrad: MakeGrad(
-                    new[] { (0f, new Color(0.85f, 0.80f, 0.76f, 0f)), (0.06f, new Color(0.95f, 0.93f, 0.90f, 0.90f)), (0.45f, new Color(0.90f, 0.90f, 0.90f, 0.80f)), (0.82f, new Color(0.84f, 0.84f, 0.86f, 0.40f)), (1f, new Color(0.80f, 0.80f, 0.82f, 0f)) }),
+                    new[] { (0f, new Color(0.85f, 0.80f, 0.76f, 0f)), (0.06f, new Color(0.95f, 0.93f, 0.90f, 0.92f)), (0.45f, new Color(0.90f, 0.90f, 0.90f, 0.82f)), (0.82f, new Color(0.84f, 0.84f, 0.86f, 0.40f)), (1f, new Color(0.80f, 0.80f, 0.82f, 0f)) }),
                 boxSize: new Vector3(0.75f, 0.28f, 0.85f), sortFudge: 1f);
             smokePs.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
-            smokePs.transform.rotation = Quaternion.LookRotation(new Vector3(0.82f, 0.62f, 0.36f).normalized);
+            var sMain = smokePs.main;
+            sMain.startLifetime = new ParticleSystem.MinMaxCurve(4.0f, 4.4f);
+            smokePs.transform.rotation = Quaternion.LookRotation(new Vector3(0.72f, 0.72f, 0.35f).normalized);
             var sShape = smokePs.shape;
             sShape.shapeType = ParticleSystemShapeType.Cone;
-            sShape.angle = 13f;
-            sShape.radius = 0.42f;
+            sShape.angle = 12f;
+            sShape.radius = 0.40f;
+            var sVel = smokePs.velocityOverLifetime;
+            sVel.enabled = false;
+            var sForce = smokePs.forceOverLifetime;
+            sForce.enabled = true;
+            sForce.space = ParticleSystemSimulationSpace.World;
+            sForce.x = new ParticleSystem.MinMaxCurve(0.95f);
+            sForce.y = new ParticleSystem.MinMaxCurve(0.65f);
+            sForce.z = new ParticleSystem.MinMaxCurve(0.45f);
+            var sLim = smokePs.limitVelocityOverLifetime;
+            sLim.enabled = true;
+            sLim.limit = new ParticleSystem.MinMaxCurve(5.4f);
+            sLim.dampen = 0.08f;
+            var sRot = smokePs.rotationOverLifetime;
+            sRot.enabled = true;
+            sRot.z = new ParticleSystem.MinMaxCurve(-0.22f, 0.22f);
             var sNoise = smokePs.noise;
-            sNoise.enabled = true;
-            sNoise.strength = 0.72f;
-            sNoise.frequency = 0.35f;
-            sNoise.scrollSpeed = 0.25f;
+            sNoise.enabled = false;
+            var sPr = smokePs.GetComponent<ParticleSystemRenderer>();
+            if (sPr != null) sPr.sortMode = ParticleSystemSortMode.Distance;
             smokePs.Play();
 
             // 4) Hot sparks / embers
@@ -226,9 +242,9 @@ public class Stage8DynamicFX : MonoBehaviour
     Texture2D BuildSmokeAtlasTex()
     {
         if (texSmokeAtlas != null) return texSmokeAtlas;
-        const int RES = 512;
-        const int CELL = 128;
-        texSmokeAtlas = new Texture2D(RES, RES, TextureFormat.RGBA32, mipChain: false, linear: true)
+        const int RES = 256;
+        const int CELL = 64;
+        texSmokeAtlas = new Texture2D(RES, RES, TextureFormat.RGBA32, mipChain: true, linear: true)
         {
             name = "Tex_SR71_SmokeAtlas_4x4",
             wrapMode = TextureWrapMode.Clamp,
@@ -294,8 +310,8 @@ public class Stage8DynamicFX : MonoBehaviour
                         int x1 = Mathf.Min(CELL - 1, px + 1);
                         float u = (px + 0.5f) / CELL * 2f - 1f;
                         float h = hbuf[py * CELL + px];
-                        float dx = (hbuf[py * CELL + x1] - hbuf[py * CELL + x0]) * 3.8f * 2.0f;
-                        float dy = (hbuf[y1 * CELL + px] - hbuf[y0 * CELL + px]) * 3.8f * 2.0f;
+                        float dx = (hbuf[py * CELL + x1] - hbuf[py * CELL + x0]) * 3.8f;
+                        float dy = (hbuf[y1 * CELL + px] - hbuf[y0 * CELL + px]) * 3.8f;
                         float nx = Mathf.Clamp(-dx + u * 0.42f, -0.95f, 0.95f);
                         float ny = Mathf.Clamp(-dy + v * 0.42f, -0.95f, 0.95f);
                         float tDens = Mathf.Clamp01((h - 0.015f) / (0.34f - 0.015f));
@@ -307,7 +323,7 @@ public class Stage8DynamicFX : MonoBehaviour
                 }
             }
         }
-        texSmokeAtlas.Apply(false, true);
+        texSmokeAtlas.Apply(true, true);
         return texSmokeAtlas;
     }
 
@@ -729,10 +745,10 @@ public class Stage8DynamicFX : MonoBehaviour
         }
         if (smokePs != null)
         {
-            var v = smokePs.velocityOverLifetime;
-            v.x = new ParticleSystem.MinMaxCurve(isRain ? 2.8f : 1.65f);
-            v.y = new ParticleSystem.MinMaxCurve(isRain ? 0.28f : 0.42f);
-            v.z = new ParticleSystem.MinMaxCurve(isRain ? 0.90f : 0.58f);
+            var f = smokePs.forceOverLifetime;
+            f.x = new ParticleSystem.MinMaxCurve(isRain ? 1.85f : 0.95f);
+            f.y = new ParticleSystem.MinMaxCurve(isRain ? 0.45f : 0.65f);
+            f.z = new ParticleSystem.MinMaxCurve(isRain ? 0.65f : 0.45f);
         }
         if (flamePs != null)
         {

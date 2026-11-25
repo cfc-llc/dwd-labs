@@ -209,12 +209,14 @@ Shader "Stage8F/FireSmoke"
                     float tx = tileIdx - ty * 4.0;
                     float2 cellUV = lerp(float2(0.03, 0.03), float2(0.97, 0.97), input.uv);
                     float2 atlasUV = (float2(tx, ty) + cellUV) * 0.25;
-                    float4 atl = SAMPLE_TEXTURE2D_LOD(_SmokeAtlas, sampler_SmokeAtlas, atlasUV, 0.0);
+                    float mipLod = saturate((input.meta.z - 18.0) / 80.0) * 1.6;
+                    float4 atl = SAMPLE_TEXTURE2D_LOD(_SmokeAtlas, sampler_SmokeAtlas, atlasUV, mipLod);
                     float dens = atl.r;
                     if (dens < 0.01) discard;
 
+                    float radialFeather = smoothstep(1.0, 0.72, rQuad);
                     float softErode = Fbm3(cellUV * 3.1 + float2(seed * 19.0, -_FxTime * 0.18));
-                    float alphaShape = saturate(dens * smoothstep(0.06, 0.42, dens + (softErode - 0.45) * 0.28));
+                    float alphaShape = saturate(dens * smoothstep(0.04, 0.36, dens + (softErode - 0.45) * 0.24) * radialFeather);
 
                     float2 nxy = float2(atl.g * 2.0 - 1.0, atl.b * 2.0 - 1.0);
                     float nz = sqrt(max(0.12, 1.0 - min(0.88, dot(nxy, nxy))));
@@ -227,15 +229,15 @@ Shader "Stage8F/FireSmoke"
 
                     float3 sunLit = _SmokeLitColor.rgb * (0.35 + _SunColor.rgb * clamp(_SunEnergy * 0.36, 0.14, 1.18));
                     float3 col = lerp(_SmokeBaseColor.rgb, sunLit, litMix);
+                    col *= input.color.rgb;
 
-                    // Restrained fire underlight strictly near lower breach base
+                    // Restrained fire underlight strictly near lower breach base (added cleanly after color tint)
                     float dFire = length(input.centerWS - _FireOriginWS.xyz);
                     float uGlow = exp(-dFire * 0.62) * smoothstep(0.15, -0.70, worldN.y) * _FireUnderlight;
-                    col += _FireGlowColor.rgb * uGlow * (0.40 + 0.60 * ridge);
-                    col *= input.color.rgb;
+                    col += _FireGlowColor.rgb * uGlow * (0.65 + 0.60 * ridge);
                     col = lerp(col, _Stage8HorizonFogColor.rgb, distFog);
 
-                    float a = clamp(alphaShape * input.color.a * depthFade, 0.0, 0.90);
+                    float a = clamp(alphaShape * input.color.a * depthFade, 0.0, 0.94);
                     return half4(max(col, 0.0), a);
                 }
             }
