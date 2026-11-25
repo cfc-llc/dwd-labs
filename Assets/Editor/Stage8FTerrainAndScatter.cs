@@ -213,38 +213,49 @@ public static class Stage8FTerrainAndScatter
         return ((n ^ (n >> 16)) & 0x00ffffffu) / 16777215f;
     }
 
-    static float GradNoise2D(float x, float z, int seed)
+    static float SimplexGrad2(int ix, int iz, float dx, float dz, int seed)
     {
-        int ix = Mathf.FloorToInt(x), iz = Mathf.FloorToInt(z);
-        float fx = x - ix, fz = z - iz;
-        float ux = fx * fx * fx * (fx * (fx * 6f - 15f) + 10f);
-        float uz = fz * fz * fz * (fz * (fz * 6f - 15f) + 10f);
+        uint h = (uint)(ix * 374761393 + iz * 668265263 + seed * 1442695041);
+        h = (h ^ (h >> 13)) * 1274126177u;
+        float ang = (((h ^ (h >> 16)) & 0xFFFFu) / 65535f) * (Mathf.PI * 2f);
+        return Mathf.Cos(ang) * dx + Mathf.Sin(ang) * dz;
+    }
 
-        float GradDot(int gx, int gz, float dx, float dz)
-        {
-            uint h = (uint)(gx * 374761393 + gz * 668265263 + seed * 1442695041);
-            h = (h ^ (h >> 13)) * 1274126177u;
-            float ang = (((h ^ (h >> 16)) & 0xFFFFu) / 65535f) * Mathf.PI * 2f;
-            return (Mathf.Cos(ang) * dx + Mathf.Sin(ang) * dz) * 1.4142135f;
-        }
+    static float SimplexNoise2D(float x, float z, int seed)
+    {
+        const float F2 = 0.3660254037844386f; // 0.5 * (sqrt(3) - 1)
+        const float G2 = 0.21132486540518713f; // (3 - sqrt(3)) / 6
+        float s = (x + z) * F2;
+        int i = Mathf.FloorToInt(x + s);
+        int j = Mathf.FloorToInt(z + s);
+        float t = (i + j) * G2;
+        float x0 = x - (i - t);
+        float z0 = z - (j - t);
+        int i1 = x0 > z0 ? 1 : 0;
+        int j1 = x0 > z0 ? 0 : 1;
+        float x1 = x0 - i1 + G2;
+        float z1 = z0 - j1 + G2;
+        float x2 = x0 - 1.0f + 2.0f * G2;
+        float z2 = z0 - 1.0f + 2.0f * G2;
 
-        float n00 = GradDot(ix, iz, fx, fz);
-        float n10 = GradDot(ix + 1, iz, fx - 1f, fz);
-        float n01 = GradDot(ix, iz + 1, fx, fz - 1f);
-        float n11 = GradDot(ix + 1, iz + 1, fx - 1f, fz - 1f);
-        return Mathf.Clamp(Mathf.Lerp(Mathf.Lerp(n00, n10, ux), Mathf.Lerp(n01, n11, ux), uz), -1f, 1f);
+        float n0 = 0f, n1 = 0f, n2 = 0f;
+        float t0 = 0.5f - x0 * x0 - z0 * z0;
+        if (t0 > 0f) { t0 *= t0; n0 = t0 * t0 * SimplexGrad2(i, j, x0, z0, seed); }
+        float t1 = 0.5f - x1 * x1 - z1 * z1;
+        if (t1 > 0f) { t1 *= t1; n1 = t1 * t1 * SimplexGrad2(i + i1, j + j1, x1, z1, seed); }
+        float t2 = 0.5f - x2 * x2 - z2 * z2;
+        if (t2 > 0f) { t2 *= t2; n2 = t2 * t2 * SimplexGrad2(i + 1, j + 1, x2, z2, seed); }
+        return Mathf.Clamp(70.0f * (n0 + n1 + n2), -1f, 1f);
     }
 
     public static float SignedFbm(float x, float z, int oct = 2, int seed = 801821)
     {
-        float sum = 0f, amp = 0.5f, norm = 0f;
+        float sum = 0f, amp = 1.0f, norm = 0f;
         for (int i = 0; i < oct; i++)
         {
-            sum += amp * GradNoise2D(x, z, seed + i * 79);
+            sum += amp * SimplexNoise2D(x, z, seed + i * 79);
             norm += amp;
-            float nx = x * 1.64f - z * 1.23f + 13.7f;
-            float nz = x * 1.23f + z * 1.64f - 7.9f;
-            x = nx; z = nz;
+            x *= 2.0f; z *= 2.0f;
             amp *= 0.5f;
         }
         return sum / Mathf.Max(0.001f, norm);
@@ -252,15 +263,13 @@ public static class Stage8FTerrainAndScatter
 
     public static float SignedRidged(float x, float z, int oct = 2, int seed = 801899)
     {
-        float sum = 0f, amp = 0.5f, norm = 0f;
+        float sum = 0f, amp = 1.0f, norm = 0f;
         for (int i = 0; i < oct; i++)
         {
-            float v = 1.0f - Mathf.Abs(GradNoise2D(x, z, seed + i * 97));
+            float v = 1.0f - 2.0f * Mathf.Abs(SimplexNoise2D(x, z, seed + i * 97));
             sum += amp * v;
             norm += amp;
-            float nx = x * 1.64f - z * 1.23f + 9.1f;
-            float nz = x * 1.23f + z * 1.64f - 11.3f;
-            x = nx; z = nz;
+            x *= 2.0f; z *= 2.0f;
             amp *= 0.5f;
         }
         return sum / Mathf.Max(0.001f, norm);
@@ -268,8 +277,8 @@ public static class Stage8FTerrainAndScatter
 
     static float DuneBroadWarped(float wx, float wz)
     {
-        float dx = SignedFbm(wx * 0.008f + 1.7f, wz * 0.008f - 2.3f, 2, 801831) * 24.0f;
-        float dz = SignedFbm(wx * 0.008f - 4.1f, wz * 0.008f + 3.9f, 2, 801857) * 24.0f;
+        float dx = SimplexNoise2D(wx * 0.008f + 1.7f, wz * 0.008f - 2.3f, 801831) * 24.0f;
+        float dz = SimplexNoise2D(wx * 0.008f - 4.1f, wz * 0.008f + 3.9f, 801857) * 24.0f;
         return SignedFbm((wx + dx) * 0.0075f, (wz + dz) * 0.0075f, 3, 801821);
     }
 

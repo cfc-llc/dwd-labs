@@ -189,22 +189,22 @@ Shader "Stage8F/Terrain"
             float2 warpVec = float2(PcgNoise2(xz * 0.025), PcgNoise2(xz * 0.025 + float2(5.1, 2.7))) - 0.5;
             float farW = smoothstep(26.0, 88.0, distCam);
             float nearW = 1.0 - smoothstep(16.0, 56.0, distCam);
-            float3 pat = SAMPLE_TEXTURE2D(_SandPatinaTex, sampler_SandPatinaTex, xz * 0.040 + warpVec * 0.14).rgb / 0.90;
-            sandCol *= lerp(float3(1.0, 1.0, 1.0), pat, lerp(0.32, 0.18, farW) * (1.0 - effLakebed * 0.45));
+            float3 pat = SAMPLE_TEXTURE2D(_SandPatinaTex, sampler_SandPatinaTex, xz * 0.042).rgb / 0.90;
+            sandCol *= lerp(float3(1.0, 1.0, 1.0), pat, lerp(0.30, 0.16, farW) * (1.0 - effLakebed * 0.45));
 
-            // Far Macro Base-Color Set (wind-swept Monument Valley rust/ochre bands surviving far mipmaps)
+            // Far Macro Base-Color Set (wind-swept Monument Valley rust/ochre bands + piecewise-flat macro patina)
             float2 windDir = normalize(float2(0.84, -0.54));
             float2 windPerp = float2(-windDir.y, windDir.x);
             float2 macroWarp = float2(PcgNoise2(xz * 0.0085 + float2(7.3, -3.1)), PcgNoise2(xz * 0.0085 + float2(-4.8, 9.2))) - 0.5;
             float2 wXZ = xz + macroWarp * 28.0;
             float macBand = PcgNoise2(float2(dot(wXZ, windPerp) * 0.011, dot(wXZ, windDir) * 0.0055) + float2(2.1, -5.4));
             float macPatch = PcgNoise2(wXZ * 0.022 + float2(-6.3, 3.8)) * 0.62 + PcgNoise2(wXZ * 0.052 - float2(1.9, 7.2)) * 0.38;
-            float3 patMac = SAMPLE_TEXTURE2D(_SandPatinaTex, sampler_SandPatinaTex, xz * 0.011 + macroWarp * 0.22).rgb / 0.90;
-            float3 patMacBoost = clamp(1.0 + (patMac - 1.0) * 2.2, 0.76, 1.18);
+            float3 patMac = SAMPLE_TEXTURE2D(_SandPatinaTex, sampler_SandPatinaTex, xz * 0.013).rgb / 0.90;
+            float3 patMacBoost = clamp(1.0 + (patMac - 1.0) * 1.6, 0.82, 1.14);
             float3 deepRust = baseSand * float3(0.76, 0.63, 0.58);
             float3 paleOchre = baseSand * float3(1.20, 1.13, 1.00);
             float3 macroSandCol = lerp(deepRust, paleOchre, smoothstep(0.18, 0.82, macBand * 0.58 + macPatch * 0.42))
-                                * lerp(float3(1.0, 1.0, 1.0), patMacBoost, 0.65);
+                                * lerp(float3(1.0, 1.0, 1.0), patMacBoost, 0.48);
             sandCol = lerp(sandCol, macroSandCol, lerp(0.42, 0.92, farW) * (1.0 - effLakebed * 0.65));
 
             float microMult = lerp(0.35, 1.0, _Stage8OptMicroOptics);
@@ -213,104 +213,45 @@ Shader "Stage8F/Terrain"
             float nearNormFade = 1.0 - smoothstep(160.0, 360.0, distCam);
             float distFade = 1.0 - smoothstep(820.0, 1450.0, distCam);
 
-            // Far/Mid Natural Branching Wind-Blown Sand Ripples (warped, patchy, gentle slopes) + Macro Ridges
-            float2 pMega = float2(dot(wXZ, windPerp) * 0.042, dot(wXZ, windDir) * 0.016) + float2(3.7, -1.9);
-            float3 gMega = PcgNoise2Grad(pMega, 41u);
-            float2 megaGrad = (windPerp * (gMega.y * 0.042) + windDir * (gMega.z * 0.016)) * (11.5 * TerrainNyquistAA(pMega));
-            float2 pMeso = xz * 0.085 + macroWarp * 1.8;
-            float3 gMeso = PcgNoise2Grad(pMeso, 83u);
-            float2 mesoGrad = gMeso.yz * (0.28 * TerrainNyquistAA(pMeso));
-            float2 nFarTex = UnpackNormal(SAMPLE_TEXTURE2D(_SandNormalTex, sampler_SandNormalTex, xz * 0.0115 + macroWarp * 0.25)).xy;
+            // Stylized Low-Poly Piecewise-Flat Voronoi Wind-Drift & Sand-Plate Normal Sets (Far / Mid / Near)
+            float2x2 rot23 = float2x2(0.9205, -0.3907, 0.3907, 0.9205);
+            float2x2 rot23T = float2x2(0.9205, 0.3907, -0.3907, 0.9205);
+            float2x2 rot67 = float2x2(0.3907, -0.9205, 0.9205, 0.3907);
+            float2x2 rot67T = float2x2(0.3907, 0.9205, -0.9205, 0.3907);
+            float flatDune = smoothstep(0.80, 0.95, wn.y);
 
-            float flatDune = smoothstep(0.84, 0.96, wn.y);
-            float ripPatch = smoothstep(0.24, 0.78, PcgNoise2(xz * 0.024 + float2(-2.7, 5.3)) * 0.65 + PcgNoise2(xz * 0.068 + float2(4.1, -3.9)) * 0.35);
-            float ripDamp = 1.0 - effLakebed * 0.75;
-            float ripGate = flatDune * (0.28 + 0.72 * ripPatch) * (1.0 - effLakebed * 0.85);
-
-            float2 wdA = normalize(windDir + windPerp * 0.20);
-            float2 wpA = float2(-wdA.y, wdA.x);
-            float2 wdB = normalize(windDir - windPerp * 0.20);
-            float2 wpB = float2(-wdB.y, wdB.x);
-
-            // Far/mid subtle undulating sand wavelets (~4.5m wavelength, fades smoothly beyond 190m -> zero horizon corduroy)
-            float farRipFade = (1.0 - smoothstep(130.0, 290.0, distCam)) * ripGate;
-            float wFarA = PcgNoise2(xz * 0.055 + float2(3.1, -2.4)) * 3.8 + PcgNoise2(xz * 0.14 - float2(1.7, 4.9)) * 1.1;
-            float wFarB = PcgNoise2(xz * 0.055 + float2(-6.2, 4.7)) * 3.8 + PcgNoise2(xz * 0.14 + float2(5.3, -1.2)) * 1.1;
-            float ufA = dot(xz, wdA) * 1.38 + wFarA;
-            float ufB = dot(xz, wdB) * 1.24 + wFarB;
-            float blendF = smoothstep(0.25, 0.75, PcgNoise2(xz * 0.038 + float2(1.3, 8.2)));
-            float aaFar = 1.0 - smoothstep(0.28, 0.78, length(fwidth(float2(ufA, dot(xz, wpA) * 0.25))) * 0.38);
-            float2 gradRipFar = lerp(
-                wdA * (cos(ufA) + 0.38 * cos(2.0 * ufA - 0.35)),
-                wdB * (cos(ufB) + 0.38 * cos(2.0 * ufB - 0.35)),
-                blendF
-            ) * (0.115 * aaFar * farRipFade);
-
-            // Mid/near fine wind-blown sand ripples (~0.95m wavelength, delicate natural relief in V3 & near V1)
-            float midRipFade = (1.0 - smoothstep(48.0, 125.0, distCam)) * ripGate;
-            float wMidA = PcgNoise2(xz * 0.22 + float2(-5.2, 1.9)) * 2.8 + PcgNoise2(xz * 0.55 + float2(2.8, -3.7)) * 0.75;
-            float wMidB = PcgNoise2(xz * 0.22 + float2(4.4, -6.1)) * 2.8 + PcgNoise2(xz * 0.55 - float2(3.1, 2.5)) * 0.75;
-            float umA = dot(xz, wdA) * 6.50 + wMidA;
-            float umB = dot(xz, wdB) * 5.85 + wMidB;
-            float blendM = smoothstep(0.22, 0.78, PcgNoise2(xz * 0.14 - float2(3.7, 2.1)));
-            float aaMid = 1.0 - smoothstep(0.32, 0.85, length(fwidth(float2(umA, dot(xz, wpA) * 0.85))) * 0.44);
-            float2 gradRipMid = lerp(
-                wdA * (cos(umA) + 0.42 * cos(2.0 * umA - 0.32)),
-                wdB * (cos(umB) + 0.42 * cos(2.0 * umB - 0.32)),
-                blendM
-            ) * (0.145 * aaMid * midRipFade);
-
-            float2 slopeMacro = (megaGrad * 0.26 + mesoGrad * 0.18 + nFarTex * 0.34 + gradRipFar + gradRipMid) * microMult * farNormFade;
-
-            float2 uvRip = xz * 0.072 + warpVec * 0.26;
-            float2 nRip = UnpackNormal(SAMPLE_TEXTURE2D(_SandNormalTex, sampler_SandNormalTex, uvRip)).xy;
+            float2 nFarTex = mul(rot23T, UnpackNormal(SAMPLE_TEXTURE2D(_SandNormalTex, sampler_SandNormalTex, mul(rot23, xz) * 0.014)).xy);
+            float2 uvRip = mul(rot23, xz) * 0.052;
+            float2 nRip = mul(rot23T, UnpackNormal(SAMPLE_TEXTURE2D(_SandNormalTex, sampler_SandNormalTex, uvRip)).xy);
             float3 raoRip = SAMPLE_TEXTURE2D(_SandRoughAoTex, sampler_SandRoughAoTex, uvRip).rgb;
 
             float sandRoughTex = raoRip.r;
             float sandAoTex = raoRip.g;
             float sandH = raoRip.b;
-            float2 slopeNear = nRip * (0.16 * microMult);
+            float midRipFade = (1.0 - smoothstep(85.0, 195.0, distCam)) * flatDune * (1.0 - effLakebed * 0.85);
+            float2 slopeMacro = (nFarTex * (0.24 * flatDune * (1.0 - effLakebed * 0.75)) + nRip * (0.22 * midRipFade)) * microMult * farNormFade;
 
-            // Near Close-Up Set: crisp 3-octave fine quartz sand grains (< 60m)
+            // Near Close-Up Set: piecewise-flat low-poly sand facets (< 96m, ZERO continuous noise grit)
+            float2 slopeNear = 0.0;
             if (distCam < 96.0 && _Stage8OptMicroOptics > 0.5)
             {
-                float midW = 1.0 - smoothstep(32.0, 92.0, distCam);
-                float closeW = 1.0 - smoothstep(12.0, 42.0, distCam);
-                float grainMidW = (1.0 - smoothstep(18.0, 54.0, distCam)) * (1.0 - effLakebed * 0.75);
-                float grainCloseW = (1.0 - smoothstep(9.0, 32.0, distCam)) * (1.0 - effLakebed * 0.75);
-                float grainUltraW = (1.0 - smoothstep(4.0, 16.0, distCam)) * (1.0 - effLakebed * 0.75);
-                float2x2 rot23 = float2x2(0.9205, -0.3907, 0.3907, 0.9205);
-                float2x2 rot23T = float2x2(0.9205, 0.3907, -0.3907, 0.9205);
-                float2x2 rot67 = float2x2(0.3907, -0.9205, 0.9205, 0.3907);
-                float2x2 rot67T = float2x2(0.3907, 0.9205, -0.9205, 0.3907);
-
-                float2 uvMid = mul(rot23, xz) * 0.48;
-                float2 uvClose = mul(rot67, xz) * 1.25;
+                float midW = (1.0 - smoothstep(28.0, 85.0, distCam)) * (1.0 - effLakebed * 0.75);
+                float closeW = (1.0 - smoothstep(10.0, 38.0, distCam)) * (1.0 - effLakebed * 0.75);
+                float2 uvMid = mul(rot23, xz) * 0.42;
+                float2 uvClose = mul(rot67, xz) * 1.35;
                 float2 nmMid = UnpackNormal(SAMPLE_TEXTURE2D(_SandMicroNormalTex, sampler_SandMicroNormalTex, uvMid)).xy;
                 float3 mhrMid = SAMPLE_TEXTURE2D(_SandMicroHrTex, sampler_SandMicroHrTex, uvMid).rgb;
                 float2 nmClose = UnpackNormal(SAMPLE_TEXTURE2D(_SandMicroNormalTex, sampler_SandMicroNormalTex, uvClose)).xy;
                 float3 mhrClose = SAMPLE_TEXTURE2D(_SandMicroHrTex, sampler_SandMicroHrTex, uvClose).rgb;
 
-                float2 pG1 = xz * 11.5;
-                float3 g1 = PcgNoise2Grad(pG1, 97u);
-                float2 pG2 = xz * 28.0 + float2(3.7, -5.1);
-                float3 g2 = PcgNoise2Grad(pG2, 131u);
-                float2 pG3 = xz * 62.0 - float2(8.3, 2.9);
-                float3 g3 = PcgNoise2Grad(pG3, 173u);
-
-                slopeNear += mul(rot23T, nmMid) * (0.12 * midW) + mul(rot67T, nmClose) * (0.08 * closeW);
-                slopeNear += g1.yz * (0.28 * TerrainNyquistAA(pG1) * grainMidW)
-                           + g2.yz * (0.34 * TerrainNyquistAA(pG2) * grainCloseW)
-                           + g3.yz * (0.24 * TerrainNyquistAA(pG3) * grainUltraW);
-
+                slopeNear += mul(rot23T, nmMid) * (0.26 * midW) + mul(rot67T, nmClose) * (0.22 * closeW);
                 float microTint = lerp(mhrMid.g, mhrClose.g, closeW * 0.6);
-                sandCol *= lerp(1.0, lerp(0.93, 1.05, microTint), nearW * 0.35 * (1.0 - effLakebed * 0.45));
-                sandCol *= 1.0 + (g1.x * 0.55 + g2.x * 0.45 - 0.5) * 0.085 * grainMidW * (1.0 - effLakebed * 0.6);
-                sandRoughTex = clamp(lerp(sandRoughTex, lerp(mhrMid.r, mhrClose.r, closeW * 0.5), midW * 0.35) + (g2.x - 0.5) * 0.08 * grainCloseW, 0.78, 0.98);
+                sandCol *= lerp(1.0, lerp(0.95, 1.04, microTint), nearW * 0.38 * (1.0 - effLakebed * 0.45));
+                sandRoughTex = clamp(lerp(sandRoughTex, lerp(mhrMid.r, mhrClose.r, closeW * 0.5), midW * 0.45), 0.80, 0.98);
             }
-            float2 slopeSand = slopeMacro * lerp(0.55, 1.0, farW) + slopeNear * nearNormFade;
+            float2 slopeSand = slopeMacro + slopeNear * nearNormFade;
             float sandSlopeLen = length(slopeSand);
-            slopeSand *= (0.56 / max(0.56, sandSlopeLen + 0.10));
+            slopeSand *= (0.36 / max(0.36, sandSlopeLen + 0.10));
 
             // 2. Oasis & Pediment Map (khakis, sage moss & canopy humus matching Godot v13r1301)
             float2 biomeUV = (xz - _OasisBiomeRect.xy) / max(_OasisBiomeRect.zw - _OasisBiomeRect.xy, 1.0);
@@ -336,10 +277,7 @@ Shader "Stage8F/Terrain"
             col = lerp(col, lerp(sageMoss, humusCol, humusW * 0.75), mossW * 0.54);
             col = lerp(col, humusCol * 0.85, saturate(bSample.g * 0.38) * (1.0 - effLakebed));
 
-            float2 sunXZDir = normalize(lDir.xz + float2(1e-4, 0.0));
-            float ripSlopeAlongSun = dot(megaGrad * 0.28 * farW + gradRipFar * 0.18, sunXZDir);
-            float horizonShd = clamp(1.0 - ripSlopeAlongSun * 0.42, 0.94, 1.04);
-            col *= lerp(1.0, horizonShd, _Stage8OptMicroOptics * (1.0 - _Stage8Wetness) * (1.0 - mossW * 0.7) * distFade);
+
 
             float2 slopeTurf = 0.0;
             if (mossW > 0.01 && distCam < 90.0)
