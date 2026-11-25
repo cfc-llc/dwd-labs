@@ -157,7 +157,7 @@ Shader "Stage8F/Rock"
             float aaStrata = 1.0 - smoothstep(0.32, 0.92, fwidth(yS) * 0.85);
             float strataFineW = 1.0 - smoothstep(140.0, 360.0, distCam);
             float dStrataDy = (cos(yS * 0.72) * 0.72 + cos(yS * 2.15 + 1.1) * 0.95 + cos(yS * 5.2 - 0.6) * 0.55 * strataFineW) * aaStrata;
-            float3 dnStrata = float3(0.0, dStrataDy * 0.16 * wallMask, 0.0);
+            float3 dnStrata = float3(0.0, dStrataDy * 0.085 * wallMask, 0.0);
 
             float3 blendW = pow(abs(wn), 4.0);
             blendW /= max(blendW.x + blendW.y + blendW.z, 1e-4);
@@ -169,8 +169,8 @@ Shader "Stage8F/Rock"
             float2 uvCzMac = float2((posWS.x + jWarpZ) * 0.13, posWS.y * 0.024 + jWarpZ * 0.08);
             float2 uvCxMeso = float2((posWS.z + jWarpX * 0.65) * 0.32, posWS.y * 0.085);
             float2 uvCzMeso = float2((posWS.x + jWarpZ * 0.65) * 0.32, posWS.y * 0.085);
-            float3 fisX = Stage8EvalRockFissures(uvCxMac, 311u) + Stage8EvalRockFissures(uvCxMeso, 353u) * 0.50;
-            float3 fisZ = Stage8EvalRockFissures(uvCzMac, 389u) + Stage8EvalRockFissures(uvCzMeso, 419u) * 0.50;
+            float3 fisX = Stage8EvalRockFissures(uvCxMac, 311u) + Stage8EvalRockFissures(uvCxMeso, 353u) * 0.35;
+            float3 fisZ = Stage8EvalRockFissures(uvCzMac, 389u) + Stage8EvalRockFissures(uvCzMeso, 419u) * 0.35;
             float jointCluster = smoothstep(0.24, 0.74, Stage8ValueNoise(posWS.xz * 0.045 + float2(1.9, -4.2)));
             float jointW = wallMask * (0.30 + 0.70 * jointCluster);
             float crackMask = saturate((fisX.x * blendW.x + fisZ.x * blendW.z) * jointW);
@@ -219,16 +219,16 @@ Shader "Stage8F/Rock"
             float3 patMacroBoost = clamp(1.0 + (patMacro - 1.0) * 1.8, 0.78, 1.18);
 
             float texRough = lerp(raoMeso.r, raoMicro.r, 0.45 * microDistFade);
-            float cavityAO = lerp(raoMeso.g, raoMicro.g, 0.40 * microDistFade) * (1.0 - crackMask * 0.22);
+            float cavityAO = lerp(raoMeso.g, raoMicro.g, 0.40 * microDistFade) * (1.0 - crackMask * 0.14);
 
             // Godot v13r1301 rich terracotta base (never washed out with pale CapColor override!)
             float3 col = _BaseColor.rgb;
             col *= 1.0 + bandMix * 0.16 + mineralMottle * 0.09;
-            col *= lerp(float3(1.0, 1.0, 1.0), pat, 0.56);
-            col *= lerp(float3(1.0, 1.0, 1.0), patMacroBoost, farW * 0.60);
-            col *= lerp(0.82, 1.06, cavityAO);
+            col *= lerp(float3(1.0, 1.0, 1.0), pat, 0.40);
+            col *= lerp(float3(1.0, 1.0, 1.0), patMacroBoost, farW * 0.34);
+            col *= lerp(0.88, 1.05, cavityAO);
             col *= 1.0 + (raoMicro.r - 0.83) * 0.22 * microDistFade;
-            col *= 1.0 - crackMask * 0.12;
+            col *= 1.0 - crackMask * 0.08;
             col = lerp(col, col * float3(0.52, 0.44, 0.40), varnishMask * 0.18);
             float dryRockLuma = dot(col, float3(0.2126, 0.7152, 0.0722));
             float3 dustyDryRock = lerp(col, float3(dryRockLuma, dryRockLuma, dryRockLuma) * float3(1.10, 1.00, 0.94), 0.10) * 1.14;
@@ -243,7 +243,7 @@ Shader "Stage8F/Rock"
                 float3 pcY = SAMPLE_TEXTURE2D(_SandstonePatinaTex, sampler_SandstonePatinaTex, posWS.xz * 0.26).rgb;
                 float3 pcZ = SAMPLE_TEXTURE2D(_SandstonePatinaTex, sampler_SandstonePatinaTex, posWS.xy * 0.26).rgb;
                 float3 patClose = (pcX * blendW.x + pcY * blendW.y + pcZ * blendW.z) / 0.90;
-                col *= lerp(float3(1.0, 1.0, 1.0), patClose, 0.65 * facetW);
+                col *= lerp(float3(1.0, 1.0, 1.0), patClose, 0.40 * facetW);
 
                 float3 dnFacet;
                 float4 raoFacet;
@@ -251,8 +251,8 @@ Shader "Stage8F/Rock"
                     TEXTURE2D_ARGS(_SandstoneMicroNormalTex, sampler_SandstoneMicroNormalTex),
                     TEXTURE2D_ARGS(_SandstoneMicroHrTex, sampler_SandstoneMicroHrTex),
                     posWS, wn, 0.95, dnFacet, raoFacet);
-                dnClose = dnFacet * (0.24 * facetW);
-                col *= lerp(1.0, lerp(0.88, 1.05, raoFacet.g), facetW * 0.65);
+                dnClose = dnFacet * (0.13 * facetW);
+                col *= lerp(1.0, lerp(0.92, 1.04, raoFacet.g), facetW * 0.45);
                 texRough = lerp(texRough, raoFacet.r, facetW * 0.45);
 
                 if (distCam < 58.0)
@@ -262,16 +262,16 @@ Shader "Stage8F/Rock"
                     float3 gx1 = Stage8RockVNoise2Grad(posWS.zy * 6.5, 503u);
                     float3 gy1 = Stage8RockVNoise2Grad(posWS.xz * 6.5, 509u);
                     float3 gz1 = Stage8RockVNoise2Grad(posWS.xy * 6.5, 521u);
-                    float3 dnG1 = (float3(0.0, gx1.z, gx1.y) * blendW.x + float3(gy1.y, 0.0, gy1.z) * blendW.y + float3(gz1.y, gz1.z, 0.0) * blendW.z) * (0.30 * grainW);
+                    float3 dnG1 = (float3(0.0, gx1.z, gx1.y) * blendW.x + float3(gy1.y, 0.0, gy1.z) * blendW.y + float3(gz1.y, gz1.z, 0.0) * blendW.z) * (0.15 * grainW);
 
                     float3 gx2 = Stage8RockVNoise2Grad(posWS.zy * 18.5 + float2(4.1, -2.7), 541u);
                     float3 gy2 = Stage8RockVNoise2Grad(posWS.xz * 18.5 + float2(4.1, -2.7), 547u);
                     float3 gz2 = Stage8RockVNoise2Grad(posWS.xy * 18.5 + float2(4.1, -2.7), 557u);
-                    float3 dnG2 = (float3(0.0, gx2.z, gx2.y) * blendW.x + float3(gy2.y, 0.0, gy2.z) * blendW.y + float3(gz2.y, gz2.z, 0.0) * blendW.z) * (0.34 * grainHiW);
+                    float3 dnG2 = (float3(0.0, gx2.z, gx2.y) * blendW.x + float3(gy2.y, 0.0, gy2.z) * blendW.y + float3(gz2.y, gz2.z, 0.0) * blendW.z) * (0.17 * grainHiW);
 
                     dnClose += dnG1 + dnG2;
                     float poreV = (gx1.x * blendW.x + gy1.x * blendW.y + gz1.x * blendW.z) * 0.55 + (gx2.x * blendW.x + gy2.x * blendW.y + gz2.x * blendW.z) * 0.45;
-                    col *= 1.0 + (poreV - 0.5) * 0.12 * grainW;
+                    col *= 1.0 + (poreV - 0.5) * 0.07 * grainW;
                     texRough = clamp(texRough + (poreV - 0.5) * 0.14 * grainW, 0.72, 0.97);
                 }
             }
@@ -319,10 +319,10 @@ Shader "Stage8F/Rock"
             float normalFarFade = 1.0 - smoothstep(680.0, 1200.0, distCam);
             float poolDamp = 1.0 - anyPool * 0.88;
             float3 rivDeltaW = (wallRight * rivTn.x + float3(0.0, 1.0, 0.0) * rivTn.y) * (0.42 * activeRiv);
-            float3 deltaW = (dnMacro * (0.38 * farW) + dnMeso * 0.24 + dnMicro * (0.14 * microMult * microDistFade) + dnClose * 0.62 + dnStrata * 0.78 + dnCrack * 0.30) * (_Stage8MicroNormalStrength * normalFarFade * poolDamp) + rivDeltaW;
+            float3 deltaW = (dnMacro * (0.19 * farW) + dnMeso * 0.12 + dnMicro * (0.07 * microMult * microDistFade) + dnClose * 0.55 + dnStrata * 0.90 + dnCrack * 0.18) * (_Stage8MicroNormalStrength * normalFarFade * poolDamp) + rivDeltaW;
             deltaW -= wn * dot(deltaW, wn);
             float dLen = length(deltaW);
-            deltaW *= (0.66 / max(0.66, dLen + 0.14));
+            deltaW *= (0.36 / max(0.36, dLen + 0.12));
             float3 litNormal = SafeNormalize(wn + deltaW);
             litNormal = SafeNormalize(lerp(litNormal, float3(0.0, 1.0, 0.0), anyPool * 0.90));
 
