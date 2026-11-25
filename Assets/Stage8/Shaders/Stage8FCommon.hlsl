@@ -194,13 +194,12 @@ void Stage8SampleRainOccAndSkyAO(float3 posWS, out float exposed, out float skyA
     skyAO = clamp(1.0 - aoBlock * 0.72, 0.28, 1.0);
 }
 
-// Unpack tangent normal with variable scale and orient to world space via simple Orthonormal basis around wn
+// Project world-space heightfield XZ slope directly perpendicular to wn (matches Godot delta_w, zero wn.y=0.92 discontinuity)
 float3 Stage8PerturbNormalWS(float3 wn, float2 slopeXY)
 {
-    float3 upRef = abs(wn.y) < 0.92 ? float3(0, 1, 0) : float3(1, 0, 0);
-    float3 t = normalize(cross(upRef, wn));
-    float3 b = cross(wn, t);
-    return normalize(wn + t * slopeXY.x + b * slopeXY.y);
+    float3 deltaW = float3(-slopeXY.x, 0.0, -slopeXY.y);
+    deltaW -= wn * dot(deltaW, wn);
+    return SafeNormalize(wn + deltaW);
 }
 
 // Triplanar detail normal + linear data sampling

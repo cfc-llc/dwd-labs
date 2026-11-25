@@ -164,25 +164,25 @@ public class Stage8DynamicFX : MonoBehaviour
             fShape.radius = 0.38f;
             flamePs.Play();
 
-            // 3) Thick rising 3D cauliflower oil smoke column billowing ~45 deg diagonally toward oasis
+            // 3) Slimmer, airy yet cohesive 3D cauliflower oil smoke column billowing ~45 deg diagonally toward oasis
             smokeMat = new Material(fxSh) { name = "Mat_SR71_FireSmoke" };
             smokeMat.SetFloat("_FxMode", 0f);
             smokeMat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
             smokeMat.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
             smokeMat.SetTexture("_SmokeAtlas", smokeAtlas);
-            smokeMat.SetColor("_SmokeBaseColor", new Color(0.022f, 0.023f, 0.026f));
-            smokeMat.SetColor("_SmokeLitColor", new Color(0.26f, 0.245f, 0.235f));
+            smokeMat.SetColor("_SmokeBaseColor", new Color(0.028f, 0.029f, 0.032f));
+            smokeMat.SetColor("_SmokeLitColor", new Color(0.35f, 0.33f, 0.32f));
             smokeMat.SetColor("_FireGlowColor", new Color(1.0f, 0.40f, 0.07f));
-            smokeMat.SetFloat("_FireUnderlight", 0.45f);
-            smokePs = CreateParticleEmitter(FireRoot.transform, "SR71_FireSmoke", smokeMat, maxParticles: 180, rate: 42f, lifetime: 4.2f,
-                startSpeedMin: 4.4f, startSpeedMax: 6.0f, sizeMin: 2.70f, sizeMax: 3.95f, gravityMod: 0f, prewarm: true,
-                sizeCurve: new AnimationCurve(new Keyframe(0f, 0.65f), new Keyframe(0.25f, 1.35f), new Keyframe(0.65f, 2.15f), new Keyframe(1f, 2.65f)),
+            smokeMat.SetFloat("_FireUnderlight", 0.44f);
+            smokePs = CreateParticleEmitter(FireRoot.transform, "SR71_FireSmoke", smokeMat, maxParticles: 166, rate: 40f, lifetime: 4.1f,
+                startSpeedMin: 4.4f, startSpeedMax: 5.8f, sizeMin: 2.25f, sizeMax: 3.15f, gravityMod: 0f, prewarm: true,
+                sizeCurve: new AnimationCurve(new Keyframe(0f, 0.65f), new Keyframe(0.25f, 1.08f), new Keyframe(0.65f, 1.22f), new Keyframe(1f, 1.32f)),
                 colorGrad: MakeGrad(
-                    new[] { (0f, new Color(0.85f, 0.80f, 0.76f, 0f)), (0.06f, new Color(0.95f, 0.93f, 0.90f, 0.92f)), (0.45f, new Color(0.90f, 0.90f, 0.90f, 0.82f)), (0.82f, new Color(0.84f, 0.84f, 0.86f, 0.40f)), (1f, new Color(0.80f, 0.80f, 0.82f, 0f)) }),
+                    new[] { (0f, new Color(0.85f, 0.80f, 0.76f, 0f)), (0.06f, new Color(0.95f, 0.93f, 0.90f, 0.88f)), (0.45f, new Color(0.90f, 0.90f, 0.90f, 0.76f)), (0.82f, new Color(0.84f, 0.84f, 0.86f, 0.36f)), (1f, new Color(0.80f, 0.80f, 0.82f, 0f)) }),
                 boxSize: new Vector3(0.75f, 0.28f, 0.85f), sortFudge: 1f);
             smokePs.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
             var sMain = smokePs.main;
-            sMain.startLifetime = new ParticleSystem.MinMaxCurve(4.0f, 4.4f);
+            sMain.startLifetime = new ParticleSystem.MinMaxCurve(3.9f, 4.3f);
             smokePs.transform.rotation = Quaternion.LookRotation(new Vector3(0.72f, 0.72f, 0.35f).normalized);
             var sShape = smokePs.shape;
             sShape.shapeType = ParticleSystemShapeType.Cone;

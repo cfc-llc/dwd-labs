@@ -216,7 +216,7 @@ Shader "Stage8F/FireSmoke"
 
                     float radialFeather = smoothstep(1.0, 0.72, rQuad);
                     float softErode = Fbm3(cellUV * 3.1 + float2(seed * 19.0, -_FxTime * 0.18));
-                    float alphaShape = saturate(dens * smoothstep(0.04, 0.36, dens + (softErode - 0.45) * 0.24) * radialFeather);
+                    float alphaShape = saturate(dens * smoothstep(0.06, 0.42, dens + (softErode - 0.45) * 0.28) * radialFeather);
 
                     float2 nxy = float2(atl.g * 2.0 - 1.0, atl.b * 2.0 - 1.0);
                     float nz = sqrt(max(0.12, 1.0 - min(0.88, dot(nxy, nxy))));
@@ -237,7 +237,7 @@ Shader "Stage8F/FireSmoke"
                     col += _FireGlowColor.rgb * uGlow * (0.65 + 0.60 * ridge);
                     col = lerp(col, _Stage8HorizonFogColor.rgb, distFog);
 
-                    float a = clamp(alphaShape * input.color.a * depthFade, 0.0, 0.94);
+                    float a = clamp(alphaShape * input.color.a * depthFade, 0.0, 0.85);
                     return half4(max(col, 0.0), a);
                 }
             }
