@@ -209,12 +209,12 @@ Shader "Stage8F/FireSmoke"
                     float tx = tileIdx - ty * 4.0;
                     float2 cellUV = lerp(float2(0.03, 0.03), float2(0.97, 0.97), input.uv);
                     float2 atlasUV = (float2(tx, ty) + cellUV) * 0.25;
-                    float mipLod = saturate((input.meta.z - 18.0) / 80.0) * 1.6;
+                    float mipLod = saturate((input.meta.z - 45.0) / 140.0) * 0.75;
                     float4 atl = SAMPLE_TEXTURE2D_LOD(_SmokeAtlas, sampler_SmokeAtlas, atlasUV, mipLod);
                     float dens = atl.r;
                     if (dens < 0.01) discard;
 
-                    float radialFeather = smoothstep(1.0, 0.72, rQuad);
+                    float radialFeather = smoothstep(1.0, 0.90, rQuad);
                     float softErode = Fbm3(cellUV * 3.1 + float2(seed * 19.0, -_FxTime * 0.18));
                     float alphaShape = saturate(dens * smoothstep(0.06, 0.42, dens + (softErode - 0.45) * 0.28) * radialFeather);
 
@@ -237,7 +237,7 @@ Shader "Stage8F/FireSmoke"
                     col += _FireGlowColor.rgb * uGlow * (0.65 + 0.60 * ridge);
                     col = lerp(col, _Stage8HorizonFogColor.rgb, distFog);
 
-                    float a = clamp(alphaShape * input.color.a * depthFade, 0.0, 0.85);
+                    float a = clamp(alphaShape * input.color.a * depthFade, 0.0, 0.88);
                     return half4(max(col, 0.0), a);
                 }
             }
