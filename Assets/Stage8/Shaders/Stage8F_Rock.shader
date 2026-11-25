@@ -219,17 +219,20 @@ Shader "Stage8F/Rock"
             float3 patMacroBoost = clamp(1.0 + (patMacro - 1.0) * 1.8, 0.78, 1.18);
 
             float texRough = lerp(raoMeso.r, raoMicro.r, 0.45 * microDistFade);
-            float cavityAO = lerp(raoMeso.g, raoMicro.g, 0.40 * microDistFade) * (1.0 - crackMask * 0.35);
+            float cavityAO = lerp(raoMeso.g, raoMicro.g, 0.40 * microDistFade) * (1.0 - crackMask * 0.22);
 
             // Godot v13r1301 rich terracotta base (never washed out with pale CapColor override!)
             float3 col = _BaseColor.rgb;
             col *= 1.0 + bandMix * 0.16 + mineralMottle * 0.09;
             col *= lerp(float3(1.0, 1.0, 1.0), pat, 0.56);
             col *= lerp(float3(1.0, 1.0, 1.0), patMacroBoost, farW * 0.60);
-            col *= lerp(0.76, 1.08, cavityAO);
+            col *= lerp(0.82, 1.06, cavityAO);
             col *= 1.0 + (raoMicro.r - 0.83) * 0.22 * microDistFade;
-            col *= 1.0 - crackMask * 0.22;
+            col *= 1.0 - crackMask * 0.12;
             col = lerp(col, col * float3(0.52, 0.44, 0.40), varnishMask * 0.18);
+            float dryRockLuma = dot(col, float3(0.2126, 0.7152, 0.0722));
+            float3 dustyDryRock = lerp(col, float3(dryRockLuma, dryRockLuma, dryRockLuma) * float3(1.10, 1.00, 0.94), 0.10) * 1.14;
+            col = lerp(col, dustyDryRock, (1.0 - _Stage8Wetness) * saturate(1.0 - _Stage8WeatherMode));
 
             float3 dnClose = 0.0;
             float microMult = lerp(0.35, 1.0, _Stage8OptMicroOptics);
@@ -303,7 +306,7 @@ Shader "Stage8F/Rock"
 
             // Base talus desert sand collar (LINEAR terracotta (0.55, 0.15, 0.046), matching terrain desert sand!)
             float3 sandDust = float3(0.55, 0.15, 0.046);
-            float footDrift = saturate(footProx * 0.78 + (1.0 - smoothstep(-0.2, 2.6, posWS.y)) * 0.48) * (1.0 - upFlat * 0.65) * _Stage8OptSeamBevel * (1.0 - _IsPebble);
+            float footDrift = saturate(footProx * 0.78 + (1.0 - smoothstep(0.5, 5.2, posWS.y)) * 0.48) * (1.0 - upFlat * 0.65) * _Stage8OptSeamBevel * (1.0 - _IsPebble);
             col = lerp(col, sandDust, footDrift * 0.42);
 
             float basinDepth = saturate(input.color0.b);
@@ -316,7 +319,7 @@ Shader "Stage8F/Rock"
             float normalFarFade = 1.0 - smoothstep(680.0, 1200.0, distCam);
             float poolDamp = 1.0 - anyPool * 0.88;
             float3 rivDeltaW = (wallRight * rivTn.x + float3(0.0, 1.0, 0.0) * rivTn.y) * (0.42 * activeRiv);
-            float3 deltaW = (dnMacro * (0.48 * farW) + dnMeso * 0.36 + dnMicro * (0.24 * microMult * microDistFade) + dnClose * 0.78 + dnStrata + dnCrack * 0.46) * (_Stage8MicroNormalStrength * normalFarFade * poolDamp) + rivDeltaW;
+            float3 deltaW = (dnMacro * (0.38 * farW) + dnMeso * 0.24 + dnMicro * (0.14 * microMult * microDistFade) + dnClose * 0.62 + dnStrata * 0.78 + dnCrack * 0.30) * (_Stage8MicroNormalStrength * normalFarFade * poolDamp) + rivDeltaW;
             deltaW -= wn * dot(deltaW, wn);
             float dLen = length(deltaW);
             deltaW *= (0.66 / max(0.66, dLen + 0.14));

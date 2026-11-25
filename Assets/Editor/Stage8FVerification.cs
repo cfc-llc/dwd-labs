@@ -107,7 +107,8 @@ public static class Stage8FVerification
         {
             var go = GameObject.Find(lm);
             Assert(go != null, $"Landmark exists: {lm}");
-            float errMm = Vector3.Distance(go.transform.position, landmarks[lm]) * 1000f;
+            Vector3 expPos = landmarks[lm] + Vector3.up * Stage8FBuilder.GetLandmarkLiftY(lm);
+            float errMm = Vector3.Distance(go.transform.position, expPos) * 1000f;
             Assert(errMm < 1.0f, $"Landmark alignment {lm}: err={errMm:0.####} mm < 1.0 mm");
         }
         var tankGo = GameObject.Find("Scene_Tank_Root");

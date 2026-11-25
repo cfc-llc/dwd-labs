@@ -14,6 +14,9 @@ public static class Stage8FBuilder
 {
     const string SharedDir = "Assets/Stage8F/SharedAssets";
     const string OutputDir = "Assets/Stage8F";
+    public const float NearMesaPedestalLiftY = 2.2f;
+    public static float GetLandmarkLiftY(string name) =>
+        (name == "Mesa_Left" || name == "Mesa_Right" || name == "Mesa_MidBack") ? NearMesaPedestalLiftY : 0f;
 
     [MenuItem("DWD/Stage 8/Probe 8A-1F Import Friction")]
     public static void ProbeImportFriction()
@@ -374,7 +377,9 @@ public static class Stage8FBuilder
             for (int i = 0; i < rawScene.nodes.Count; i++)
             {
                 var nd = rawScene.nodes[i];
-                Matrix4x4 local = Matrix4x4.TRS(nd.localPosition, nd.localRotation, nd.localScale);
+                Vector3 lpos = nd.localPosition;
+                lpos.y += GetLandmarkLiftY(nd.name);
+                Matrix4x4 local = Matrix4x4.TRS(lpos, nd.localRotation, nd.localScale);
                 nodeWorldM[i] = nd.parentIndex >= 0 ? nodeWorldM[nd.parentIndex] * local : local;
             }
         }
@@ -754,7 +759,9 @@ public static class Stage8FBuilder
             else
                 go.transform.SetParent(root.transform, false);
 
-            go.transform.localPosition = nd.localPosition;
+            Vector3 lpos = nd.localPosition;
+            lpos.y += GetLandmarkLiftY(nd.name);
+            go.transform.localPosition = lpos;
             go.transform.localRotation = nd.localRotation;
             go.transform.localScale = nd.localScale;
         }

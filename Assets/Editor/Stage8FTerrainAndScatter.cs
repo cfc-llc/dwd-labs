@@ -828,7 +828,7 @@ public static class Stage8FTerrainAndScatter
                 continue;
             }
 
-            if (p.y < -0.15f || Mathf.Abs(p.x) > 740f || p.z < -600f || p.z > 850f) continue;
+            if (p.y < -0.85f || Mathf.Abs(p.x) > 740f || p.z < -600f || p.z > 850f) continue;
 
             float dRoad = Mathf.Sqrt(roadGrid.MinDistSq(p.x, p.z));
             float dWater = Mathf.Sqrt(waterGrid.MinDistSq(p.x, p.z));
@@ -855,7 +855,7 @@ public static class Stage8FTerrainAndScatter
                 {
                     float apronT = Mathf.Pow(1.0f - SmoothStep(rf.rad * 0.55f, rf.rad * 2.70f, dR), 1.30f);
                     float wMod = 0.75f + 0.40f * (0.5f + 0.5f * DuneBroadWarped(p.x * 1.5f, p.z * 1.5f));
-                    apronLift = Mathf.Max(apronLift, Mathf.Clamp(rf.rockH * 0.28f, 5.2f, 10.5f) * apronT * wMod);
+                    apronLift = Mathf.Max(apronLift, Mathf.Clamp(rf.rockH * 0.14f, 2.2f, 4.6f) * apronT * wMod);
                 }
                 else if (rf.rockH >= 4.5f && dR < rf.rad * 2.15f)
                 {

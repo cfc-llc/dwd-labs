@@ -546,10 +546,11 @@ public class Stage8Controller : MonoBehaviour
             }
             if (postVolume.sharedProfile.TryGet<ColorAdjustments>(out var ca))
             {
+                bool isNoon = !isRain && !isAurora;
                 ca.active = true;
-                ca.postExposure.Override(isAurora ? -0.04f : (isRain ? 0.04f : 0.0f));
-                ca.contrast.Override(optFilmicPost ? (isAurora ? 8f : (isRain ? 6f : 4f)) : 0f);
-                ca.saturation.Override(optFilmicPost ? (isAurora ? 0f : -4f) : -4f);
+                ca.postExposure.Override(isAurora ? -0.04f : (isRain ? 0.04f : 0.09f));
+                ca.contrast.Override(optFilmicPost ? (isAurora ? 8f : (isRain ? 6f : 2f)) : 0f);
+                ca.saturation.Override(isNoon ? -11f : (isRain ? -4f : 0f));
                 ca.colorFilter.Override(Color.white);
             }
             if (postVolume.sharedProfile.TryGet<Bloom>(out var bloom))
@@ -662,11 +663,11 @@ public class Stage8Controller : MonoBehaviour
         }
         else
         {
-            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00018f * heavy, 760f, 0.45f, steps));
+            Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00028f * heavy, 760f, 0.45f, steps));
             Shader.SetGlobalVector("_Stage8VolFogColor", LinFog(0.76f, 0.86f, 0.96f, 1.18f * heavy));
-            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00036f * heavy, 5.5f, -1.65f, 245f));
+            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00058f * heavy, 11.5f, -1.65f, 260f));
             Shader.SetGlobalVector("_Stage8GroundFogColor", LinFog(0.82f, 0.85f, 0.88f, 0.0f));
-            Shader.SetGlobalVector("_Stage8DepthFogParams", new Vector4(0.72f * (optHeavyAtmos ? 1f : 0.35f), 255f, 1150f, 1.15f));
+            Shader.SetGlobalVector("_Stage8DepthFogParams", new Vector4(0.74f * (optHeavyAtmos ? 1f : 0.35f), 155f, 1020f, 0.96f));
             Shader.SetGlobalVector("_Stage8DepthFogColor", LinFog(0.66f, 0.78f, 0.88f, 0.0f));
             Shader.SetGlobalVector("_Stage8HorizonFogColor", LinFog(0.72f, 0.82f, 0.90f, 1.0f)); // Matches EvalSkyNoon _SkyHorizon.linear
         }
