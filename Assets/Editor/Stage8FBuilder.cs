@@ -1629,9 +1629,9 @@ public static class Stage8FBuilder
             m.SetTexture("_WaterStainMaskRoughTex", T("water_stain_mask_rough.png"));
         }
         // Exact Godot v13r1301 sandstone palette
-        dict["Mat_Rock_SandstoneMain"] = CreateOrUpdateMat("Mat_Rock_SandstoneMain", rockSh, m => SetupRockMat(m, new Color(0.62f, 0.28f, 0.15f), new Color(0.71f, 0.36f, 0.21f), new Color(0.47f, 0.20f, 0.11f), 0f));
-        dict["Mat_Rock_SandstoneDeep"] = CreateOrUpdateMat("Mat_Rock_SandstoneDeep", rockSh, m => SetupRockMat(m, new Color(0.47f, 0.20f, 0.11f), new Color(0.62f, 0.28f, 0.15f), new Color(0.31f, 0.13f, 0.07f), 0f));
-        dict["Mat_Rock_CapLight"] = CreateOrUpdateMat("Mat_Rock_CapLight", rockSh, m => SetupRockMat(m, new Color(0.71f, 0.36f, 0.21f), new Color(0.78f, 0.43f, 0.26f), new Color(0.52f, 0.24f, 0.13f), 0f));
+        dict["Mat_Rock_SandstoneMain"] = CreateOrUpdateMat("Mat_Rock_SandstoneMain", rockSh, m => SetupRockMat(m, new Color(0.62f, 0.28f, 0.15f), new Color(0.54f, 0.23f, 0.13f), new Color(0.32f, 0.12f, 0.07f), 0f));
+        dict["Mat_Rock_SandstoneDeep"] = CreateOrUpdateMat("Mat_Rock_SandstoneDeep", rockSh, m => SetupRockMat(m, new Color(0.62f, 0.28f, 0.15f), new Color(0.54f, 0.23f, 0.13f), new Color(0.32f, 0.12f, 0.07f), 0f));
+        dict["Mat_Rock_CapLight"] = CreateOrUpdateMat("Mat_Rock_CapLight", rockSh, m => SetupRockMat(m, new Color(0.62f, 0.28f, 0.15f), new Color(0.54f, 0.23f, 0.13f), new Color(0.32f, 0.12f, 0.07f), 0f));
         talusMat = CreateOrUpdateMat("Mat_TalusPebble", rockSh, m => SetupRockMat(m, new Color(0.56f, 0.25f, 0.14f), new Color(0.66f, 0.32f, 0.18f), new Color(0.38f, 0.16f, 0.09f), 1f));
         pebbleMat = CreateOrUpdateMat("Mat_MicroPebble", rockSh, m => SetupRockMat(m, new Color(0.60f, 0.29f, 0.16f), new Color(0.70f, 0.36f, 0.20f), new Color(0.42f, 0.18f, 0.10f), 1f));
 

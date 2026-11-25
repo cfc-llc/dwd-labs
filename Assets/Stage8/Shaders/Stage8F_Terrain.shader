@@ -259,8 +259,18 @@ Shader "Stage8F/Terrain"
                           * smoothstep(0.0, 0.04, biomeUV.y) * (1.0 - smoothstep(0.96, 1.0, biomeUV.y));
             float4 bSample = SAMPLE_TEXTURE2D(_OasisBiomeMap, sampler_OasisBiomeMap, saturate(biomeUV)) * inBiome;
 
-            float dustBreak = PcgNoise2(xz * 0.12) * 0.70 + PcgNoise2(xz * 0.35) * 0.30;
-            sandCol = lerp(sandCol, float3(0.48, 0.125, 0.036), bSample.a * dustBreak * 0.10 * _Stage8OptSeamBevel * (1.0 - effLakebed));
+            // Monument Valley sand gradient: near-mesa weathered pediment matches talus foot, open desert gently lighter
+            float pedM0 = smoothstep(125.0, 34.0, length(xz - float2(-86.0, 64.0)));
+            float pedM1 = smoothstep(155.0, 46.0, length(xz - float2(101.0, 48.0)));
+            float pedM2 = smoothstep(105.0, 26.0, length(xz - float2(23.0, 164.0)));
+            float pedB0 = smoothstep(220.0, 62.0, length(xz - float2(-112.5, 460.0)));
+            float pedB1 = smoothstep(195.0, 52.0, length(xz - float2(-85.0, 620.0)));
+            float pedB2 = smoothstep(220.0, 62.0, length(xz - float2(4.0, 460.0)));
+            float pedAnalyt = max(max(max(pedM0, pedM1), pedM2), max(max(pedB0, pedB1), pedB2));
+            float pedNoise = 0.85 + 0.30 * PcgNoise2(xz * 0.018 + float2(3.1, -4.7));
+            float pedW = saturate(max(bSample.a * 0.92, pedAnalyt) * pedNoise);
+            float3 pedScale = lerp(float3(1.06, 1.08, 1.10), float3(0.86, 0.82, 0.80), pedW);
+            sandCol *= lerp(float3(1.0, 1.0, 1.0), pedScale, (1.0 - effLakebed));
             sandCol *= lerp(0.92, 1.04, sandAoTex) * (1.0 + (raoRip.r - 0.92) * 0.24 * fineFade);
 
             float edgeN = PcgNoise2(xz * 0.18) * 0.50 + PcgNoise2(xz * 0.65) * 0.32 + PcgNoise2(xz * 2.1) * 0.18;

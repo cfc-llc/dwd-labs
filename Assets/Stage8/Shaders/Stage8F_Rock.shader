@@ -201,16 +201,22 @@ Shader "Stage8F/Rock"
             float texRough = raoMeso.r;
             float cavityAO = lerp(raoMeso.g, raoMacro.g, 0.35 * farW) * (1.0 - crackMask * 0.10);
 
-            float3 col = _BaseColor.rgb;
+            // Monument Valley continuous vertical weathering gradient (sand-matched talus foot -> mid cliff -> darkest maroon-umber summit)
+            float strataWarp = (Stage8ValueNoise(posWS.xz * 0.032 + float2(1.7, -2.9)) - 0.5) * 0.10 + (strataQ1 - 0.5) * 0.05;
+            float heightDarkCap = lerp(0.52, 1.0, smoothstep(5.0, 20.0, posWS.y));
+            float hEff = saturate(saturate(hNorm + strataWarp) * heightDarkCap);
+            float3 talusFootCol = float3(0.55, 0.132, 0.038);
+            float3 midCliffCol = float3(0.33, 0.078, 0.028);
+            float3 summitDarkCol = float3(0.165, 0.041, 0.020);
+            float3 rockGrad = lerp(talusFootCol, midCliffCol, smoothstep(0.06, 0.54, hEff));
+            rockGrad = lerp(rockGrad, summitDarkCol, smoothstep(0.48, 0.96, hEff));
+            float3 col = (_IsPebble > 0.5) ? float3(0.42, 0.10, 0.032) : rockGrad;
             col *= 1.0 + bandMix * 0.16 + mineralMottle * 0.09;
             col *= lerp(float3(1.0, 1.0, 1.0), pat, 0.38);
             col *= lerp(float3(1.0, 1.0, 1.0), patMacroBoost, farW * 0.26);
             col *= lerp(0.88, 1.05, cavityAO);
             col *= 1.0 - crackMask * 0.06;
             col = lerp(col, col * float3(0.52, 0.44, 0.40), varnishMask * 0.18);
-            float dryRockLuma = dot(col, float3(0.2126, 0.7152, 0.0722));
-            float3 dustyDryRock = lerp(col, float3(dryRockLuma, dryRockLuma, dryRockLuma) * float3(1.10, 1.00, 0.94), 0.10) * 1.14;
-            col = lerp(col, dustyDryRock, (1.0 - _Stage8Wetness) * saturate(1.0 - _Stage8WeatherMode));
 
             float3 dnClose = 0.0;
             float microMult = lerp(0.35, 1.0, _Stage8OptMicroOptics);
@@ -239,7 +245,7 @@ Shader "Stage8F/Rock"
                 texRough = lerp(texRough, lerp(raoFacetA.r, raoFacetB.r, chipW * 0.45), facetW * 0.45);
             }
 
-            col = lerp(col, col * float3(1.08, 1.03, 0.94), smoothstep(0.65, 0.98, hNorm) * 0.32 + upFlat * 0.08);
+            col *= lerp(1.0, 0.80, smoothstep(0.58, 0.96, hEff) * upFlat * (1.0 - _IsPebble));
             col = lerp(col, _CreviceColor.rgb * 0.85, saturate(input.rockMeta.y * _Stage8OptSeamBevel * 0.28));
 
             // Real Rain Hydrology, Windward Exposure & Cliff Runoff Rivulets
@@ -268,9 +274,9 @@ Shader "Stage8F/Rock"
             float activeRiv = rivStream * smoothstep(0.10, 0.58, localWet) * wallMask * (1.0 - smoothstep(-0.2, 0.0, wn.y));
 
             // Base talus desert sand collar (LINEAR terracotta (0.55, 0.15, 0.046), matching terrain desert sand!)
-            float3 sandDust = float3(0.55, 0.15, 0.046);
-            float footDrift = saturate(footProx * 0.78 + (1.0 - smoothstep(0.5, 5.2, posWS.y)) * 0.48) * (1.0 - upFlat * 0.65) * _Stage8OptSeamBevel * (1.0 - _IsPebble);
-            col = lerp(col, sandDust, footDrift * 0.42);
+            float3 sandDust = float3(0.545, 0.128, 0.036);
+            float footDrift = saturate(footProx * 0.85 + (1.0 - smoothstep(0.5, 5.5, posWS.y)) * 0.55) * (1.0 - upFlat * 0.65) * _Stage8OptSeamBevel * (1.0 - _IsPebble);
+            col = lerp(col, sandDust, footDrift * 0.55);
 
             float basinDepth = saturate(input.color0.b);
             float upPitDir = smoothstep(0.88, 0.97, wn.y);
