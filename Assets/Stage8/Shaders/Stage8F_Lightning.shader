@@ -3,9 +3,9 @@ Shader "Stage8F/Lightning"
     Properties
     {
         _Intensity ("Intensity", Float) = 1.0
-        _CoreColor ("Core Color", Color) = (1.0, 0.99, 1.0, 1)
-        _VioletColor ("Violet Plasma Color", Color) = (0.72, 0.48, 1.0, 1)
-        _CoronaColor ("Blue Corona Color", Color) = (0.28, 0.56, 1.0, 1)
+        _CoreColor ("Core Color", Color) = (0.96, 0.98, 1.0, 1)
+        _VioletColor ("Violet Plasma Color", Color) = (0.52, 0.22, 1.0, 1)
+        _CoronaColor ("Blue Corona Color", Color) = (0.12, 0.36, 1.0, 1)
     }
     SubShader
     {
@@ -49,26 +49,49 @@ Shader "Stage8F/Lightning"
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
+            float LHash(float n)
+            {
+                return frac(sin(n * 127.1) * 43758.5453);
+            }
+
+            float LNoise(float x)
+            {
+                float i = floor(x);
+                float f = frac(x);
+                float u = f * f * (3.0 - 2.0 * f);
+                return lerp(LHash(i), LHash(i + 1.0), u);
+            }
+
             Varyings Vert(Attributes input)
             {
                 Varyings o;
                 UNITY_SETUP_INSTANCE_ID(input);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
 
-                float3 posWS = TransformObjectToWorld(input.positionOS.xyz);
-                if (input.uv1.y >= -0.5)
+                float3 centerW = TransformObjectToWorld(input.positionOS.xyz);
+                float3 camPos = GetCameraPositionWS();
+                float3 toCam = camPos - centerW;
+                float camD = max(length(toCam), 1.0);
+                float3 posWS;
+
+                if (input.uv1.y < -0.5)
                 {
-                    float3 camPos = GetCameraPositionWS();
-                    float3 toCam = camPos - posWS;
-                    float camD = max(length(toCam), 0.5);
+                    float3 camRight = SafeNormalize(UNITY_MATRIX_V[0].xyz);
+                    float3 camUp = SafeNormalize(UNITY_MATRIX_V[1].xyz);
+                    float2 off = (input.uv - 0.5) * 2.0 * input.uv1.x;
+                    posWS = centerW + camRight * off.x + camUp * off.y;
+                }
+                else
+                {
                     float3 tang = SafeNormalize(input.tangentWS);
-                    float3 right = cross(toCam / camD, tang);
+                    float3 viewDir = toCam / camD;
+                    float3 right = cross(viewDir, tang);
                     float rLen = length(right);
                     right = rLen > 1e-4 ? (right / rLen) : float3(1.0, 0.0, 0.0);
 
-                    float halfW = max(abs(input.uv1.x), camD * 0.0012);
-                    float side = input.uv.x * 2.0 - 1.0;
-                    posWS += right * (side * halfW);
+                    float wGuard = max(abs(input.uv1.x), camD * 0.0016);
+                    float sideSign = (input.uv.x - 0.5) * 2.0;
+                    posWS = centerW + right * (sideSign * wGuard);
                 }
 
                 o.positionCS = TransformWorldToHClip(posWS);
@@ -83,25 +106,26 @@ Shader "Stage8F/Lightning"
                 if (input.uv1.y < -0.5)
                 {
                     float2 gp = input.uv * 2.0 - 1.0;
-                    float d2 = dot(gp, gp);
-                    if (d2 >= 1.0) discard;
-                    float glow = exp(-d2 * 8.5) * 0.92 + exp(-d2 * 2.8) * 0.28;
-                    float3 gcol = (_CoreColor.rgb * 1.45 + _VioletColor.rgb * 0.65) * glow * input.color.rgb * (input.color.a * _Intensity);
-                    return half4(gcol, saturate(glow * _Intensity));
+                    float r2 = dot(gp, gp);
+                    if (r2 >= 1.0) discard;
+                    float g = exp(-r2 * 7.2);
+                    float gOuter = exp(-r2 * 2.5) * 0.45;
+                    float3 gcol = (_CoreColor.rgb * (g * 3.8) + _VioletColor.rgb * (gOuter * 1.4)) * input.color.rgb * (_Intensity * input.color.a);
+                    return half4(gcol, saturate((g + gOuter) * input.color.a * _Intensity));
                 }
 
-                float edge = saturate(1.0 - abs(input.uv.x - 0.5) * 2.0);
-                float bead = 0.88 + 0.12 * sin(input.uv.y * 42.0 + input.uv1.y * 6.2831);
-                float core = exp(-pow(1.0 - edge, 2.0) * 32.0) * bead;
-                float innerViolet = exp(-pow(1.0 - edge, 2.0) * 7.2);
-                float outerCorona = pow(edge, 1.85) * 0.48;
+                float d = abs(input.uv.x - 0.5) * 2.0;
+                float core = exp(-d * d * 48.0);
+                float inner = exp(-d * d * 11.0);
+                float halo = exp(-d * d * 2.6) * (1.0 - smoothstep(0.65, 1.0, d));
 
+                float bead = 0.78 + 0.34 * LNoise(input.uv.y * 28.0 + input.uv1.y * 19.3);
                 float branchAtt = input.color.a;
-                float3 plasma = _CoreColor.rgb * (core * 12.0)
-                              + _VioletColor.rgb * (innerViolet * 3.2)
-                              + _CoronaColor.rgb * (outerCorona * 1.65);
+                float3 plasma = _CoreColor.rgb * (core * 24.0 * bead)
+                              + _VioletColor.rgb * (inner * 4.8 * (0.85 + 0.30 * bead))
+                              + _CoronaColor.rgb * (halo * 1.4);
                 float3 bolt = plasma * input.color.rgb * (_Intensity * branchAtt);
-                return half4(bolt, saturate((core + innerViolet * 0.7 + outerCorona) * branchAtt * _Intensity));
+                return half4(bolt, saturate((core + inner * 0.7 + halo * 0.45) * branchAtt * _Intensity));
             }
             ENDHLSL
         }

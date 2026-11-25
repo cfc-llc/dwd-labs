@@ -431,6 +431,30 @@ public class Stage8DynamicFX : MonoBehaviour
         }
     }
 
+    class BoltRng
+    {
+        public uint state;
+        public BoltRng(int seedVal)
+        {
+            state = unchecked((uint)seedVal);
+            if (state == 0u) state = 1u;
+        }
+        public uint NextU32()
+        {
+            uint x = state;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            state = x;
+            return x;
+        }
+        public float NextF01() => NextU32() / 4294967295.0f;
+        public float RangeF(float a, float b) => a + (b - a) * NextF01();
+        public int RangeI(int lo, int hiInclusive) => lo + (int)(NextU32() % (uint)(hiInclusive - lo + 1));
+    }
+
+    static Vector3 ToUnity(Vector3 g) => new Vector3(g.x, g.y, -g.z);
+
     static float SampleGroundY(float x, float z)
     {
         float bestY = -1.65f;
@@ -441,51 +465,61 @@ public class Stage8DynamicFX : MonoBehaviour
             if (c != null && (c.name.StartsWith("Terrain_DesertChassis") || c.name.StartsWith("Terrain_HorizonSkirt") || c.name.StartsWith("Road_Network")))
                 bestY = Mathf.Max(bestY, hits[i].point.y);
         }
-        return bestY;
+        return Mathf.Max(bestY, -1.65f);
     }
 
-    static List<Vector3> SubdividePath(Vector3 p0, Vector3 p1, float jitter, System.Random rng, int gen)
+    static List<Vector3> SubdividePath(Vector3 p0, Vector3 p1, float jitter, BoltRng rng, int gen)
     {
         var pts = new List<Vector3> { p0, p1 };
         float curJ = jitter;
         for (int g = 0; g < gen; g++)
         {
             var nxt = new List<Vector3>(pts.Count * 2);
+            float jDecay = g < 2 ? 0.56f : 0.50f;
             for (int i = 0; i < pts.Count - 1; i++)
             {
                 Vector3 a = pts[i], b = pts[i + 1];
-                Vector3 mid = 0.5f * (a + b);
+                float frac = g < 2 ? rng.RangeF(0.36f, 0.64f) : rng.RangeF(0.42f, 0.58f);
+                Vector3 mid = Vector3.Lerp(a, b, frac);
                 mid += new Vector3(
-                    ((float)rng.NextDouble() * 2f - 1f),
-                    ((float)rng.NextDouble() * 0.7f - 0.35f),
-                    ((float)rng.NextDouble() * 2f - 1f)) * curJ;
+                    rng.RangeF(-1f, 1f),
+                    rng.RangeF(-0.32f, 0.32f),
+                    rng.RangeF(-1f, 1f)) * curJ;
                 nxt.Add(a);
                 nxt.Add(mid);
             }
             nxt.Add(pts[pts.Count - 1]);
             pts = nxt;
-            curJ *= 0.52f;
+            curJ *= jDecay;
         }
         return pts;
     }
 
-    void AppendRibbonPath(List<Vector3> pts, float wStart, float wEnd, Color colStart, Color colEnd, float seedVal)
+    void AppendRibbonPath(List<Vector3> ptsGodot, float wStart, float wEnd, Color colStart, Color colEnd, float seedVal, bool fadeTopCloud)
     {
-        if (pts == null || pts.Count < 2) return;
+        if (ptsGodot == null || ptsGodot.Count < 2) return;
+        int n = ptsGodot.Count;
         int baseV = verts.Count;
-        for (int i = 0; i < pts.Count; i++)
+        for (int i = 0; i < n; i++)
         {
-            Vector3 dir = i == 0 ? (pts[1] - pts[0]) : (i == pts.Count - 1 ? (pts[i] - pts[i - 1]) : (pts[i + 1] - pts[i - 1]));
-            if (dir.sqrMagnitude < 1e-6f) dir = Vector3.up;
-            dir.Normalize();
+            Vector3 gDir = ptsGodot[Mathf.Min(i + 1, n - 1)] - ptsGodot[Mathf.Max(i - 1, 0)];
+            if (gDir.sqrMagnitude < 1e-6f)
+                gDir = i + 1 < n ? (ptsGodot[i + 1] - ptsGodot[i]) : (ptsGodot[i] - ptsGodot[i - 1]);
+            if (gDir.sqrMagnitude < 1e-6f) gDir = Vector3.up;
+            gDir.Normalize();
 
-            float t = (float)i / (pts.Count - 1);
+            float t = (float)i / (n - 1);
             float w = Mathf.Lerp(wStart, wEnd, t);
             Color c = Color.Lerp(colStart, colEnd, t);
-            verts.Add(pts[i]);
-            verts.Add(pts[i]);
-            normals.Add(dir);
-            normals.Add(dir);
+            if (fadeTopCloud)
+                c.a *= Mathf.Clamp01(t / 0.08f);
+
+            Vector3 uPos = ToUnity(ptsGodot[i]);
+            Vector3 uDir = ToUnity(gDir);
+            verts.Add(uPos);
+            verts.Add(uPos);
+            normals.Add(uDir);
+            normals.Add(uDir);
             uvs.Add(new Vector2(0f, t));
             uvs.Add(new Vector2(1f, t));
             uv1s.Add(new Vector2(w, seedVal));
@@ -493,7 +527,7 @@ public class Stage8DynamicFX : MonoBehaviour
             cols.Add(c);
             cols.Add(c);
         }
-        for (int i = 0; i < pts.Count - 1; i++)
+        for (int i = 0; i < n - 1; i++)
         {
             int r0 = baseV + i * 2;
             int r1 = r0 + 2;
@@ -502,15 +536,13 @@ public class Stage8DynamicFX : MonoBehaviour
         }
     }
 
-    void AddContactGlowQuad(Vector3 centerPos, float radius, Color col)
+    void AddContactGlowQuad(Vector3 centerPosGodot, float radius, Color col)
     {
         int baseV = verts.Count;
-        verts.Add(centerPos + new Vector3(-radius, 0f, -radius));
-        verts.Add(centerPos + new Vector3(radius, 0f, -radius));
-        verts.Add(centerPos + new Vector3(radius, 0f, radius));
-        verts.Add(centerPos + new Vector3(-radius, 0f, radius));
+        Vector3 uPos = ToUnity(centerPosGodot);
         for (int k = 0; k < 4; k++)
         {
+            verts.Add(uPos);
             normals.Add(Vector3.up);
             uv1s.Add(new Vector2(radius, -1f));
             cols.Add(col);
@@ -523,93 +555,96 @@ public class Stage8DynamicFX : MonoBehaviour
         tris.Add(baseV); tris.Add(baseV + 2); tris.Add(baseV + 3);
     }
 
-    void TriggerBolt(int idx, int forceType, int deterministicSeed, Vector2 fixedCgXz, Vector3 fixedCcA, Vector3 fixedCcB, bool freeze)
+    void TriggerBolt(int idx, int forceType, int deterministicSeed, Vector2 fixedCgXzGodot, Vector3 fixedCcAGodot, Vector3 fixedCcBGodot, bool freeze)
     {
         if (idx < 0 || idx >= slots.Count) return;
         var s = slots[idx];
-        var rng = deterministicSeed != 0 ? new System.Random(deterministicSeed) : autoRng;
-        bool isCg = forceType != 0 ? (forceType == 1) : (rng.NextDouble() < 0.60);
+        int seedInit = deterministicSeed != 0 ? deterministicSeed : autoRng.Next(1, int.MaxValue);
+        var rng = new BoltRng(seedInit);
+        bool isCg = forceType != 0 ? (forceType == 1) : (rng.NextF01() < 0.60f);
 
         Vector3 pStart, pEnd;
         float jitter;
         if (isCg)
         {
-            float sx = deterministicSeed != 0 ? fixedCgXz.x : Mathf.Lerp(-112f, 112f, (float)rng.NextDouble());
-            float sz = deterministicSeed != 0 ? fixedCgXz.y : Mathf.Lerp(-82f, 155f, (float)rng.NextDouble());
-            float gy = SampleGroundY(sx, sz);
+            float sx = deterministicSeed != 0 ? fixedCgXzGodot.x : rng.RangeF(-112f, 112f);
+            float sz = deterministicSeed != 0 ? fixedCgXzGodot.y : rng.RangeF(-155f, 82f);
+            float gy = SampleGroundY(sx, -sz);
             pEnd = new Vector3(sx, gy, sz);
             pStart = new Vector3(
-                sx + Mathf.Lerp(-34f, 34f, (float)rng.NextDouble()),
-                Mathf.Lerp(138f, 178f, (float)rng.NextDouble()),
-                sz + Mathf.Lerp(-34f, 34f, (float)rng.NextDouble()));
+                sx + rng.RangeF(-34f, 34f),
+                rng.RangeF(138f, 178f),
+                sz + rng.RangeF(-34f, 34f));
             jitter = 13f;
         }
         else
         {
             if (deterministicSeed != 0)
             {
-                pStart = fixedCcA;
-                pEnd = fixedCcB;
+                pStart = fixedCcAGodot;
+                pEnd = fixedCcBGodot;
             }
             else
             {
                 pStart = new Vector3(
-                    Mathf.Lerp(-115f, 85f, (float)rng.NextDouble()),
-                    Mathf.Lerp(90f, 145f, (float)rng.NextDouble()),
-                    Mathf.Lerp(-35f, 165f, (float)rng.NextDouble()));
-                float ang = (float)(rng.NextDouble() * Math.PI * 2.0);
-                float dist = Mathf.Lerp(80f, 155f, (float)rng.NextDouble());
-                pEnd = pStart + new Vector3(Mathf.Cos(ang) * dist, Mathf.Lerp(-28f, 24f, (float)rng.NextDouble()), Mathf.Sin(ang) * dist);
+                    rng.RangeF(-115f, 85f),
+                    rng.RangeF(90f, 145f),
+                    rng.RangeF(-165f, 35f));
+                float ang = rng.RangeF(0f, Mathf.PI * 2f);
+                float dist = rng.RangeF(80f, 155f);
+                pEnd = pStart + new Vector3(Mathf.Cos(ang) * dist, rng.RangeF(-28f, 24f), Mathf.Sin(ang) * dist);
                 pEnd.y = Mathf.Clamp(pEnd.y, 76f, 152f);
             }
             jitter = 15f;
         }
 
-        s.cloudOrigin = pStart;
+        s.cloudOrigin = ToUnity(isCg ? pStart : 0.5f * (pStart + pEnd));
         verts.Clear(); normals.Clear(); uvs.Clear(); uv1s.Clear(); cols.Clear(); tris.Clear();
         var trunk = SubdividePath(pStart, pEnd, jitter, rng, 6);
-        float trunkW = isCg ? 0.24f : 0.30f;
-        float seedA = (float)rng.NextDouble();
-        AppendRibbonPath(trunk, trunkW, trunkW * 0.72f, new Color(1f, 1f, 1f, 1f), new Color(0.95f, 0.98f, 1f, 1f), seedA);
+        float trunkW = isCg ? 0.68f : 0.80f;
+        float seedF = rng.RangeF(0.1f, 9.5f);
+        AppendRibbonPath(trunk, trunkW, trunkW * 0.62f, new Color(1f, 1f, 1f, 1f), new Color(0.96f, 0.98f, 1f, 1f), seedF, isCg);
 
-        int branchCount = rng.Next(4, 7);
+        int branchCount = rng.RangeI(3, 5);
         for (int b = 0; b < branchCount; b++)
         {
-            int pick = rng.Next(5, Mathf.Max(6, trunk.Count - 9));
+            int pick = rng.RangeI(4, Mathf.Max(5, trunk.Count - 8));
             Vector3 bStart = trunk[pick];
             Vector3 mDir = (pEnd - pStart).normalized;
             Vector3 fDir = (mDir + new Vector3(
-                Mathf.Lerp(-0.78f, 0.78f, (float)rng.NextDouble()),
-                Mathf.Lerp(-0.52f, 0.16f, (float)rng.NextDouble()),
-                Mathf.Lerp(-0.78f, 0.78f, (float)rng.NextDouble()))).normalized;
-            float bLen = Mathf.Lerp(28f, 72f, (float)rng.NextDouble());
-            var bPath = SubdividePath(bStart, bStart + fDir * bLen, jitter * 0.45f, rng, 4);
-            AppendRibbonPath(bPath, trunkW * 0.46f, trunkW * 0.10f, new Color(0.86f, 0.92f, 1.0f, 0.72f), new Color(0.74f, 0.86f, 1.0f, 0.16f), (float)rng.NextDouble());
+                rng.RangeF(-0.78f, 0.78f),
+                rng.RangeF(-0.55f, 0.12f),
+                rng.RangeF(-0.78f, 0.78f))).normalized;
+            float bLen = rng.RangeF(28f, 72f);
+            var bPath = SubdividePath(bStart, bStart + fDir * bLen, jitter * 0.44f, rng, 4);
+            AppendRibbonPath(bPath, trunkW * 0.48f, trunkW * 0.10f, new Color(0.92f, 0.95f, 1f, 0.78f), new Color(0.75f, 0.85f, 1f, 0.18f), seedF + b * 1.7f, false);
 
-            if (bPath.Count > 5 && rng.NextDouble() < 0.75)
+            int subCount = rng.RangeI(1, 2);
+            for (int sb = 0; sb < subCount; sb++)
             {
-                int tPick = rng.Next(3, bPath.Count - 3);
+                int tPick = rng.RangeI(2, Mathf.Max(3, bPath.Count - 4));
                 Vector3 tStart = bPath[tPick];
                 Vector3 tDir = (fDir + new Vector3(
-                    Mathf.Lerp(-0.75f, 0.75f, (float)rng.NextDouble()),
-                    Mathf.Lerp(-0.55f, 0.25f, (float)rng.NextDouble()),
-                    Mathf.Lerp(-0.75f, 0.75f, (float)rng.NextDouble()))).normalized;
-                float tLen = Mathf.Lerp(12f, 30f, (float)rng.NextDouble());
+                    rng.RangeF(-0.65f, 0.65f),
+                    rng.RangeF(-0.50f, 0.15f),
+                    rng.RangeF(-0.65f, 0.65f))).normalized;
+                float tLen = rng.RangeF(12f, 28f);
                 var tPath = SubdividePath(tStart, tStart + tDir * tLen, jitter * 0.22f, rng, 3);
-                AppendRibbonPath(tPath, trunkW * 0.22f, trunkW * 0.04f, new Color(0.76f, 0.86f, 1.0f, 0.45f), new Color(0.68f, 0.80f, 1.0f, 0.08f), (float)rng.NextDouble());
+                AppendRibbonPath(tPath, trunkW * 0.22f, trunkW * 0.05f, new Color(0.84f, 0.88f, 1f, 0.42f), new Color(0.70f, 0.80f, 1f, 0.08f), seedF + (b * 3 + sb) * 2.1f, false);
             }
         }
 
         if (isCg)
         {
             Vector3 forkRoot = trunk[Mathf.Max(0, trunk.Count - 7)];
-            for (int gf = 0; gf < 2; gf++)
+            int gfCount = rng.RangeI(2, 3);
+            for (int gf = 0; gf < gfCount; gf++)
             {
-                Vector3 fend = pEnd + new Vector3(Mathf.Lerp(-4.5f, 4.5f, (float)rng.NextDouble()), 0.15f, Mathf.Lerp(-4.5f, 4.5f, (float)rng.NextDouble()));
-                var fpath = SubdividePath(forkRoot, fend, 1.8f, rng, 3);
-                AppendRibbonPath(fpath, trunkW * 0.36f, trunkW * 0.07f, new Color(0.90f, 0.96f, 1.0f, 0.82f), new Color(0.80f, 0.92f, 1.0f, 0.22f), (float)rng.NextDouble());
+                Vector3 fend = pEnd + new Vector3(rng.RangeF(-4.5f, 4.5f), 0.10f, rng.RangeF(-4.5f, 4.5f));
+                var fpath = SubdividePath(forkRoot, fend, 1.6f, rng, 3);
+                AppendRibbonPath(fpath, 0.34f, 0.06f, new Color(0.92f, 0.96f, 1f, 0.86f), new Color(0.78f, 0.88f, 1f, 0.22f), seedF + gf * 3.1f, false);
             }
-            AddContactGlowQuad(pEnd + Vector3.up * 0.22f, 9.5f, new Color(0.84f, 0.92f, 1.0f, 0.92f));
+            AddContactGlowQuad(pEnd + new Vector3(0f, 0.45f, 0f), 4.8f, new Color(0.82f, 0.92f, 1f, 0.88f));
         }
 
         var mesh = s.mf.sharedMesh;
@@ -626,14 +661,14 @@ public class Stage8DynamicFX : MonoBehaviour
         s.light.enabled = true;
         if (isCg)
         {
-            s.light.transform.position = pEnd + Vector3.up * 14f;
+            s.light.transform.position = ToUnity(pEnd) + Vector3.up * 14f;
             s.light.range = 165f;
             s.light.shadows = LightShadows.Soft;
             s.peakLight = 2800f;
         }
         else
         {
-            s.light.transform.position = 0.5f * (pStart + pEnd);
+            s.light.transform.position = ToUnity(0.5f * (pStart + pEnd));
             s.light.range = 340f;
             s.light.shadows = LightShadows.None;
             s.peakLight = 4800f;
@@ -643,7 +678,7 @@ public class Stage8DynamicFX : MonoBehaviour
         s.frozen = freeze;
         s.isCg = isCg;
         s.t = 0f;
-        s.dur = Mathf.Lerp(0.28f, 0.46f, (float)rng.NextDouble());
+        s.dur = rng.RangeF(0.32f, 0.48f);
         if (freeze)
         {
             s.light.intensity = s.peakLight;
@@ -804,9 +839,9 @@ public class Stage8DynamicFX : MonoBehaviour
     {
         ClearAllBolts();
         LightningFrozen = true;
-        TriggerBolt(0, 1, 9101, new Vector2(-28f, -5f), Vector3.zero, Vector3.zero, true);
-        TriggerBolt(1, -1, 9102, Vector2.zero, new Vector3(-75f, 118f, 95f), new Vector3(65f, 102f, 130f), true);
-        TriggerBolt(2, 1, 9103, new Vector2(56f, 55f), Vector3.zero, Vector3.zero, true);
+        TriggerBolt(0, 1, 9101, new Vector2(-28f, 5f), Vector3.zero, Vector3.zero, true);
+        TriggerBolt(1, -1, 9102, Vector2.zero, new Vector3(-75f, 118f, -95f), new Vector3(65f, 102f, -130f), true);
+        TriggerBolt(2, 1, 9103, new Vector2(56f, -55f), Vector3.zero, Vector3.zero, true);
         LightningFlash = 0.92f;
     }
 

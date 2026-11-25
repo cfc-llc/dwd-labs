@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -14,12 +15,57 @@ public class Stage8Viewer : MonoBehaviour
     float pitch;
     float flyTime = 0f;
     float fpsSmooth = 60f;
+    int savedWinW = 1600;
+    int savedWinH = 900;
     const float CamCollisionRadius = 0.32f;
     const float CamSkinWidth = 0.025f;
     const int SolidCollisionMask = ~(1 << 4); // All solid geometry except Water layer (4)
 
+    static bool HasAutomatedCliArgs()
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length; i++)
+        {
+            string a = args[i];
+            if (string.Equals(a, "-stage8Out", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(a, "-stage8Bench", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(a, "--bench", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(a, "-stage8LightningShowcase", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(a, "-stage8Walkaround", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(a, "-stage8DiagR7", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(a, "-stage8Sr71Closeup", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    public void ToggleFullscreen()
+    {
+        if (Screen.fullScreenMode == FullScreenMode.Windowed)
+        {
+            savedWinW = Mathf.Clamp(Screen.width, 960, Display.main.systemWidth);
+            savedWinH = Mathf.Clamp(Screen.height, 540, Display.main.systemHeight);
+            Screen.SetResolution(Display.main.systemWidth, Display.main.systemHeight, FullScreenMode.FullScreenWindow);
+        }
+        else
+        {
+            Screen.SetResolution(savedWinW, savedWinH, FullScreenMode.Windowed);
+        }
+    }
+
     void Start()
     {
+        if (!Application.isBatchMode && !Stage8Capture.IsCapturing && !HasAutomatedCliArgs())
+        {
+            int maxW = Mathf.Max(1280, Display.main.systemWidth - 160);
+            int maxH = Mathf.Max(720, Display.main.systemHeight - 140);
+            int w = Mathf.Min(1600, maxW);
+            int h = Mathf.RoundToInt(w * 9f / 16f);
+            if (h > maxH) { h = maxH; w = Mathf.RoundToInt(h * 16f / 9f); }
+            savedWinW = w;
+            savedWinH = h;
+            Screen.SetResolution(w, h, FullScreenMode.Windowed);
+        }
         if (!controller) controller = FindFirstObjectByType<Stage8Controller>();
         if (controller != null && controller.freeCamera != null && controller.presetCameras != null && controller.presetCameras.Length > 0 && controller.presetCameras[0] != null)
         {
@@ -93,6 +139,9 @@ public class Stage8Viewer : MonoBehaviour
             if (kb.vKey.wasPressedThisFrame) { controller.optHeavyAtmos = !controller.optHeavyAtmos; controller.ApplyState(controller.currentState, false); }
             if (kb.bKey.wasPressedThisFrame) { controller.optSurfaceCacheGI = !controller.optSurfaceCacheGI; controller.ApplyState(controller.currentState, false); }
             if (kb.hKey.wasPressedThisFrame) hudVisible = !hudVisible;
+            bool altHeld = (kb.leftAltKey != null && kb.leftAltKey.isPressed) || (kb.rightAltKey != null && kb.rightAltKey.isPressed);
+            if (kb.f11Key.wasPressedThisFrame || (altHeld && (kb.enterKey.wasPressedThisFrame || (kb.numpadEnterKey != null && kb.numpadEnterKey.wasPressedThisFrame))))
+                ToggleFullscreen();
 
             if (mouse != null)
             {
@@ -259,11 +308,11 @@ public class Stage8Viewer : MonoBehaviour
         string text =
             $"<b>8A-1F+1M Unity 6.7 URP 17.7 Forward+ SCGI</b> | FPS: {fpsSmooth:0.0} | 移速: {baseMoveSpeed:0.0}m/s\n" +
             $"视角: {camLabel} [1-5/WASD+RMB/滚轮调速/Ctrl慢速/P] | 天气: {weatherCn} [F1-F3/L/K]\n" +
-            $"坦克: {controller.stressTankCount} [T/F5-F7] | 画质: {qualLabel} [G] | 隐藏: [H]\n" +
+            $"坦克: {controller.stressTankCount} [T/F5-F7] | 画质: {qualLabel} [G] | 隐藏: [H] | 全屏: [F11]\n" +
             $"微光学[Z]:{(controller.optMicroOptics ? "ON" : "OFF")} 倒角接缝[X]:{(controller.optSeamBevel ? "ON" : "OFF")} AgX[C]:{(controller.optFilmicPost ? "ON" : "OFF")} 浓雾[V]:{(controller.optHeavyAtmos ? "ON" : "OFF")} SCGI[B]:{(controller.optSurfaceCacheGI ? "ON" : "OFF")}\n" +
             $"右引擎着火冒烟: 常亮(三天气) | 闪电[F]: {boltStatus} [Shift+F恢复]";
 
-        GUI.Box(new Rect(14f, 14f, 610f, 114f), text, boxStyle);
+        GUI.Box(new Rect(14f, 14f, 625f, 114f), text, boxStyle);
         if (GUI.Button(new Rect(14f, 134f, 210f, 28f), "生成/刷新凝固闪电 [F]"))
         {
             if (controller.currentState != "rain") controller.SetState("rain");
@@ -272,6 +321,10 @@ public class Stage8Viewer : MonoBehaviour
         if (GUI.Button(new Rect(232f, 134f, 190f, 28f), "恢复自动闪电 [Shift+F]"))
         {
             controller.ClearFrozenLightning();
+        }
+        if (GUI.Button(new Rect(430f, 134f, 165f, 28f), Screen.fullScreenMode == FullScreenMode.Windowed ? "切换全屏 [F11]" : "切回窗口 [F11]"))
+        {
+            ToggleFullscreen();
         }
     }
 }
