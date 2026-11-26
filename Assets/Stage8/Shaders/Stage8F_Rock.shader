@@ -341,6 +341,13 @@ Shader "Stage8F/Rock"
             roughness = lerp(roughness, 0.042, anyPool * 0.95);
             roughness = lerp(roughness, 0.06, rockBeadCov * 0.88);
 
+            float rockDustMask, rockDustRough;
+            float3 rockDustCol;
+            Stage8EvalGroundProximityDust(posWS, wn, localWet, 4.8, 0.72, rockDustMask, rockDustCol, rockDustRough);
+            col = lerp(col, rockDustCol, rockDustMask);
+            roughness = lerp(roughness, rockDustRough, rockDustMask);
+            clearCoat *= (1.0 - rockDustMask * 0.78);
+
             float downAO = lerp(0.58, 1.0, smoothstep(-0.45, 0.35, wn.y));
             float ao = lerp(0.78, 1.0, cavityAO) * (1.0 - saturate(input.rockMeta.y) * 0.28) * lerp(1.0, skyAO, 0.35) * downAO;
             half rockSpecScale = (half)lerp(0.20, 0.68, saturate(localWet * 0.45 + anyPool + rockBeadCov));

@@ -132,6 +132,14 @@ Shader "Stage8F/Tank"
                 }
             }
 
+            float tankDustMask, tankDustRough;
+            float3 tankDustCol;
+            Stage8EvalGroundProximityDust(posWS, wn, _Stage8Wetness, 1.8, 0.70, tankDustMask, tankDustCol, tankDustRough);
+            alb = lerp(alb, tankDustCol, tankDustMask);
+            rough = lerp(rough, tankDustRough, tankDustMask);
+            metallic *= (1.0 - tankDustMask * 0.85);
+            clearCoat *= (1.0 - tankDustMask * 0.78);
+
             return half4(Stage8EvaluateLitPBR(
                 posWS, litN, viewDir, shadowCoord, screenUV,
                 (half3)alb, (half)metallic, (half)rough, 1.0h,

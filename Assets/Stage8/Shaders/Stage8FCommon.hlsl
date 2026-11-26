@@ -18,6 +18,11 @@ SAMPLER(sampler_Stage8RainOccTex);
 float4 _Stage8RainOccRect;   // (minX, minZ, invW, invH)
 float4 _Stage8RainOccYRange; // (camY, farClip, enabled, bias)
 
+TEXTURE2D(_Stage8TerrainHeightTex);
+SAMPLER(sampler_Stage8TerrainHeightTex);
+float4 _Stage8TerrainHeightRect; // (minX, minZ, invW, invH)
+float _Stage8HasTerrainHeight;
+
 float _Stage8WeatherMode;    // 0=noon, 1=rain, 2=aurora
 float _Stage8RainIntensity;
 float _Stage8Wetness;
@@ -518,6 +523,60 @@ half3 Stage8EvalQuartzMicroGlints(
         float combW = (spw1 * 0.70 + spw2 * 0.50) * localWet * dfR;
         return (half3)(float3(0.78, 0.84, 0.92) * clamp(combW * 0.30, 0.0, 0.30));
     }
+}
+
+float Stage8SampleGroundHeight(float3 posWS)
+{
+    if (_Stage8HasTerrainHeight > 0.5)
+    {
+        float2 uv = float2((posWS.x - _Stage8TerrainHeightRect.x) * _Stage8TerrainHeightRect.z,
+                           (posWS.z - _Stage8TerrainHeightRect.y) * _Stage8TerrainHeightRect.w);
+        return SAMPLE_TEXTURE2D_LOD(_Stage8TerrainHeightTex, sampler_Stage8TerrainHeightTex, saturate(uv), 0).r;
+    }
+    if (_Stage8RainOccYRange.z > 0.5)
+    {
+        float2 uv = float2((posWS.x - _Stage8RainOccRect.x) * _Stage8RainOccRect.z,
+                           (posWS.z - _Stage8RainOccRect.y) * _Stage8RainOccRect.w);
+        if (all(uv > 0.005) && all(uv < 0.995))
+            return SAMPLE_TEXTURE2D_LOD(_Stage8RainOccTex, sampler_Stage8RainOccTex, uv, 0).a;
+    }
+    return 0.0;
+}
+
+void Stage8EvalGroundProximityDust(
+    float3 posWS,
+    float3 wn,
+    float localWet,
+    float maxHeight,
+    float maxStrength,
+    out float dustMask,
+    out float3 dustCol,
+    out float dustRough)
+{
+    float groundH = Stage8SampleGroundHeight(posWS);
+    float aboveLake = smoothstep(-1.58, -1.15, groundH) * smoothstep(-1.62, -1.30, posWS.y);
+    float h = max(posWS.y - groundH, 0.0);
+
+    float2 horiz = posWS.xz;
+    float up = posWS.y;
+    float nLo = Stage8ValueNoise(horiz * 0.34 + float2(up * 0.28, 1.7));
+    float nMd = Stage8ValueNoise(horiz * 1.18 - float2(up * 0.85 + 3.1, 4.9));
+    float nHi = Stage8ValueNoise(horiz * 3.85 + float2(up * 2.40, -2.3));
+    float nClump = Stage8Fbm3(horiz * 0.55 + float2(up * 0.42 - 2.1, 3.7));
+
+    float localReach = maxHeight * lerp(0.42, 1.55, nLo * 0.62 + nClump * 0.38);
+    float t = saturate(h / max(localReach, 0.15));
+    float heightCurve = pow(1.0 - t, 1.70);
+
+    float concVar = lerp(0.38, 1.22, smoothstep(0.16, 0.84, nClump * 0.50 + nMd * 0.32 + nHi * 0.18));
+    float baseContact = smoothstep(0.28, 0.0, t) * lerp(0.32, 0.65, nMd);
+    float upCatch = lerp(0.74, 1.18, smoothstep(-0.35, 0.65, wn.y));
+
+    dustMask = saturate(heightCurve * max(concVar, baseContact) * upCatch * aboveLake * maxStrength);
+    float3 dryDustCol = float3(0.56, 0.175, 0.052) * lerp(0.84, 1.16, nHi * 0.6 + nMd * 0.4);
+    float3 wetMudCol = float3(0.125, 0.042, 0.016) * lerp(0.80, 1.18, nHi * 0.6 + nMd * 0.4);
+    dustCol = lerp(dryDustCol, wetMudCol, saturate(localWet));
+    dustRough = lerp(0.92, 0.44, saturate(localWet));
 }
 
 // Soft analytical cloud canopy shadow transmittance (replaces hard binary alphatest cutout cloud shadows)

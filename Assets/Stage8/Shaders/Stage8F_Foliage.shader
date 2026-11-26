@@ -136,6 +136,13 @@ Shader "Stage8F/Foliage"
                     rough = lerp(rough, 0.035, beadMask);
                 }
 
+                float barkDustMask, barkDustRough;
+                float3 barkDustCol;
+                Stage8EvalGroundProximityDust(posWS, wn, localWet, 2.4, 0.68, barkDustMask, barkDustCol, barkDustRough);
+                albedo = lerp(albedo, barkDustCol, barkDustMask);
+                rough = lerp(rough, barkDustRough, barkDustMask);
+                clearCoat *= (1.0 - barkDustMask * 0.78);
+
                 float canopyAO = lerp(0.32, 1.0, smoothstep(0.0, 0.65, rh)) * lerp(0.68, 1.0, smoothstep(-0.3, 0.8, 1.0 - rh)) * lerp(0.78, 1.0, input.meta.z);
                 return half4(Stage8EvaluateLitPBR(
                     posWS, litN, viewDir, shadowCoord, screenUV,
@@ -161,9 +168,6 @@ Shader "Stage8F/Foliage"
                 albedo *= lerp(float3(1, 1, 1), pat.rgb / 0.90, 0.96);
                 albedo *= lerp(0.68, 1.04, pat.a);
 
-                float lowDust = (1.0 - smoothstep(0.0, 2.2, posWS.y)) * (1.0 - _Stage8Wetness);
-                albedo = lerp(albedo, float3(0.46, 0.39, 0.25), lowDust * 0.16);
-
                 float localWet = rainOcc * faceToRain * _Stage8Wetness;
                 float3 wetCol = pow(max(albedo, 0.001), 1.12) * 0.62;
                 albedo = lerp(albedo, wetCol, localWet);
@@ -171,6 +175,11 @@ Shader "Stage8F/Foliage"
                 float crownSheenMask = saturate(rainOcc * smoothstep(-0.15, 0.55, dot(wn, -rIn))) * _Stage8Wetness;
                 float3 litN = SafeNormalize(wn + fnSlope * lerp(0.22, 0.42, smoothstep(-0.2, 0.4, wn.y)) * (1.0 - smoothstep(45.0, 105.0, viewDist)));
                 float rough = lerp(lerp(0.70, 0.86, 1.0 - pat.g), lerp(0.64, 0.28, crownSheenMask), max(localWet, _Stage8Wetness * 0.5));
+                float folDustMask, folDustRough;
+                float3 folDustCol;
+                Stage8EvalGroundProximityDust(posWS, wn, localWet, 1.6, 0.50, folDustMask, folDustCol, folDustRough);
+                albedo = lerp(albedo, folDustCol, folDustMask);
+                rough = lerp(rough, folDustRough, folDustMask);
                 float canopyAO = lerp(0.24, 1.0, smoothstep(-0.42, 0.58, wn.y)) * lerp(0.58, 1.05, pat.a) * lerp(0.76, 1.0, input.meta.z);
 
                 Light sun = GetMainLight();

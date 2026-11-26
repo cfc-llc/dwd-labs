@@ -38,6 +38,7 @@ public class Stage8Controller : MonoBehaviour
     public ReflectionProbe globalSkyProbe;
     public Camera planarReflCam;
     public Texture2D staticRainOcclusionTex;
+    public Texture2D terrainHeightTex;
     public GameObject cloudShadowCanopy;
     public GameObject rainParticlesGo;
     public GameObject rainSplashesGo;
@@ -739,6 +740,17 @@ public class Stage8Controller : MonoBehaviour
         else
         {
             Shader.SetGlobalVector("_Stage8RainOccYRange", Vector4.zero);
+        }
+
+        if (terrainHeightTex != null)
+        {
+            Shader.SetGlobalTexture("_Stage8TerrainHeightTex", terrainHeightTex);
+            Shader.SetGlobalVector("_Stage8TerrainHeightRect", new Vector4(-260f, -180f, 1f / 520f, 1f / 860f));
+            Shader.SetGlobalFloat("_Stage8HasTerrainHeight", 1f);
+        }
+        else
+        {
+            Shader.SetGlobalFloat("_Stage8HasTerrainHeight", 0f);
         }
 
         if (sceneData != null)

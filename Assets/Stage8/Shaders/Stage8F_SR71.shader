@@ -126,10 +126,22 @@ Shader "Stage8F/SR71"
                 }
             }
 
+            float srMetallic = _Metallic;
+            if (_WetEnabled > 0.5)
+            {
+                float srDustMask, srDustRough;
+                float3 srDustCol;
+                Stage8EvalGroundProximityDust(posWS, wn, _Stage8Wetness, 1.9, 0.62, srDustMask, srDustCol, srDustRough);
+                albedo = lerp(albedo, srDustCol, srDustMask);
+                rough = lerp(rough, srDustRough, srDustMask);
+                srMetallic *= (1.0 - srDustMask * 0.85);
+                clearCoat *= (1.0 - srDustMask * 0.78);
+            }
+
             float3 em = _EmissionColor.rgb * _EmissionEnergy;
             return half4(Stage8EvaluateLitPBR(
                 posWS, litN, viewDir, shadowCoord, screenUV,
-                (half3)albedo, (half)_Metallic, (half)rough, 1.0h,
+                (half3)albedo, (half)srMetallic, (half)rough, 1.0h,
                 (half)clearCoat, 0.985h, (half3)em, 0.0h), 1.0h);
         }
         ENDHLSL

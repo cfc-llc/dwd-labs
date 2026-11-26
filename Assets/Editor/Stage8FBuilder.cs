@@ -922,6 +922,7 @@ public static class Stage8FBuilder
 
         // Bake Static Overhead RainOcclusion Texture (512x512 RGBAHalf soft penumbra + slant rain shelter)
         ctrl.staticRainOcclusionTex = BakeStaticRainOcclusion(occTriangles, terrainSampler);
+        ctrl.terrainHeightTex = BakeTerrainHeightMap(terrainSampler);
 
         // Cloud Shadow Canopy (shadow-only overhead stylized cloud cards)
         var cloudMesh = AssetDatabase.LoadAssetAtPath<Mesh>($"{Stage8FGeometryTools.MeshDir}/CloudShadowCanopy.asset");
@@ -1205,6 +1206,48 @@ public static class Stage8FBuilder
         var tex = new Texture2D(S, S, TextureFormat.RGBAHalf, false, true)
         {
             name = "Stage8F_RainOcc",
+            wrapMode = TextureWrapMode.Clamp,
+            filterMode = FilterMode.Bilinear
+        };
+        tex.SetPixels(cols);
+        tex.Apply(false, false);
+        AssetDatabase.CreateAsset(tex, assetPath);
+        return tex;
+    }
+
+    static Texture2D BakeTerrainHeightMap(Stage8FTerrainAndScatter.SpatialTriGridXZ terrainSampler)
+    {
+        const int S = 512;
+        const float minX = -260f, sizeX = 520f;
+        const float minZ = -180f, sizeZ = 860f;
+        int N = S * S;
+        var cols = new Color[N];
+        for (int iz = 0; iz < S; iz++)
+        {
+            float wz = minZ + ((iz + 0.5f) / S) * sizeZ;
+            for (int ix = 0; ix < S; ix++)
+            {
+                float wx = minX + ((ix + 0.5f) / S) * sizeX;
+                float gy = 0f;
+                if (terrainSampler != null && terrainSampler.SampleHeight(wx, wz, out float sy, out _))
+                    gy = sy;
+                cols[iz * S + ix] = new Color(gy, 0f, 0f, 1f);
+            }
+        }
+
+        string assetPath = $"{Stage8FGeometryTools.GenDir}/Stage8F_TerrainHeight.asset";
+        var existing = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
+        if (existing != null && existing.width == S && existing.format == TextureFormat.RHalf)
+        {
+            existing.SetPixels(cols);
+            existing.Apply(false, false);
+            EditorUtility.SetDirty(existing);
+            return existing;
+        }
+        if (existing != null) AssetDatabase.DeleteAsset(assetPath);
+        var tex = new Texture2D(S, S, TextureFormat.RHalf, false, true)
+        {
+            name = "Stage8F_TerrainHeight",
             wrapMode = TextureWrapMode.Clamp,
             filterMode = FilterMode.Bilinear
         };

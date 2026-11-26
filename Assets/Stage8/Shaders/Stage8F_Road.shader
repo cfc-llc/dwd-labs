@@ -164,29 +164,35 @@ Shader "Stage8F/Road"
             float windward = clamp(dot(toSand, windDir), -1.0, 1.0);
 
             float2 warpXZ = xz + float2(
-                Stage8ValueNoise(xz * 0.11 + float2(1.3, 4.7)) - 0.5,
-                Stage8ValueNoise(xz * 0.11 + float2(-5.2, 2.1)) - 0.5) * 5.2;
+                Stage8ValueNoise(xz * 0.09 + float2(1.3, 4.7)) - 0.5,
+                Stage8ValueNoise(xz * 0.09 + float2(-5.2, 2.1)) - 0.5) * 6.5;
             float wAlong = dot(warpXZ, windDir);
             float wAcross = dot(warpXZ, windPerp);
-            float gustLo = Stage8ValueNoise(float2(wAcross * 0.068, wAlong * 0.036) + float2(2.4, -1.8));
-            float gustMd = Stage8ValueNoise(float2(wAcross * 0.16,  wAlong * 0.085) - float2(4.7,  3.2));
-            float streakFine = Stage8ValueNoise(float2(wAcross * 0.72, wAlong * 0.20) + float2(6.1, -2.9));
-            float mudGrit = Stage8ValueNoise(xz * 3.1) * 0.58 + Stage8ValueNoise(xz * 7.8) * 0.42;
+            float gustLo = Stage8ValueNoise(float2(wAcross * 0.048, wAlong * 0.028) + float2(2.4, -1.8));
+            float gustMd = Stage8ValueNoise(float2(wAcross * 0.14,  wAlong * 0.075) - float2(4.7,  3.2));
+            float streakFine = Stage8ValueNoise(float2(wAcross * 0.65, wAlong * 0.18) + float2(6.1, -2.9));
+            float mudGrit = Stage8ValueNoise(xz * 2.6) * 0.58 + Stage8ValueNoise(xz * 6.8) * 0.42;
 
-            float driftRaw = gustLo * 0.58 + gustMd * 0.42 + windward * 0.16;
-            float driftTongue = smoothstep(0.32, 0.72, driftRaw);
-            float reachM = lerp(0.24, 3.20, driftTongue * driftTongue) * lerp(0.68, 1.36, streakFine);
-            float wetMudReach = reachM + _Stage8Wetness * (0.45 + 0.55 * gustMd);
+            float driftRaw = gustLo * 0.56 + gustMd * 0.44 + windward * 0.18;
+            float driftTongue = smoothstep(0.24, 0.66, driftRaw);
+            float reachM = lerp(0.55, 4.10, driftTongue * driftTongue) * lerp(0.75, 1.35, streakFine);
+            float wetMudReach = reachM + _Stage8Wetness * (0.55 + 0.65 * gustMd);
             float effReach = lerp(reachM, wetMudReach, localWet);
 
-            float lipKiss = (1.0 - smoothstep(0.05, 0.82 * lerp(0.26, 1.45, gustMd), dEdge)) * smoothstep(0.26, 0.74, gustMd * 0.62 + streakFine * 0.38);
-            float driftFill = (1.0 - smoothstep(effReach * 0.24, max(effReach, 0.10), dEdge)) * smoothstep(0.04, 0.38, driftTongue);
-            float dustVeil = (1.0 - smoothstep(effReach * 0.52, max(effReach * 1.50, 0.16), dEdge)) * driftTongue * smoothstep(0.25, 0.78, streakFine) * lerp(0.46, 0.62, localWet);
-            float mudSplash = (1.0 - smoothstep(0.10, 2.45 * lerp(0.48, 1.32, gustMd), dEdge)) * smoothstep(0.34, 0.64, Stage8Fbm3(xz * 0.45)) * localWet * 0.88;
-            float rawDirt = max(max(driftFill * lerp(0.72, 1.0, mudGrit), max(dustVeil, mudSplash)), lipKiss * 0.90);
-            float curbCatch = lerp(0.90, 1.15, isOuterCurb);
-            float dirtCov = saturate(rawDirt * curbCatch * (1.0 - filmMask * 0.88)) * lerp(0.55, 1.0, _Stage8OptSeamBevel);
-            if (_IsCurb > 0.5) dirtCov *= lerp(0.0, 1.0, outerCurbAlpha);
+            float lipKiss = (1.0 - smoothstep(0.15, 1.35 * lerp(0.45, 1.45, gustMd), dEdge)) * smoothstep(0.18, 0.68, gustMd * 0.62 + streakFine * 0.38);
+            float driftFill = (1.0 - smoothstep(effReach * 0.32, max(effReach, 0.25), dEdge)) * smoothstep(0.05, 0.38, driftTongue);
+            float dustVeil = (1.0 - smoothstep(effReach * 0.60, max(effReach * 1.55, 0.35), dEdge)) * driftTongue * smoothstep(0.20, 0.72, streakFine) * lerp(0.62, 0.78, localWet);
+            float mudSplash = (1.0 - smoothstep(0.25, 3.10 * lerp(0.52, 1.38, gustMd), dEdge)) * smoothstep(0.26, 0.62, Stage8Fbm3(xz * 0.38)) * localWet * 0.96;
+
+            float wheelLane = exp(-pow((dEdge - 1.95) / 0.62, 2.0));
+            float centerDust = smoothstep(2.45, 3.60, dEdge) * (0.28 + 0.26 * gustMd);
+            float laneDust = (0.26 + 0.22 * macroWeather) * (1.0 - wheelLane * 0.52) * (1.0 - filmMask * 0.85);
+
+            float rawDirt = max(max(driftFill * lerp(0.78, 1.0, mudGrit), max(dustVeil, mudSplash)), max(lipKiss * 0.94, centerDust));
+            float curbBlend = isOuterCurb * lerp(0.72, 0.96, rsm.a);
+            rawDirt = max(rawDirt, curbBlend * lerp(0.65, 1.0, mudGrit));
+            float dirtCov = saturate(max(rawDirt, laneDust) * (1.0 - filmMask * 0.86)) * lerp(0.65, 1.0, _Stage8OptSeamBevel);
+            if (_IsCurb > 0.5) dirtCov *= lerp(0.35, 1.0, outerCurbAlpha);
 
             float3 baseConcrete = lerp(_BaseColor.rgb, _CurbColor.rgb, isOuterCurb) * lerp(0.92, 1.05, raoTex.g) * lerp(float3(1,1,1), pat, 0.52) * closeAO;
             float3 wetConcrete = lerp(float3(0.115, 0.120, 0.128), float3(0.155, 0.158, 0.165), isOuterCurb) * lerp(0.88, 1.08, raoTex.g) * closeAO;

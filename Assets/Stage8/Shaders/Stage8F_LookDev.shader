@@ -100,10 +100,22 @@ Shader "Stage8F/LookDev"
                 clearCoat = saturate(max(wetFilm * 0.28, beadMask * 0.98) * _Stage8OptMicroOptics);
             }
 
+            float ldMetallic = _Metallic;
+            if (_IsNeutralCal < 0.5 && _Metallic < 0.90 && _EmissionEnergy < 0.05 && _Roughness > 0.10)
+            {
+                float ldDustMask, ldDustRough;
+                float3 ldDustCol;
+                Stage8EvalGroundProximityDust(posWS, wn, _Stage8Wetness, 1.5, 0.58, ldDustMask, ldDustCol, ldDustRough);
+                albedo = lerp(albedo, ldDustCol, ldDustMask);
+                rough = lerp(rough, ldDustRough, ldDustMask);
+                ldMetallic *= (1.0 - ldDustMask * 0.85);
+                clearCoat *= (1.0 - ldDustMask * 0.78);
+            }
+
             float3 em = _EmissionColor.rgb * _EmissionEnergy;
             return half4(Stage8EvaluateLitPBR(
                 posWS, litN, viewDir, shadowCoord, screenUV,
-                (half3)albedo, (half)_Metallic, (half)rough, 1.0h,
+                (half3)albedo, (half)ldMetallic, (half)rough, 1.0h,
                 (half)clearCoat, 0.985h, (half3)em, (half)_IsNeutralCal), 1.0h);
         }
         ENDHLSL
