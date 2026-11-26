@@ -210,6 +210,7 @@ Shader "Stage8F/Foliage"
             #pragma multi_compile _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #pragma multi_compile _ _SCREEN_SPACE_OCCLUSION
             #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE
+            #pragma multi_compile _ _STAGE8_PLANAR_CLIP
             #pragma multi_compile_instancing
             ENDHLSL
         }

@@ -347,52 +347,67 @@ Shader "Stage8F/Terrain"
 
             float canopyCreep = smoothstep(0.18, 0.76, stMask.r * 0.65 + stB * 0.35) * 0.34 * (1.0 - rainOcc);
             float localWet = saturate(max(rainOcc * faceToRain, canopyCreep) * _Stage8Wetness);
-            float organicStain = smoothstep(0.28, 0.76, stMask.r * 0.60 + stB * 0.40) * localWet;
-            float flatMask = smoothstep(0.980, 0.996, wn.y) * (1.0 - effLakebed) * smoothstep(0.10, 0.60, aboveWater) * (1.0 - smoothstep(90.0, 260.0, distCam));
-
-            float pN1 = PcgNoise2(xz * 0.072 + float2(3.1, 7.4));
-            float pN2 = PcgNoise2(xz * 0.195 - float2(5.2, 1.9));
-            float hollowScore = input.concavity * 0.48 + (pN1 * 0.62 + pN2 * 0.38) * 0.44 + (1.0 - sandH) * 0.10 + bSample.b * 0.14;
-            float puddleHalo = smoothstep(0.24, 0.56, hollowScore) * flatMask * smoothstep(0.22, 0.65, rainOcc) * _Stage8PuddleLevel;
-
-            // World-space-locked irregular wet sand sheen patches with soft multi-scale grain-feathered border
-            float sheenA = PcgNoise2(xz * 0.038 + warpVec * 0.82 + float2(1.9, -4.3));
-            float sheenB = PcgNoise2(xz * 0.115 - warpVec * 0.55 + float2(-3.7, 2.6));
-            float sheenC = PcgNoise2(xz * 0.29 + float2(6.1, -1.4));
-            float sheenGrain = stMask.r * 0.55 + PcgNoise2(xz * 0.92 + float2(-2.1, 5.4)) * 0.28 + PcgNoise2(xz * 2.35) * 0.17;
-            float sheenField = sheenA * 0.42 + sheenB * 0.32 + sheenC * 0.14 + sheenGrain * 0.16
-                             + input.concavity * 0.24 + organicStain * 0.18;
-            float sheenDistFade = 1.0 - smoothstep(65.0, 195.0, distCam);
-            float sheenGate = localWet
-                            * smoothstep(0.84, 0.97, wn.y)
-                            * smoothstep(0.28, 0.78, rainOcc)
-                            * (1.0 - mossW * 0.85)
-                            * (1.0 - effLakebed)
-                            * (1.0 - submerged)
-                            * sheenDistFade;
-            float wetHalo = smoothstep(0.42, 0.80, sheenField) * sheenGate;
-            float wetSheenRaw = smoothstep(0.56, 0.94, sheenField) * sheenGate;
-            float wetSheenMask = wetSheenRaw * wetSheenRaw * (3.0 - 2.0 * wetSheenRaw);
-
-            float rivDistFade = 1.0 - smoothstep(70.0, 200.0, distCam);
-            float slopeSteep = smoothstep(0.72, 0.935, wn.y) * (1.0 - smoothstep(0.86, 0.945, wn.y)) * smoothstep(0.15, 0.72, localWet) * (1.0 - effLakebed);
+            float organicStain = 0.0;
+            float puddleHalo = 0.0;
+            float sheenDistFade = 0.0;
+            float sheenGate = 0.0;
+            float wetHalo = 0.0;
+            float wetSheenRaw = 0.0;
+            float wetSheenMask = 0.0;
             float rivFlow = 0.0;
             float2 rivGrad = 0.0;
-            if (slopeSteep > 0.01 && rivDistFade > 0.01)
+            float rimZone = 0.0;
+            if (_Stage8Wetness > 0.01)
             {
-                float2 dhDir = float2(wn.x, wn.z);
-                float dhLen = length(dhDir);
-                float2 dhU = (dhLen > 0.02) ? (dhDir / dhLen) : float2(1.0, 0.0);
-                float2 acU = float2(-dhU.y, dhU.x);
-                float2 rivUV = float2(dot(xz, acU), dot(xz, dhU) - _Stage8PuddleTime * 0.42) * float2(0.26, 0.16);
-                float rivA = SAMPLE_TEXTURE2D(_WaterStainMaskRoughTex, sampler_WaterStainMaskRoughTex, rivUV).g;
-                float rivB = SAMPLE_TEXTURE2D(_WaterStainMaskRoughTex, sampler_WaterStainMaskRoughTex, rivUV * 0.55 + float2(0.23, 0.0)).g;
-                rivFlow = max(rivA, rivB * 0.82) * slopeSteep * rivDistFade;
-                float2 rivTN = UnpackNormal(SAMPLE_TEXTURE2D(_WaterStainNormalTex, sampler_WaterStainNormalTex, rivUV)).xy;
-                rivGrad = (acU * rivTN.x + dhU * rivTN.y) * rivDistFade;
-            }
+                organicStain = smoothstep(0.28, 0.76, stMask.r * 0.60 + stB * 0.40) * localWet;
+                float flatMask = smoothstep(0.980, 0.996, wn.y) * (1.0 - effLakebed) * smoothstep(0.10, 0.60, aboveWater) * (1.0 - smoothstep(90.0, 260.0, distCam));
 
-            float rimZone = 4.0 * localWet * (1.0 - localWet) * (1.0 - smoothstep(45.0, 115.0, distCam));
+                float pN1 = PcgNoise2(xz * 0.072 + float2(3.1, 7.4));
+                float pN2 = PcgNoise2(xz * 0.195 - float2(5.2, 1.9));
+                float hollowScore = input.concavity * 0.48 + (pN1 * 0.62 + pN2 * 0.38) * 0.44 + (1.0 - sandH) * 0.10 + bSample.b * 0.14;
+                puddleHalo = smoothstep(0.24, 0.56, hollowScore) * flatMask * smoothstep(0.22, 0.65, rainOcc) * _Stage8PuddleLevel;
+
+                // World-space-locked irregular wet sand sheen patches with soft multi-scale grain-feathered border
+                float sheenA = PcgNoise2(xz * 0.038 + warpVec * 0.82 + float2(1.9, -4.3));
+                float sheenB = PcgNoise2(xz * 0.115 - warpVec * 0.55 + float2(-3.7, 2.6));
+                float sheenC = PcgNoise2(xz * 0.29 + float2(6.1, -1.4));
+                float sheenGrain = stMask.r * 0.55 + PcgNoise2(xz * 0.92 + float2(-2.1, 5.4)) * 0.28 + PcgNoise2(xz * 2.35) * 0.17;
+                float sheenField = sheenA * 0.42 + sheenB * 0.32 + sheenC * 0.14 + sheenGrain * 0.16
+                                 + input.concavity * 0.24 + organicStain * 0.18;
+                sheenDistFade = 1.0 - smoothstep(65.0, 195.0, distCam);
+                sheenGate = localWet
+                          * smoothstep(0.84, 0.97, wn.y)
+                          * smoothstep(0.28, 0.78, rainOcc)
+                          * (1.0 - mossW * 0.85)
+                          * (1.0 - effLakebed)
+                          * (1.0 - submerged)
+                          * sheenDistFade;
+                wetHalo = smoothstep(0.42, 0.80, sheenField) * sheenGate;
+                wetSheenRaw = smoothstep(0.56, 0.94, sheenField) * sheenGate;
+                wetSheenMask = wetSheenRaw * wetSheenRaw * (3.0 - 2.0 * wetSheenRaw);
+
+                float rivDistFade = 1.0 - smoothstep(70.0, 200.0, distCam);
+                float slopeSteep = smoothstep(0.72, 0.935, wn.y) * (1.0 - smoothstep(0.86, 0.945, wn.y)) * smoothstep(0.15, 0.72, localWet) * (1.0 - effLakebed);
+                if (slopeSteep > 0.01 && rivDistFade > 0.01)
+                {
+                    float2 dhDir = float2(wn.x, wn.z);
+                    float dhLen = length(dhDir);
+                    float2 dhU = (dhLen > 0.02) ? (dhDir / dhLen) : float2(1.0, 0.0);
+                    float2 acU = float2(-dhU.y, dhU.x);
+                    float2 rivUV = float2(dot(xz, acU), dot(xz, dhU) - _Stage8PuddleTime * 0.42) * float2(0.26, 0.16);
+                    float rivA = SAMPLE_TEXTURE2D(_WaterStainMaskRoughTex, sampler_WaterStainMaskRoughTex, rivUV).g;
+                    float rivB = SAMPLE_TEXTURE2D(_WaterStainMaskRoughTex, sampler_WaterStainMaskRoughTex, rivUV * 0.55 + float2(0.23, 0.0)).g;
+                    rivFlow = max(rivA, rivB * 0.82) * slopeSteep * rivDistFade;
+                    float2 rivTN = UnpackNormal(SAMPLE_TEXTURE2D(_WaterStainNormalTex, sampler_WaterStainNormalTex, rivUV)).xy;
+                    rivGrad = (acU * rivTN.x + dhU * rivTN.y) * rivDistFade;
+                }
+
+                rimZone = 4.0 * localWet * (1.0 - localWet) * (1.0 - smoothstep(45.0, 115.0, distCam));
+                float2 finalSlope = (slopeXZ * lerp(1.0, 0.48, wetSheenMask * 0.72)) * (distFade * _Stage8MicroNormalStrength * (1.0 - shoreWet * 0.45))
+                    + stNrm * (0.28 * rimZone * localWet)
+                    + rivGrad * (0.08 * slopeSteep * (0.4 + rivFlow * 0.8));
+            }
+            float slopeSteep = (_Stage8Wetness > 0.01) ? (smoothstep(0.72, 0.935, wn.y) * (1.0 - smoothstep(0.86, 0.945, wn.y)) * smoothstep(0.15, 0.72, localWet) * (1.0 - effLakebed)) : 0.0;
             float2 finalSlope = (slopeXZ * lerp(1.0, 0.48, wetSheenMask * 0.72)) * (distFade * _Stage8MicroNormalStrength * (1.0 - shoreWet * 0.45))
                 + stNrm * (0.28 * rimZone * localWet)
                 + rivGrad * (0.08 * slopeSteep * (0.4 + rivFlow * 0.8));
@@ -465,6 +480,7 @@ Shader "Stage8F/Terrain"
             #pragma multi_compile _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #pragma multi_compile _ _SCREEN_SPACE_OCCLUSION
             #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE
+            #pragma multi_compile _ _STAGE8_PLANAR_CLIP
             #pragma multi_compile_instancing
             ENDHLSL
         }

@@ -132,6 +132,7 @@ Shader "Stage8F/VolumetricFog"
 
             float3 accumScatter = 0.0;
             float transmittance = 1.0;
+            float3 hlDir = (hlFogStrength > 0.01) ? normalize(_Stage8FogHeadlightDir.xyz) : float3(0, 0, 1);
 
             for (int i = 0; i < steps; i++)
             {
@@ -149,15 +150,18 @@ Shader "Stage8F/VolumetricFog"
 
                 // Real shadow cascade lookup + analytical soft cloud shafts for volumetric sunbeams
                 float shadow = 1.0;
-                #if defined(_MAIN_LIGHT_SHADOWS_CASCADE) || defined(_MAIN_LIGHT_SHADOWS)
-                if (t < 240.0 && _Stage8VolFogColor.a > 0.01)
+                if (t > 18.0 && _Stage8VolFogColor.a > 0.01)
                 {
-                    float4 sc = TransformWorldToShadowCoord(p);
-                    shadow = lerp(MainLightRealtimeShadow(sc), 1.0, smoothstep(180.0, 240.0, t));
+                    #if defined(_MAIN_LIGHT_SHADOWS_CASCADE) || defined(_MAIN_LIGHT_SHADOWS)
+                    if (t < 240.0)
+                    {
+                        float4 sc = TransformWorldToShadowCoord(p);
+                        shadow = lerp(MainLightRealtimeShadow(sc), 1.0, smoothstep(180.0, 240.0, t));
+                    }
+                    #endif
+                    if (_Stage8CloudCoverage > 0.01)
+                        shadow *= EvalFogCloudTransmittance(p, sunDir);
                 }
-                #endif
-                if (_Stage8CloudCoverage > 0.01 && _Stage8VolFogColor.a > 0.01)
-                    shadow *= EvalFogCloudTransmittance(p, sunDir);
 
                 float nearSunFade = smoothstep(18.0, 95.0, t);
                 float3 rainMistScatter = _Stage8GroundFogColor.rgb * (rainMistFactor * 0.42);
@@ -169,7 +173,6 @@ Shader "Stage8F/VolumetricFog"
                 // Nighttime forward-scattered volumetric pool from headlights (when active) & Look-Dev Emissive ball
                 if (hlFogStrength > 0.01 && t < 160.0)
                 {
-                    float3 hlDir = normalize(_Stage8FogHeadlightDir.xyz);
                     float3 toHeadL = p - _Stage8FogHeadlightPosL.xyz;
                     float dL = length(toHeadL);
                     if (dL < 55.0)

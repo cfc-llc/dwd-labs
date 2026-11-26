@@ -159,15 +159,27 @@ Shader "Stage8F/Rock"
             blendW /= max(blendW.x + blendW.y + blendW.z, 1e-4);
 
             // Far/mid Navajo-DeChelly architectural cliff joint hairline (subtle albedo darkening ONLY, zero continuous normal groove)
-            float jWarpX = (Stage8ValueNoise(posWS.zy * 0.065 + float2(2.3, -1.7)) - 0.5) * 2.0;
-            float jWarpZ = (Stage8ValueNoise(posWS.xy * 0.065 + float2(-3.1, 4.4)) - 0.5) * 2.0;
-            float2 uvCxMac = float2((posWS.z + jWarpX) * 0.13, posWS.y * 0.024 + jWarpX * 0.08);
-            float2 uvCzMac = float2((posWS.x + jWarpZ) * 0.13, posWS.y * 0.024 + jWarpZ * 0.08);
-            float3 fisX = Stage8EvalRockFissures(uvCxMac, 311u);
-            float3 fisZ = Stage8EvalRockFissures(uvCzMac, 389u);
-            float jointCluster = smoothstep(0.24, 0.74, Stage8ValueNoise(posWS.xz * 0.045 + float2(1.9, -4.2)));
-            float jointW = wallMask * (0.30 + 0.70 * jointCluster);
-            float crackMask = saturate((fisX.x * blendW.x + fisZ.x * blendW.z) * jointW);
+            float crackMask = 0.0;
+            if (wallMask > 0.005)
+            {
+                float3 fisX = float3(0.0, 0.0, 0.0);
+                float3 fisZ = float3(0.0, 0.0, 0.0);
+                if (blendW.x > 0.02)
+                {
+                    float jWarpX = (Stage8ValueNoise(posWS.zy * 0.065 + float2(2.3, -1.7)) - 0.5) * 2.0;
+                    float2 uvCxMac = float2((posWS.z + jWarpX) * 0.13, posWS.y * 0.024 + jWarpX * 0.08);
+                    fisX = Stage8EvalRockFissures(uvCxMac, 311u);
+                }
+                if (blendW.z > 0.02)
+                {
+                    float jWarpZ = (Stage8ValueNoise(posWS.xy * 0.065 + float2(-3.1, 4.4)) - 0.5) * 2.0;
+                    float2 uvCzMac = float2((posWS.x + jWarpZ) * 0.13, posWS.y * 0.024 + jWarpZ * 0.08);
+                    fisZ = Stage8EvalRockFissures(uvCzMac, 389u);
+                }
+                float jointCluster = smoothstep(0.24, 0.74, Stage8ValueNoise(posWS.xz * 0.045 + float2(1.9, -4.2)));
+                float jointW = wallMask * (0.30 + 0.70 * jointCluster);
+                crackMask = saturate((fisX.x * blendW.x + fisZ.x * blendW.z) * jointW);
+            }
             float varnishN = Stage8ValueNoise(float2(dot(posWS.xz, float2(0.7, 0.7)) * 0.18, posWS.y * 0.028));
             float varnishMask = smoothstep(0.50, 0.85, varnishN) * wallMask * smoothstep(0.25, 0.88, hNorm);
 
@@ -372,6 +384,7 @@ Shader "Stage8F/Rock"
             #pragma multi_compile _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #pragma multi_compile _ _SCREEN_SPACE_OCCLUSION
             #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE
+            #pragma multi_compile _ _STAGE8_PLANAR_CLIP
             #pragma multi_compile_instancing
             ENDHLSL
         }

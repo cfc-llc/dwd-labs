@@ -74,8 +74,10 @@ float _Stage8UseNativeAgX;
 
 void Stage8ApplyPlanarClip(float3 posWS)
 {
-    if (_Stage8ClipEnabled > 0.5 && posWS.y < _Stage8ClipY)
+#ifdef _STAGE8_PLANAR_CLIP
+    if (posWS.y < _Stage8ClipY)
         discard;
+#endif
 }
 
 // Fast integer bit-hash [0..1] avoiding float sin aliasing artifacts across large terrain coords
@@ -556,6 +558,13 @@ void Stage8EvalGroundProximityDust(
     float aboveLake = smoothstep(_Stage8WaterLevelY + 0.07, _Stage8WaterLevelY + 0.50, groundH)
                     * smoothstep(_Stage8WaterLevelY + 0.03, _Stage8WaterLevelY + 0.35, posWS.y);
     float h = max(posWS.y - groundH, 0.0);
+    if (h >= maxHeight * 1.60 || aboveLake <= 0.001)
+    {
+        dustMask = 0.0;
+        dustCol = float3(0.0, 0.0, 0.0);
+        dustRough = 0.9;
+        return;
+    }
 
     float2 horiz = posWS.xz;
     float up = posWS.y;

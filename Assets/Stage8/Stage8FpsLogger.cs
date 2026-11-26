@@ -16,6 +16,7 @@ public class Stage8FpsLogger : MonoBehaviour
     string gpuName;
 
     float startWallTime;
+    double lastWallTime;
     float bucketElapsed = 0f;
     float flushTimer = 0f;
     float nextBucketEnd = 1f;
@@ -75,6 +76,7 @@ public class Stage8FpsLogger : MonoBehaviour
 
         gpuName = (SystemInfo.graphicsDeviceName ?? "Unknown").Replace(',', ' ').Replace('\n', ' ').Replace('\r', ' ');
         startWallTime = Time.realtimeSinceStartup;
+        lastWallTime = Time.realtimeSinceStartupAsDouble;
         initialized = true;
     }
 
@@ -82,10 +84,13 @@ public class Stage8FpsLogger : MonoBehaviour
     {
         if (!initialized || finalized) return;
 
-        float dt = Time.unscaledDeltaTime;
-        if (dt <= 1e-6f || dt > 1.0f) return;
+        double nowWall = Time.realtimeSinceStartupAsDouble;
+        double msD = (nowWall - lastWallTime) * 1000.0;
+        lastWallTime = nowWall;
+        if (msD <= 0.001 || msD >= 5000.0) return;
 
-        float ms = dt * 1000f;
+        float dt = (float)(msD * 0.001);
+        float ms = (float)msD;
         float elapsed = Time.realtimeSinceStartup - startWallTime;
 
         if (elapsed >= 0.5f)
