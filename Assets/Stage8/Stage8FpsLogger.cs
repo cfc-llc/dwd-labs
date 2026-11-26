@@ -137,10 +137,11 @@ public class Stage8FpsLogger : MonoBehaviour
         else if (viewer != null && viewer.flythroughActive)
             cam = "flythrough";
         int tanks = controller != null ? controller.stressTankCount : 1;
+        string res = $"{Screen.width}x{Screen.height}";
 
         bucketRows.Add(string.Format(CultureInfo.InvariantCulture,
-            "{0:F1},{1},{2},{3},{4},{5:F2},{6:F2},{7:F2},{8:F2}",
-            elapsed, weather, cam, tanks, n, avgFps, avgMs, p99Ms, low1Fps));
+            "{0:F1},{1},{2},{3},{4},{5},{6:F2},{7:F2},{8:F2},{9:F2}",
+            elapsed, res, weather, cam, tanks, n, avgFps, avgMs, p99Ms, low1Fps));
 
         bucketFrameMs.Clear();
         bucketElapsed = 0f;
@@ -177,7 +178,7 @@ public class Stage8FpsLogger : MonoBehaviour
             sb.AppendFormat(CultureInfo.InvariantCulture,
                 "# SUMMARY | status={0} | duration_s={1:F2} | total_frames={2} | avg_fps={3:F2} | low1_fps={4:F2} | p99_ms={5:F2} | min_fps={6:F2} | max_fps={7:F2}\n",
                 status, elapsed, total, avgFps, low1Fps, p99Ms, minFps, maxFps);
-            sb.Append("elapsed_s,weather,camera,tanks,frames_1s,avg_fps_1s,avg_ms_1s,p99_ms_1s,low1_fps_1s\n");
+            sb.Append("elapsed_s,resolution,weather,camera,tanks,frames_1s,avg_fps_1s,avg_ms_1s,p99_ms_1s,low1_fps_1s\n");
             for (int i = 0; i < bucketRows.Count; i++)
             {
                 sb.Append(bucketRows[i]).Append('\n');
