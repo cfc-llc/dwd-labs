@@ -20,6 +20,11 @@ Shader "Stage8F/Puddle"
             #pragma vertex Vert
             #pragma fragment Frag
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BLENDING
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BOX_PROJECTION
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_ATLAS
+            #pragma multi_compile_fragment _ REFLECTION_PROBE_ROTATION
             #pragma multi_compile_instancing
 
             #include "Assets/Stage8/Shaders/Stage8FCommon.hlsl"
@@ -152,7 +157,7 @@ Shader "Stage8F/Puddle"
                 float reflW = clamp(fresnelPhys * lerp(0.18, 0.78, midT) * lerp(0.78, 1.0, deepT), 0.0, 0.48);
 
                 float3 reflDir = reflect(-viewDir, wn);
-                float3 skyRefl = (float3)GlossyEnvironmentReflection((half3)reflDir, 0.055h, 1.0h) * lerp(0.38, 1.0, skyAO) * lerp(0.65, 1.0, rainOcc);
+                float3 skyRefl = (float3)GlossyEnvironmentReflection((half3)reflDir, posWS, 0.055h, 1.0h, screenUV, true) * lerp(0.38, 1.0, skyAO) * lerp(0.65, 1.0, rainOcc);
                 float ripTilt = dot(ripG, normalize(viewDir.xz + float2(1e-4, 0.0)));
                 float ripE = length(ripG);
                 skyRefl *= (1.0 + clamp(ripTilt * 1.15, -0.36, 0.55));

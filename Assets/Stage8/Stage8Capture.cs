@@ -120,7 +120,86 @@ public class Stage8Capture : MonoBehaviour
             File.WriteAllBytes(Path.Combine(outDir, $"Tjunction_{st}.png"), img.EncodeToPNG());
             DestroyImmediate(img);
         }
-        Debug.Log("[Stage8Capture] Curb closeup saved Tjunction_noon.png & Tjunction_rain.png");
+
+        if (ctrl.HeroSR71 != null)
+        {
+            float minY = float.MaxValue;
+            var filters = ctrl.HeroSR71.GetComponentsInChildren<MeshFilter>(true);
+            foreach (var mf in filters)
+            {
+                if (mf.sharedMesh == null) continue;
+                var m2w = mf.transform.localToWorldMatrix;
+                foreach (var v in mf.sharedMesh.vertices)
+                {
+                    float wy = m2w.MultiplyPoint3x4(v).y;
+                    if (wy < minY) minY = wy;
+                }
+            }
+            var lowPts = new List<Vector3>();
+            Vector3 lowCentroid = Vector3.zero;
+            if (minY < float.MaxValue)
+            {
+                foreach (var mf in filters)
+                {
+                    if (mf.sharedMesh == null) continue;
+                    var m2w = mf.transform.localToWorldMatrix;
+                    foreach (var v in mf.sharedMesh.vertices)
+                    {
+                        Vector3 wp = m2w.MultiplyPoint3x4(v);
+                        if (wp.y <= minY + 0.12f)
+                        {
+                            lowPts.Add(wp);
+                            lowCentroid += wp;
+                        }
+                    }
+                }
+            }
+            if (lowPts.Count > 0)
+            {
+                lowCentroid /= lowPts.Count;
+                Vector3 noseWheelPos = lowPts[0];
+                float bestDistSq = -1f;
+                foreach (var wp in lowPts)
+                {
+                    Vector2 d = new Vector2(wp.x - lowCentroid.x, wp.z - lowCentroid.z);
+                    if (d.sqrMagnitude > bestDistSq)
+                    {
+                        bestDistSq = d.sqrMagnitude;
+                        noseWheelPos = wp;
+                    }
+                }
+                Vector3 noseDir = new Vector3(noseWheelPos.x - lowCentroid.x, 0f, noseWheelPos.z - lowCentroid.z).normalized;
+                if (noseDir.sqrMagnitude < 1e-4f) noseDir = ctrl.HeroSR71.transform.forward;
+                Vector3 side = Vector3.Cross(Vector3.up, noseDir).normalized;
+
+                Vector3 wheelCamPos = noseWheelPos + side * 6.5f + Vector3.up * 0.95f;
+                Vector3 wheelLook = noseWheelPos + Vector3.up * 0.65f;
+                cam.fieldOfView = 40f;
+                foreach (var st in new[] { "noon", "rain" })
+                {
+                    ctrl.SetState(st);
+                    ctrl.SelectCamera(-1);
+                    cam.transform.SetPositionAndRotation(wheelCamPos, Quaternion.LookRotation((wheelLook - wheelCamPos).normalized, Vector3.up));
+                    for (int i = 0; i < 12; i++) yield return null;
+                    var wImg = CaptureCameraOrScreen(cam, width, height, ctrl);
+                    File.WriteAllBytes(Path.Combine(outDir, $"SR71_Wheel_{st}.png"), wImg.EncodeToPNG());
+                    DestroyImmediate(wImg);
+                }
+
+                Vector3 frontPos = noseWheelPos + noseDir * 11.5f + side * 2.5f + Vector3.up * 4.6f;
+                Vector3 frontLook = Vector3.Lerp(noseWheelPos, lowCentroid, 0.55f) + Vector3.up * 1.2f;
+                cam.fieldOfView = 44f;
+                ctrl.SetState("aurora");
+                ctrl.SelectCamera(-1);
+                cam.transform.SetPositionAndRotation(frontPos, Quaternion.LookRotation((frontLook - frontPos).normalized, Vector3.up));
+                for (int i = 0; i < 16; i++) yield return null;
+                var fImg = CaptureCameraOrScreen(cam, width, height, ctrl);
+                File.WriteAllBytes(Path.Combine(outDir, "SR71_FrontNight_aurora.png"), fImg.EncodeToPNG());
+                DestroyImmediate(fImg);
+            }
+        }
+
+        Debug.Log("[Stage8Capture] Curb closeup & SR-71 wheel/night diagnostics saved");
         IsCapturing = false;
 #if UNITY_EDITOR
         if (Application.isBatchMode) UnityEditor.EditorApplication.Exit(0);

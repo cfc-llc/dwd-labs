@@ -90,7 +90,7 @@ Shader "Stage8F/Tank"
 
             float tankDustMask, tankDustRough;
             float3 tankDustCol;
-            Stage8EvalGroundProximityDust(posWS, wn, _Stage8Wetness, 1.8, 0.72, tankDustMask, tankDustCol, tankDustRough);
+            Stage8EvalGroundProximityDust(posWS, wn, _Stage8Wetness, 1.35, 0.52, tankDustMask, tankDustCol, tankDustRough);
 
             float metallic = saturate(_Metallic + edgeWear * 0.22 * _Stage8OptSeamBevel * (1.0 - tankDustMask));
             float rough = clamp(_Roughness + (patS - 0.65) * 0.12 - edgeWear * 0.08, 0.22, 0.94);
@@ -145,6 +145,10 @@ Shader "Stage8F/Tank"
             #pragma multi_compile _ _ADDITIONAL_LIGHTS
             #pragma multi_compile _ _ADDITIONAL_LIGHT_SHADOWS
             #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BLENDING
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BOX_PROJECTION
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_ATLAS
+            #pragma multi_compile_fragment _ REFLECTION_PROBE_ROTATION
             #pragma multi_compile _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #pragma multi_compile _ _SCREEN_SPACE_OCCLUSION
             #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE

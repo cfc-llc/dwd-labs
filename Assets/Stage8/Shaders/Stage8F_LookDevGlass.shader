@@ -23,6 +23,10 @@ Shader "Stage8F/LookDevGlass"
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile _ _ADDITIONAL_LIGHTS
             #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BLENDING
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BOX_PROJECTION
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_ATLAS
+            #pragma multi_compile_fragment _ REFLECTION_PROBE_ROTATION
             #pragma multi_compile_instancing
 
             #include "Assets/Stage8/Shaders/Stage8FCommon.hlsl"
@@ -216,7 +220,8 @@ Shader "Stage8F/LookDevGlass"
                 float screenWeight = edgeW * forwardMask;
 
                 float3 sceneCol = SampleSceneColor(clamp(projUV, float2(0.002, 0.002), float2(0.998, 0.998)));
-                float3 iblCol = (float3)GlossyEnvironmentReflection((half3)exitDirWS, 0.012h, 1.0h) * lerp(1.0, 0.58, _Stage8MesopicFactor);
+                float3 exitPosWS = centerWS + exitPosRelWS;
+                float3 iblCol = (float3)GlossyEnvironmentReflection((half3)exitDirWS, exitPosWS, 0.012h, 1.0h, baseScreenUV, true) * lerp(1.0, 0.58, _Stage8MesopicFactor);
 
                 // Direct sun forward transmission glow along exit ray when near sun axis
                 Light mainLight = GetMainLight();
@@ -284,7 +289,7 @@ Shader "Stage8F/LookDevGlass"
                     float3 refrCol = float3(colR, colG, colB);
 
                     // Internal back-face Fresnel reflection adds genuine double-image jewel depth inside crystal facets
-                    float3 intRefl = (float3)GlossyEnvironmentReflection((half3)intDirG, 0.025h, 1.0h) * nightIblScale;
+                    float3 intRefl = (float3)GlossyEnvironmentReflection((half3)intDirG, posWS, 0.025h, 1.0h, screenUV, true) * nightIblScale;
                     refrCol = lerp(refrCol, intRefl * 0.92, fIntG * 0.65 * (1.0 - tirG * 0.5));
 
                     // Beer-Lambert optical thickness absorption through crystal body
@@ -299,7 +304,7 @@ Shader "Stage8F/LookDevGlass"
                 float fresnel = f0 + (1.0 - f0) * pow(1.0 - NoV, 5.0);
 
                 float3 reflDir = reflect(-viewDir, litN);
-                half3 envCol = GlossyEnvironmentReflection((half3)reflDir, (half)lerp(0.018, 0.008, beadMask), 1.0h) * (half)nightIblScale;
+                half3 envCol = GlossyEnvironmentReflection((half3)reflDir, posWS, (half)lerp(0.018, 0.008, beadMask), 1.0h, screenUV, true) * (half)nightIblScale;
 
                 float4 shadowCoord = TransformWorldToShadowCoord(posWS);
                 Light mainLight = GetMainLight(shadowCoord, posWS, half4(1, 1, 1, 1));

@@ -131,7 +131,7 @@ Shader "Stage8F/SR71"
             {
                 float srDustMask, srDustRough;
                 float3 srDustCol;
-                Stage8EvalGroundProximityDust(posWS, wn, _Stage8Wetness, 1.9, 0.62, srDustMask, srDustCol, srDustRough);
+                Stage8EvalGroundProximityDust(posWS, wn, _Stage8Wetness, 0.85, 0.36, srDustMask, srDustCol, srDustRough);
                 albedo = lerp(albedo, srDustCol, srDustMask);
                 rough = lerp(rough, srDustRough, srDustMask);
                 srMetallic *= (1.0 - srDustMask * 0.85);
@@ -139,10 +139,11 @@ Shader "Stage8F/SR71"
             }
 
             float3 em = _EmissionColor.rgb * _EmissionEnergy;
+            half srSpecScale = (half)lerp(0.42, 1.0, _Stage8Wetness);
             return half4(Stage8EvaluateLitPBR(
                 posWS, litN, viewDir, shadowCoord, screenUV,
                 (half3)albedo, (half)srMetallic, (half)rough, 1.0h,
-                (half)clearCoat, 0.985h, (half3)em, 0.0h), 1.0h);
+                (half)clearCoat, 0.985h, (half3)em, 0.0h, srSpecScale), 1.0h);
         }
         ENDHLSL
 
@@ -158,6 +159,10 @@ Shader "Stage8F/SR71"
             #pragma multi_compile _ _ADDITIONAL_LIGHTS
             #pragma multi_compile _ _ADDITIONAL_LIGHT_SHADOWS
             #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BLENDING
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_BOX_PROJECTION
+            #pragma multi_compile_fragment _ _REFLECTION_PROBE_ATLAS
+            #pragma multi_compile_fragment _ REFLECTION_PROBE_ROTATION
             #pragma multi_compile _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #pragma multi_compile _ _SCREEN_SPACE_OCCLUSION
             #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE

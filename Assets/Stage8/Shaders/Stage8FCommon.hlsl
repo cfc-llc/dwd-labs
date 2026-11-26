@@ -562,19 +562,23 @@ void Stage8EvalGroundProximityDust(
     float nLo = Stage8ValueNoise(horiz * 0.34 + float2(up * 0.28, 1.7));
     float nMd = Stage8ValueNoise(horiz * 1.18 - float2(up * 0.85 + 3.1, 4.9));
     float nHi = Stage8ValueNoise(horiz * 3.85 + float2(up * 2.40, -2.3));
+    float nFine = Stage8ValueNoise(horiz * 8.5 + float2(up * 10.5, -4.3));
     float nClump = Stage8Fbm3(horiz * 0.55 + float2(up * 0.42 - 2.1, 3.7));
 
     float localReach = maxHeight * lerp(0.42, 1.55, nLo * 0.62 + nClump * 0.38);
     float t = saturate(h / max(localReach, 0.15));
-    float heightCurve = pow(1.0 - t, 1.70);
+    float heightCurve = pow(1.0 - t, 2.25);
 
-    float concVar = lerp(0.38, 1.22, smoothstep(0.16, 0.84, nClump * 0.50 + nMd * 0.32 + nHi * 0.18));
-    float baseContact = smoothstep(0.28, 0.0, t) * lerp(0.32, 0.65, nMd);
-    float upCatch = lerp(0.74, 1.18, smoothstep(-0.35, 0.65, wn.y));
+    float concVar = lerp(0.08, 1.18, smoothstep(0.18, 0.86, nClump * 0.36 + nMd * 0.28 + nHi * 0.20 + nFine * 0.16));
+    float baseContact = smoothstep(0.24, 0.0, t) * lerp(0.16, 0.62, nMd * 0.55 + nFine * 0.45);
+    float contactBand = smoothstep(0.24, 0.0, h);
+    float upCatch = lerp(lerp(0.28, 0.82, contactBand), 1.15, smoothstep(-0.15, 0.65, wn.y));
 
     dustMask = saturate(heightCurve * max(concVar, baseContact) * upCatch * aboveLake * maxStrength);
-    float3 dryDustCol = float3(0.56, 0.175, 0.052) * lerp(0.84, 1.16, nHi * 0.6 + nMd * 0.4);
-    float3 wetMudCol = float3(0.125, 0.042, 0.016) * lerp(0.80, 1.18, nHi * 0.6 + nMd * 0.4);
+    float3 thinDryCol = float3(0.32, 0.135, 0.058);
+    float3 thickDryCol = float3(0.56, 0.175, 0.052);
+    float3 dryDustCol = lerp(thinDryCol, thickDryCol, smoothstep(0.15, 0.65, dustMask)) * lerp(0.84, 1.16, nHi * 0.55 + nFine * 0.45);
+    float3 wetMudCol = float3(0.125, 0.042, 0.016) * lerp(0.80, 1.18, nHi * 0.55 + nFine * 0.45);
     dustCol = lerp(dryDustCol, wetMudCol, saturate(localWet));
     dustRough = lerp(0.92, 0.44, saturate(localWet));
 }
@@ -699,9 +703,9 @@ half3 Stage8EvaluateLitPBR(
     InitializeBRDFData(albedo, metallic, half3(0, 0, 0), smoothness, alpha, brdfData);
 
     // Calibrate non-metal F0 / grazing Fresnel (matches Godot dielectric SPECULAR=0.08..0.14 to avoid silvery wash at grazing night angles)
-    if (metallic < 0.05h && dielectricSpecScale < 0.99h)
+    if (metallic < 0.25h && dielectricSpecScale < 0.99h)
     {
-        half ds = saturate(dielectricSpecScale);
+        half ds = lerp(saturate(dielectricSpecScale), 1.0h, smoothstep(0.05h, 0.25h, metallic));
         brdfData.specular *= ds;
         brdfData.grazingTerm = lerp(brdfData.specular.r, brdfData.grazingTerm, ds);
     }
