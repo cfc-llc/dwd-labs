@@ -33,7 +33,8 @@ public class Stage8Viewer : MonoBehaviour
                 string.Equals(a, "-stage8LightningShowcase", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(a, "-stage8Walkaround", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(a, "-stage8DiagR7", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(a, "-stage8Sr71Closeup", StringComparison.OrdinalIgnoreCase))
+                string.Equals(a, "-stage8Sr71Closeup", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(a, "-stage8CurbCloseup", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -67,6 +68,12 @@ public class Stage8Viewer : MonoBehaviour
             Screen.SetResolution(w, h, FullScreenMode.Windowed);
         }
         if (!controller) controller = FindFirstObjectByType<Stage8Controller>();
+        if (!Application.isBatchMode && !Stage8Capture.IsCapturing && !HasAutomatedCliArgs())
+        {
+            var logger = GetComponent<Stage8FpsLogger>();
+            if (logger == null) logger = gameObject.AddComponent<Stage8FpsLogger>();
+            logger.Initialize(controller, this);
+        }
         if (controller != null && controller.freeCamera != null && controller.presetCameras != null && controller.presetCameras.Length > 0 && controller.presetCameras[0] != null)
         {
             var t0 = controller.presetCameras[0].transform;
