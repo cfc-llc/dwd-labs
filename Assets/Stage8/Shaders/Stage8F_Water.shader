@@ -130,8 +130,7 @@ Shader "Stage8F/Water"
                 float swellAmp = lerp(0.046, 0.034, isRainV);
                 swellAmp = lerp(swellAmp, 0.032, isAuroraV) * _WaveScale;
 
-                float radial = saturate(1.0 - length(wp.xz - float2(-11.0, -6.7)) / 36.0);
-                float rimFactor = smoothstep(0.0, 0.32, radial * saturate(1.0 - input.uv1.z));
+                float rimFactor = smoothstep(0.0, 0.85, saturate(input.uv1.x) * saturate(1.0 - input.uv1.z));
                 float w1 = sin(wp.x * 0.29 - wp.z * 0.21 + t * 0.90) * 0.45;
                 float w2 = cos(wp.x * 0.48 + wp.z * 0.40 - t * 0.72) * 0.28;
                 float w3 = sin(wp.x * 0.85 - wp.z * 0.74 + t * 1.25) * 0.17;

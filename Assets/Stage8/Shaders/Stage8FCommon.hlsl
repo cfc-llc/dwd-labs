@@ -37,10 +37,9 @@ float _Stage8OptHeavyAtmos;
 float3 _Stage8ActiveCamPos;
 float3 _Stage8SkyBreakDir;
 float _Stage8CloudCoverage;
-float _Stage8CloudBreakStrength;
-float4 _Stage8CloudBreakCenterXZ;
+float _Stage8WaterLevelY;
+float4 _Stage8LakeCenterRadius;
 float _Stage8SunSpecularScale;
-float3 _Stage8TankBasePosWS;
 float3 _Stage8RainDirWorld;
 float _Stage8PuddleTime;
 float _Stage8MicroNormalStrength;
@@ -554,7 +553,8 @@ void Stage8EvalGroundProximityDust(
     out float dustRough)
 {
     float groundH = Stage8SampleGroundHeight(posWS);
-    float aboveLake = smoothstep(-1.58, -1.15, groundH) * smoothstep(-1.62, -1.30, posWS.y);
+    float aboveLake = smoothstep(_Stage8WaterLevelY + 0.07, _Stage8WaterLevelY + 0.50, groundH)
+                    * smoothstep(_Stage8WaterLevelY + 0.03, _Stage8WaterLevelY + 0.35, posWS.y);
     float h = max(posWS.y - groundH, 0.0);
 
     float2 horiz = posWS.xz;
@@ -579,7 +579,7 @@ void Stage8EvalGroundProximityDust(
     dustRough = lerp(0.92, 0.44, saturate(localWet));
 }
 
-// Soft analytical cloud canopy shadow transmittance (replaces hard binary alphatest cutout cloud shadows)
+// Soft analytical cloud canopy shadow transmittance (procedural FBM only, zero coordinate hardcodes)
 half Stage8SampleCloudShadowTransmittance(float3 posWS, float3 sunDir)
 {
     float cov = _Stage8CloudCoverage;
@@ -592,20 +592,10 @@ half Stage8SampleCloudShadowTransmittance(float3 posWS, float3 sunDir)
     float raw = Stage8Fbm3(p + (warp - 0.5) * 1.45);
     float cloudVal = saturate((raw - 0.30) / 0.42);
 
-    if (_Stage8CloudBreakStrength > 0.01)
+    if (cov > 0.50)
     {
-        float distB = length(hitXZ - _Stage8CloudBreakCenterXZ.xy);
-        float edgeNoise = (Stage8Fbm3(p * 1.8 + float2(9.2, -3.4)) - 0.5) * 0.70;
-        float breakR = max(_Stage8CloudBreakCenterXZ.z, 125.0);
-        float radial = smoothstep(breakR * 1.15, breakR * 0.25, distB + edgeNoise * breakR * 0.65);
-        float gapRays = smoothstep(0.25, 0.78, Stage8Fbm3(p * 2.9 - float2(4.1, 6.7)));
-        cloudVal -= _Stage8CloudBreakStrength * radial * lerp(0.32, 0.92, gapRays);
-    }
-    else if (cov < 0.35)
-    {
-        float distOasisSun = length(hitXZ - float2(302.0, -122.0));
-        float noonClear = smoothstep(260.0, 120.0, distOasisSun);
-        cloudVal -= noonClear * 0.65;
+        float gapRays = smoothstep(0.28, 0.80, Stage8Fbm3(p * 2.1 - float2(4.1, 6.7)));
+        cloudVal -= gapRays * 0.28 * saturate((cov - 0.50) * 2.0);
     }
 
     float thresh = 1.0 - clamp(cov, 0.0, 0.98);
@@ -743,15 +733,6 @@ half3 Stage8EvaluateLitPBR(
         inputData.normalWS,
         inputData.viewDirectionWS,
         inputData.normalizedScreenSpaceUV);
-
-    // Physical Noon Monument Valley warm terracotta desert-floor bounce (supplements single-bounce SCGI; zero in rain/aurora)
-    float noonBounceMask = (1.0 - saturate(_Stage8Wetness)) * (1.0 - saturate(_Stage8MesopicFactor * 2.5));
-    if (noonBounceMask > 0.01)
-    {
-        float bounceFacing = lerp(0.70, 1.12, saturate(1.0 - max(inputData.normalWS.y, 0.0) * 0.55));
-        half3 desertBounceIrr = half3(0.068h, 0.024h, 0.016h) * (half)(noonBounceMask * aoFactor.indirectAmbientOcclusion * bounceFacing);
-        lightingData.giColor += brdfData.diffuse * desertBounceIrr;
-    }
 
     #if defined(_LIGHT_LAYERS)
     uint meshRenderingLayers = GetMeshRenderingLayer();

@@ -30,11 +30,6 @@ Shader "Stage8F/Puddle"
                 float4 _Tint;
             CBUFFER_END
 
-            TEXTURE2D(_Stage8PlanarReflTex);
-            SAMPLER(sampler_Stage8PlanarReflTex);
-            float4x4 _Stage8PlanarVP;
-            float _Stage8PlanarValid;
-
             struct Attributes
             {
                 float4 positionOS : POSITION;
@@ -88,30 +83,6 @@ Shader "Stage8F/Puddle"
                 return totalG;
             }
 
-            float3 EvalOvercastSkyRefl(float3 rdir, float rainOcc, float3 skyAmb)
-            {
-                float3 rn = SafeNormalize(rdir);
-                float ry = saturate(rn.y);
-                float2 cuv = rn.xz / (ry + 0.28);
-                float cl = Stage8ValueNoise(cuv * 1.45 + float2(2.3, -1.7)) * 0.65 + Stage8ValueNoise(cuv * 3.1 - float2(4.1, 3.2)) * 0.35;
-                float3 darkCloud = float3(0.045, 0.056, 0.072);
-                float3 brightGap = float3(0.24, 0.28, 0.34);
-                float3 cloudCol = lerp(darkCloud, brightGap, smoothstep(0.30, 0.70, cl));
-
-                float3 bdir = SafeNormalize(_Stage8SkyBreakDir);
-                float bdot = max(dot(rn, bdir), 0.0);
-                float breakGlow = pow(bdot, 10.0) * 0.16 + pow(bdot, 3.5) * 0.05;
-                cloudCol += float3(0.85, 0.90, 0.96) * breakGlow * smoothstep(0.03, 0.20, ry);
-
-                float3 canopyDark = float3(0.042, 0.050, 0.056);
-                float skyOpen = smoothstep(0.04, 0.22, ry);
-                float3 col = lerp(canopyDark, cloudCol, skyOpen);
-                float treeSide = smoothstep(-0.1, 0.65, rn.x) * (1.0 - smoothstep(0.05, 0.28, ry));
-                col *= lerp(1.0, 0.68, treeSide);
-                float ambScale = clamp(dot(skyAmb, float3(0.33, 0.33, 0.34)) / 0.18, 0.75, 1.45);
-                return col * ambScale * lerp(0.55, 1.0, rainOcc);
-            }
-
             Varyings Vert(Attributes input)
             {
                 Varyings o;
@@ -156,7 +127,8 @@ Shader "Stage8F/Puddle"
                 float midT = smoothstep(0.008, 0.048, waterDepth);
                 float deepT = smoothstep(0.032, 0.115, waterDepth);
 
-                float rainOcc = 1.0 - Stage8SampleRainShelter(posWS);
+                float rainOcc, skyAO;
+                Stage8SampleRainOccAndSkyAO(posWS, rainOcc, skyAO);
                 float t = (_Stage8RainMotionActive < 0.5) ? 4.35 : _Stage8RippleTime;
                 float2 ripG = 0.0;
                 if (_Stage8RainIntensity > 0.02 && rainOcc > 0.25 && camDist < 56.0)
@@ -174,14 +146,13 @@ Shader "Stage8F/Puddle"
                 float3 depthScatter = float3(0.001, 0.002, 0.003) * (1.0 - transmittance);
                 float3 refractedBed = bedRaw * lerp(0.84, 0.62, shallowT) * transmittance + depthScatter;
 
-                // True dielectric glass Fresnel + silver overcast sky reflection matched to Godot v13r1301
+                // True dielectric water Fresnel + real environment cubemap reflection attenuated by overhead sky AO & rain occlusion
                 float cosV = saturate(dot(wn, viewDir));
                 float fresnelPhys = 0.020 + 0.980 * pow(1.0 - cosV, 4.4);
                 float reflW = clamp(fresnelPhys * lerp(0.18, 0.78, midT) * lerp(0.78, 1.0, deepT), 0.0, 0.48);
 
-                float3 skyAmb = SampleSH(float3(0.0, 1.0, 0.0));
                 float3 reflDir = reflect(-viewDir, wn);
-                float3 skyRefl = EvalOvercastSkyRefl(reflDir, rainOcc, skyAmb);
+                float3 skyRefl = (float3)GlossyEnvironmentReflection((half3)reflDir, 0.055h, 1.0h) * lerp(0.38, 1.0, skyAO) * lerp(0.65, 1.0, rainOcc);
                 float ripTilt = dot(ripG, normalize(viewDir.xz + float2(1e-4, 0.0)));
                 float ripE = length(ripG);
                 skyRefl *= (1.0 + clamp(ripTilt * 1.15, -0.36, 0.55));

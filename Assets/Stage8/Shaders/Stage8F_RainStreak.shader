@@ -71,7 +71,7 @@ Shader "Stage8F/RainStreak"
                 float hFade = exp(-uC * uC * 2.4) * edgeAA;
                 float vFade = pow(smoothstep(0.0, 0.65, i.uv.y), 0.75) * (1.0 - smoothstep(0.78, 1.0, i.uv.y));
                 float shimmer = 0.80 + 0.20 * sin(i.uv.y * 12.0 + i.posWS.x * 0.21 + i.posWS.z * 0.37 + _Stage8RainFlowTime * 16.0);
-                float groundFade = smoothstep(-2.1, -1.45, i.posWS.y);
+                float groundFade = smoothstep(_Stage8WaterLevelY - 0.45, _Stage8WaterLevelY + 0.20, i.posWS.y);
 
                 float3 viewVec = GetCameraPositionWS() - i.posWS;
                 float camDist = length(viewVec);

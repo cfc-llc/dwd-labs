@@ -107,7 +107,7 @@ public static class Stage8FVerification
         {
             var go = GameObject.Find(lm);
             Assert(go != null, $"Landmark exists: {lm}");
-            Vector3 expPos = landmarks[lm] + Vector3.up * Stage8FBuilder.GetLandmarkLiftY(lm);
+            Vector3 expPos = landmarks[lm];
             float errMm = Vector3.Distance(go.transform.position, expPos) * 1000f;
             Assert(errMm < 1.0f, $"Landmark alignment {lm}: err={errMm:0.####} mm < 1.0 mm");
         }
@@ -123,6 +123,8 @@ public static class Stage8FVerification
         Assert(ctrl.lightningShader != null && ctrl.lightningShader.name == "Stage8F/Lightning", "Stage8Controller lightningShader wired to Stage8F/Lightning");
         Assert(ctrl.sceneData.puddles.Length == 3, $"3 curated LowPoly puddles (count={ctrl.sceneData.puddles.Length})");
         Assert(ctrl.sceneData.stressTankMatrices.Length == 499, $"499 stress tank slots (500 total) (count={ctrl.sceneData.stressTankMatrices.Length})");
+        Assert(ctrl.sceneData.rainOccRect.z > 0f && ctrl.sceneData.terrainHeightRect.z > 0f, "Dynamic rainOccRect and terrainHeightRect populated");
+        Assert(ctrl.sceneData.sr71MaterialBindings != null && ctrl.sceneData.sr71MaterialBindings.Length >= 8, "SR-71 material bindings baked from GLB");
         Assert(ctrl.presetCameras != null && ctrl.presetCameras.Length == 5 && ctrl.presetCameras.All(c => c != null), "V1..V5 physical cameras present");
 
         Assert(ctrl.postVolume != null && ctrl.postVolume.sharedProfile != null &&

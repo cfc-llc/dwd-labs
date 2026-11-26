@@ -21,6 +21,8 @@ public class Stage8DynamicFX : MonoBehaviour
     ParticleSystem emberPs;
     Texture2D texSmokeAtlas;
     float fxTime = 0f;
+    float waterLevelY = -1.65f;
+    Vector4 playfieldBoundsXZ = new Vector4(-110f, 110f, -110f, 110f);
 
     class BoltSlot
     {
@@ -97,8 +99,22 @@ public class Stage8DynamicFX : MonoBehaviour
         public bool isCg;
     }
 
-    public void Initialize(GameObject heroSr71, Shader sr71Shader, Shader fireSmokeShader, Shader lightningShader)
+    static void SetLayerRecursively(GameObject go, int layer)
     {
+        if (go == null) return;
+        go.layer = layer;
+        for (int i = 0; i < go.transform.childCount; i++)
+            SetLayerRecursively(go.transform.GetChild(i).gameObject, layer);
+    }
+
+    public void Initialize(GameObject heroSr71, Stage8FSceneData sceneData, Shader sr71Shader, Shader fireSmokeShader, Shader lightningShader)
+    {
+        if (sceneData != null)
+        {
+            waterLevelY = sceneData.waterLevelY;
+            if (sceneData.playfieldBoundsXZ.y > sceneData.playfieldBoundsXZ.x)
+                playfieldBoundsXZ = sceneData.playfieldBoundsXZ;
+        }
         BuildEngineFire(heroSr71, sr71Shader, fireSmokeShader);
         BuildLightningPool(lightningShader);
     }
@@ -109,9 +125,38 @@ public class Stage8DynamicFX : MonoBehaviour
 
         FireRoot = new GameObject("SR71_EngineFire");
         FireRoot.transform.SetParent(sr71.transform, false);
-        // Starboard (aircraft right side, glTFast X flipped) mid-aft upper nacelle casing breach (NOT exhaust tailpipe)
-        FireRoot.transform.localPosition = new Vector3(3.92f, 3.05f, -6.2f);
+        // Locate starboard nacelle mid-aft upper casing breach directly from instantiated mesh geometry
+        float minX = float.MaxValue, maxX = float.MinValue;
+        float minZ = float.MaxValue, maxZ = float.MinValue;
+        float maxY = float.MinValue;
+        var rootInv = sr71.transform.worldToLocalMatrix;
+        var filters = sr71.GetComponentsInChildren<MeshFilter>(true);
+        foreach (bool nacelleOnly in new[] { true, false })
+        {
+            foreach (var mf in filters)
+            {
+                if (mf.sharedMesh == null) continue;
+                if (nacelleOnly && mf.name.IndexOf("Nacelle", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                var m2r = rootInv * mf.transform.localToWorldMatrix;
+                foreach (var v in mf.sharedMesh.vertices)
+                {
+                    Vector3 lv = m2r.MultiplyPoint3x4(v);
+                    if (lv.x <= 2.2f || lv.x >= 5.5f || lv.y <= 1.3f) continue;
+                    if (lv.x < minX) minX = lv.x;
+                    if (lv.x > maxX) maxX = lv.x;
+                    if (lv.y > maxY) maxY = lv.y;
+                    if (lv.z < minZ) minZ = lv.z;
+                    if (lv.z > maxZ) maxZ = lv.z;
+                }
+            }
+            if (maxX > minX) break;
+        }
+        Vector3 breachLocal = maxX > minX
+            ? new Vector3(0.5f * (minX + maxX), maxY - 0.16f, Mathf.Lerp(minZ, maxZ, 0.48f))
+            : new Vector3(3.8f, 3.0f, -5.8f);
+        FireRoot.transform.localPosition = breachLocal;
         FireRoot.transform.localRotation = Quaternion.identity;
+        Debug.Log($"[Stage8] EngineFire breach local anchor={breachLocal}");
 
         // 1) Scorched molten nacelle hull breach
         var breachGo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
@@ -244,6 +289,7 @@ public class Stage8DynamicFX : MonoBehaviour
         var ual = flGo.AddComponent<UniversalAdditionalLightData>();
         ual.usePipelineSettings = false;
         ual.additionalLightsShadowResolutionTier = 0; // Low (256) keeps 2048 atlas roomy
+        SetLayerRecursively(FireRoot, Stage8Layers.FX);
     }
 
     Texture2D BuildSmokeAtlasTex()
@@ -452,6 +498,7 @@ public class Stage8DynamicFX : MonoBehaviour
             ual.additionalLightsShadowResolutionTier = 0;
             slots.Add(s);
         }
+        SetLayerRecursively(root, Stage8Layers.FX);
     }
 
     class BoltRng
@@ -478,21 +525,16 @@ public class Stage8DynamicFX : MonoBehaviour
 
     static Vector3 ToUnity(Vector3 g) => new Vector3(g.x, g.y, -g.z);
 
-    static float SampleGroundY(float x, float z)
+    float SampleGroundY(float x, float z)
     {
-        float bestY = -1.65f;
-        var hits = Physics.RaycastAll(new Vector3(x, 400f, z), Vector3.down, 800f, ~0, QueryTriggerInteraction.Ignore);
+        float bestY = waterLevelY;
+        var hits = Physics.RaycastAll(new Vector3(x, 400f, z), Vector3.down, 800f, Stage8Layers.SolidWorldMask, QueryTriggerInteraction.Ignore);
         for (int i = 0; i < hits.Length; i++)
         {
-            var c = hits[i].collider;
-            if (c == null) continue;
-            string n = c.name;
-            if (n.Contains("Rain") || n.Contains("Fog") || n.Contains("Water") || n.Contains("Puddle") ||
-                n.Contains("Sky") || n.Contains("Aurora") || n.Contains("Fire") || n.Contains("Smoke"))
-                continue;
+            if (hits[i].collider == null) continue;
             bestY = Mathf.Max(bestY, hits[i].point.y);
         }
-        return Mathf.Max(bestY, -1.65f);
+        return Mathf.Max(bestY, waterLevelY);
     }
 
     static List<Vector3> SubdividePath(Vector3 p0, Vector3 p1, float jitter, BoltRng rng, int gen)
@@ -594,8 +636,8 @@ public class Stage8DynamicFX : MonoBehaviour
         float jitter;
         if (isCg)
         {
-            float sx = deterministicSeed != 0 ? fixedCgXzGodot.x : rng.RangeF(-112f, 112f);
-            float sz = deterministicSeed != 0 ? fixedCgXzGodot.y : rng.RangeF(-155f, 82f);
+            float sx = deterministicSeed != 0 ? fixedCgXzGodot.x : rng.RangeF(playfieldBoundsXZ.x, playfieldBoundsXZ.y);
+            float sz = deterministicSeed != 0 ? fixedCgXzGodot.y : rng.RangeF(-playfieldBoundsXZ.w, -playfieldBoundsXZ.z);
             float gy = SampleGroundY(sx, -sz);
             pEnd = new Vector3(sx, gy, sz);
             pStart = new Vector3(
@@ -614,9 +656,9 @@ public class Stage8DynamicFX : MonoBehaviour
             else
             {
                 pStart = new Vector3(
-                    rng.RangeF(-115f, 85f),
+                    rng.RangeF(playfieldBoundsXZ.x, playfieldBoundsXZ.y),
                     rng.RangeF(90f, 145f),
-                    rng.RangeF(-165f, 35f));
+                    rng.RangeF(-playfieldBoundsXZ.w, -playfieldBoundsXZ.z));
                 float ang = rng.RangeF(0f, Mathf.PI * 2f);
                 float dist = rng.RangeF(80f, 155f);
                 pEnd = pStart + new Vector3(Mathf.Cos(ang) * dist, rng.RangeF(-28f, 24f), Mathf.Sin(ang) * dist);

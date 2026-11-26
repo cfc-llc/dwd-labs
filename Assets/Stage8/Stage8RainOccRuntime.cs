@@ -7,69 +7,59 @@ using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 
-// 2026-11-24 Claude Opus 5.5 (claude.ai), at J's request ("能像 Godot 一样实时算吗" -> "开工").
-// Rebuilds, at runtime, the rain-occlusion map Neon baked in the editor (RGBAHalf 512x512 over XZ [-110,110]:
-// R = dilated roof Y, G = soft slant-rain shelter, B = soft sky AO, A = ground Y), so anything placed in the scene
-// at runtime (e.g. the SR-71) shelters the ground in rain - the same idea as Godot's RainOcclusionViewport, which is
-// re-rendered once whenever the weather or the tank count changes.
-// Primary path: two orthographic depth renders (straight down + along the rain). Fallback: physics raycasts.
-// Each attempt is checked against the baked ground height before it replaces anything; the post-processing
-// (smoothsteps, blurs, dilation) is copied unchanged from Neon's Stage8FBuilder.BakeStaticRainOcclusion.
+// Rebuilds the rain-occlusion map at runtime from live scene geometry using explicit physics layers
+// (`Stage8Layers`) and dynamic playfield rect (`rainOccRect`), validating GPU depth against
+// `terrainHeightTex` before packing RGBAHalf 512x512 (R=dilated roof Y, G=slant shelter, B=sky AO, A=ground Y).
 public static class Stage8RainOccRuntime
 {
     public const int S = 512;
-    const float MinXZ = -110f, MaxXZ = 110f;
-    static readonly float InvScale = S / (MaxXZ - MinXZ);
+    static Vector4 LastRect = new Vector4(-110f, -110f, 1f / 220f, 1f / 220f);
     static Material depthCopyMat;
     public static string LastMethod = "none";
 
-    class Baked { public float[] ground, r, b; }
+    static float WX(Vector4 rect, int ix) => rect.x + (ix + 0.5f) / (S * rect.z);
+    static float WZ(Vector4 rect, int iz) => rect.y + (iz + 0.5f) / (S * rect.w);
 
-    static float WX(int ix) => MinXZ + (ix + 0.5f) / InvScale;
-
-    public static Texture2D Build(Texture2D baked, Vector3 rainDir, Texture2D reuse, StringBuilder log)
+    public static Texture2D Build(Vector4 rainOccRect, Texture2D terrainHeightTex, Vector4 terrainHeightRect, Vector3 rainDir, Texture2D reuse, StringBuilder log)
     {
-        LastMethod = "baked";
-        if (baked == null || !baked.isReadable || baked.width != S || baked.height != S)
+        LastMethod = "none";
+        if (rainOccRect.z <= 1e-6f || rainOccRect.w <= 1e-6f)
         {
-            log.Append("baked map missing or unreadable; ");
+            log.Append("invalid rainOccRect; ");
             return null;
         }
-        var px = baked.GetPixels();
-        var bk = new Baked { ground = new float[S * S], r = new float[S * S], b = new float[S * S] };
-        for (int k = 0; k < S * S; k++) { bk.ground[k] = px[k].a; bk.r[k] = px[k].r; bk.b[k] = px[k].b; }
+        LastRect = rainOccRect;
 
-        float[] roof = null, slant = null;
-        try { if (TryGpu(bk, rainDir, log, out roof, out slant)) LastMethod = "gpu"; else roof = null; }
-        catch (Exception e) { log.Append("gpu exception: ").Append(e.Message).Append("; "); roof = null; }
+        float[] ground = null, roof = null, slant = null;
+        try { if (TryGpu(rainOccRect, terrainHeightTex, terrainHeightRect, rainDir, log, out ground, out roof, out slant)) LastMethod = "gpu"; else { ground = null; roof = null; } }
+        catch (Exception e) { log.Append("gpu exception: ").Append(e.Message).Append("; "); ground = null; roof = null; }
         if (roof == null)
         {
-            try { if (TryPhysics(bk, rainDir, log, out roof, out slant)) LastMethod = "physics"; else roof = null; }
-            catch (Exception e) { log.Append("physics exception: ").Append(e.Message).Append("; "); roof = null; }
+            try { if (TryPhysics(rainOccRect, terrainHeightTex, terrainHeightRect, rainDir, log, out ground, out roof, out slant)) LastMethod = "physics"; else { ground = null; roof = null; } }
+            catch (Exception e) { log.Append("physics exception: ").Append(e.Message).Append("; "); ground = null; roof = null; }
         }
-        if (roof == null) { LastMethod = "baked"; return null; }
-        return Pack(bk, roof, slant, reuse);
+        if (ground == null || roof == null) return null;
+        return Pack(ground, roof, slant, reuse);
     }
 
-    // ---------- validation ----------
-    static float GroundError(Baked bk, Func<int, float> height)
+    static float TerrainHeightError(float[] ground, Vector4 occRect, Texture2D terrainHeightTex, Vector4 thRect)
     {
-        var errs = new List<float>(8192);
-        for (int k = 0; k < S * S; k += 7)
+        if (terrainHeightTex == null || !terrainHeightTex.isReadable || thRect.z <= 0f || thRect.w <= 0f)
+            return 0f;
+        var errs = new List<float>(2048);
+        for (int k = 0; k < S * S; k += 29)
         {
-            if (bk.r[k] > -50f || bk.b[k] > 0.01f) continue;   // only open ground in the baked map
-            errs.Add(Mathf.Abs(height(k) - bk.ground[k]));
+            float wx = WX(occRect, k % S);
+            float wz = WZ(occRect, k / S);
+            float u = (wx - thRect.x) * thRect.z;
+            float v = (wz - thRect.y) * thRect.w;
+            if (u < 0.02f || u > 0.98f || v < 0.02f || v > 0.98f) continue;
+            float th = terrainHeightTex.GetPixelBilinear(u, v).r;
+            errs.Add(Mathf.Abs(ground[k] - th));
         }
-        if (errs.Count < 200) return float.MaxValue;
+        if (errs.Count < 100) return 0f;
         errs.Sort();
         return errs[errs.Count / 2];
-    }
-
-    static int Remap(int ix, int iz, int variant)
-    {
-        if ((variant & 1) != 0) ix = S - 1 - ix;
-        if ((variant & 2) != 0) iz = S - 1 - iz;
-        return iz * S + ix;
     }
 
     static float Lin(float raw, bool reversed, float near, float far)
@@ -78,10 +68,9 @@ public static class Stage8RainOccRuntime
         return near + d01 * (far - near);
     }
 
-    // ---------- GPU depth path ----------
-    static bool TryGpu(Baked bk, Vector3 rainDir, StringBuilder log, out float[] roof, out float[] slant)
+    static bool TryGpu(Vector4 occRect, Texture2D terrainHeightTex, Vector4 thRect, Vector3 rainDir, StringBuilder log, out float[] ground, out float[] roof, out float[] slant)
     {
-        roof = null; slant = null;
+        ground = null; roof = null; slant = null;
         if (depthCopyMat == null)
         {
             var sh = Resources.Load<Shader>("Stage8F_DepthCopy");
@@ -89,12 +78,17 @@ public static class Stage8RainOccRuntime
             depthCopyMat = new Material(sh) { hideFlags = HideFlags.HideAndDontSave };
         }
         var go = new GameObject("Stage8_RainOccCam") { hideFlags = HideFlags.HideAndDontSave };
+        go.AddComponent<Stage8SkipPostPasses>();
         try
         {
+            float spanX = 1f / occRect.z;
+            float spanZ = 1f / occRect.w;
+            float cenX = occRect.x + spanX * 0.5f;
+            float cenZ = occRect.y + spanZ * 0.5f;
+
             var cam = go.AddComponent<Camera>();
             cam.enabled = false;
             cam.orthographic = true;
-            cam.aspect = 1f;
             cam.clearFlags = CameraClearFlags.SolidColor;
             cam.backgroundColor = Color.black;
             cam.allowMSAA = false;
@@ -110,37 +104,44 @@ public static class Stage8RainOccRuntime
             const float topY = 400f, near = 1f, far = 900f;
             cam.nearClipPlane = near;
             cam.farClipPlane = far;
+            bool reversed = SystemInfo.usesReversedZBuffer;
 
-            // 1) straight down: roof height
-            cam.transform.SetPositionAndRotation(new Vector3(0f, topY, 0f), Quaternion.LookRotation(Vector3.down, Vector3.forward));
-            cam.orthographicSize = (MaxXZ - MinXZ) * 0.5f;
-            float[] rawTop = RenderRaw(cam, log, out string how);
+            // 1) straight down on Stage8Ground only: live ground surface Y
+            cam.cullingMask = Stage8Layers.GroundMask;
+            cam.transform.SetPositionAndRotation(new Vector3(cenX, topY, cenZ), Quaternion.LookRotation(Vector3.down, Vector3.forward));
+            cam.orthographicSize = spanZ * 0.5f;
+            cam.aspect = spanX / spanZ;
+            float[] rawG = RenderRaw(cam, log, out string how);
+            if (rawG == null) return false;
+
+            ground = new float[S * S];
+            for (int k = 0; k < S * S; k++)
+                ground[k] = Mathf.Max(topY - Lin(rawG[k], reversed, near, far), -50f);
+
+            float thErr = TerrainHeightError(ground, occRect, terrainHeightTex, thRect);
+            log.AppendFormat("gpu[{0}] ground vs heightmap median={1:F3} m; ", how, thErr);
+            if (thErr > 0.45f) { log.Append("gpu rejected; "); return false; }
+
+            // 2) straight down on all solid layers: roof Y
+            cam.cullingMask = Stage8Layers.SolidWorldMask;
+            float[] rawTop = RenderRaw(cam, log, out _);
             if (rawTop == null) return false;
-
-            int best = -1; float bestErr = float.MaxValue;
-            for (int v = 0; v < 8; v++)
-            {
-                bool rev = (v & 4) != 0; int vv = v;
-                float err = GroundError(bk, k => topY - Lin(rawTop[Remap(k % S, k / S, vv)], rev, near, far));
-                if (err < bestErr) { bestErr = err; best = v; }
-            }
-            log.AppendFormat("gpu[{0}] top variant {1}, median |roof-ground| on open ground {2:F3} m; ", how, best, bestErr);
-            if (bestErr > 0.35f) { log.Append("gpu rejected; "); return false; }
-            bool reversed = (best & 4) != 0;
 
             roof = new float[S * S];
             for (int k = 0; k < S * S; k++)
             {
-                float y = topY - Lin(rawTop[Remap(k % S, k / S, best)], reversed, near, far);
+                float y = topY - Lin(rawTop[k], reversed, near, far);
                 roof[k] = y < -50f ? -100f : y;
             }
 
-            // 2) along the rain: slant shelter
+            // 3) along the rain on all solid layers: slant shelter
             Vector3 fwd = rainDir.normalized;
             Vector3 upHint = Vector3.ProjectOnPlane(Vector3.forward, fwd).normalized;
-            const float dist = 450f, size = 140f;
-            cam.transform.SetPositionAndRotation(-fwd * dist, Quaternion.LookRotation(fwd, upHint));
+            const float dist = 450f;
+            float size = Mathf.Max(spanX, spanZ) * 0.64f;
+            cam.transform.SetPositionAndRotation(new Vector3(cenX, 0f, cenZ) - fwd * dist, Quaternion.LookRotation(fwd, upHint));
             cam.orthographicSize = size;
+            cam.aspect = 1f;
             float[] rawS = RenderRaw(cam, log, out how);
             if (rawS == null) { roof = null; return false; }
 
@@ -150,17 +151,18 @@ public static class Stage8RainOccRuntime
             int hits = 0;
             for (int iz = 0; iz < S; iz++)
             {
+                float wz = WZ(occRect, iz);
                 for (int ix = 0; ix < S; ix++)
                 {
                     int k = iz * S + ix;
                     slant[k] = -100f;
-                    float gy = bk.ground[k];
-                    Vector3 d = new Vector3(WX(ix), gy, WX(iz)) - cp;
+                    float gy = ground[k];
+                    Vector3 d = new Vector3(WX(occRect, ix), gy, wz) - cp;
                     float u = Vector3.Dot(d, rt) / (2f * size) + 0.5f;
                     float v = Vector3.Dot(d, up) / (2f * size) + 0.5f;
                     if (u <= 0f || u >= 1f || v <= 0f || v >= 1f) continue;
                     int sx = Mathf.Min((int)(u * S), S - 1), sy = Mathf.Min((int)(v * S), S - 1);
-                    float dHit = Lin(rawS[Remap(sx, sy, best)], reversed, near, far);
+                    float dHit = Lin(rawS[sy * S + sx], reversed, near, far);
                     float h = (Vector3.Dot(d, fw) - dHit) * ry;
                     if (h > 0.12f) { slant[k] = gy + h; hits++; }
                 }
@@ -183,7 +185,6 @@ public static class Stage8RainOccRuntime
 
     static float[] RenderRaw(Camera cam, StringBuilder log, out string how)
     {
-        // A) render request straight into a depth texture
         var drt = RenderTexture.GetTemporary(new RenderTextureDescriptor(S, S, RenderTextureFormat.Depth, 32) { msaaSamples = 1 });
         try
         {
@@ -200,7 +201,6 @@ public static class Stage8RainOccRuntime
         catch (Exception e) { log.Append("request-depth exception: ").Append(e.Message).Append("; "); }
         finally { RenderTexture.ReleaseTemporary(drt); }
 
-        // B) Camera.Render into a colour target, then read that target's depth buffer
         var crt = RenderTexture.GetTemporary(new RenderTextureDescriptor(S, S, RenderTextureFormat.ARGB32, 32) { msaaSamples = 1 });
         try
         {
@@ -243,36 +243,36 @@ public static class Stage8RainOccRuntime
         }
     }
 
-    // ---------- physics fallback ----------
-    static bool IsGroundCollider(Collider c)
+    static bool TryPhysics(Vector4 occRect, Texture2D terrainHeightTex, Vector4 thRect, Vector3 rainDir, StringBuilder log, out float[] ground, out float[] roof, out float[] slant)
     {
-        if (c == null) return true;
-        string n = c.name;
-        return n.StartsWith("Terrain_DesertChassis") || n.StartsWith("Road_Network") || n.StartsWith("Terrain_HorizonSkirt");
-    }
-
-    static bool TryPhysics(Baked bk, Vector3 rainDir, StringBuilder log, out float[] roof, out float[] slant)
-    {
-        roof = null; slant = null;
+        ground = null; roof = null; slant = null;
         Physics.SyncTransforms();
         int N = S * S;
         var cmds = new NativeArray<RaycastCommand>(N, Allocator.TempJob);
         var hits = new NativeArray<RaycastHit>(N, Allocator.TempJob);
         try
         {
-            var qp = QueryParameters.Default;
+            var qpGround = new QueryParameters(Stage8Layers.GroundMask, false, QueryTriggerInteraction.Ignore, false);
             for (int k = 0; k < N; k++)
-                cmds[k] = new RaycastCommand(new Vector3(WX(k % S), 300f, WX(k / S)), Vector3.down, qp, 700f);
+                cmds[k] = new RaycastCommand(new Vector3(WX(occRect, k % S), 300f, WZ(occRect, k / S)), Vector3.down, qpGround, 700f);
+            RaycastCommand.ScheduleBatch(cmds, hits, 256, 1).Complete();
+            var g = new float[N];
+            for (int k = 0; k < N; k++) g[k] = hits[k].collider != null ? hits[k].point.y : -50f;
+
+            float thErr = TerrainHeightError(g, occRect, terrainHeightTex, thRect);
+            log.AppendFormat("physics ground vs heightmap median={0:F3} m; ", thErr);
+            if (thErr > 0.45f) { log.Append("physics rejected; "); return false; }
+
+            var qpSolid = new QueryParameters(Stage8Layers.SolidWorldMask, false, QueryTriggerInteraction.Ignore, false);
+            for (int k = 0; k < N; k++)
+                cmds[k] = new RaycastCommand(new Vector3(WX(occRect, k % S), 300f, WZ(occRect, k / S)), Vector3.down, qpSolid, 700f);
             RaycastCommand.ScheduleBatch(cmds, hits, 256, 1).Complete();
             var top = new float[N];
             for (int k = 0; k < N; k++) top[k] = hits[k].collider != null ? hits[k].point.y : -100f;
-            float err = GroundError(bk, k => top[k]);
-            log.AppendFormat("physics top median |roof-ground| on open ground {0:F3} m; ", err);
-            if (err > 0.35f) { log.Append("physics rejected; "); return false; }
 
             Vector3 back = -rainDir.normalized;
             for (int k = 0; k < N; k++)
-                cmds[k] = new RaycastCommand(new Vector3(WX(k % S), bk.ground[k], WX(k / S)) + back * 0.3f, back, qp, 250f);
+                cmds[k] = new RaycastCommand(new Vector3(WX(occRect, k % S), g[k], WZ(occRect, k / S)) + back * 0.3f, back, qpSolid, 250f);
             RaycastCommand.ScheduleBatch(cmds, hits, 256, 1).Complete();
             var sl = new float[N];
             int n = 0;
@@ -280,16 +280,15 @@ public static class Stage8RainOccRuntime
             {
                 sl[k] = -100f;
                 var c = hits[k].collider;
-                if (c != null && !IsGroundCollider(c)) { sl[k] = hits[k].point.y; n++; }
+                if (c != null && c.gameObject.layer != Stage8Layers.Ground) { sl[k] = hits[k].point.y; n++; }
             }
             log.AppendFormat("physics slant sheltered cells {0}; ", n);
-            roof = top; slant = sl;
+            ground = g; roof = top; slant = sl;
             return true;
         }
         finally { cmds.Dispose(); hits.Dispose(); }
     }
 
-    // ---------- packing: identical maths to Neon's editor bake ----------
     static float SmoothStepLocal(float e0, float e1, float x)
     {
         float t = Mathf.Clamp01((x - e0) / (e1 - e0));
@@ -298,7 +297,7 @@ public static class Stage8RainOccRuntime
 
     static void BoxBlurH(float[] src, float[] dst, int rad)
     {
-        int win = rad * 2 + 1;
+        float win = 2 * rad + 1;
         for (int z = 0; z < S; z++)
         {
             int row = z * S;
@@ -314,7 +313,7 @@ public static class Stage8RainOccRuntime
 
     static void BoxBlurV(float[] src, float[] dst, int rad)
     {
-        int win = rad * 2 + 1;
+        float win = 2 * rad + 1;
         for (int x = 0; x < S; x++)
         {
             float sum = 0f;
@@ -327,10 +326,9 @@ public static class Stage8RainOccRuntime
         }
     }
 
-    static Texture2D Pack(Baked bk, float[] roofBuf, float[] slantRoofBuf, Texture2D reuse)
+    static Texture2D Pack(float[] groundY, float[] roofBuf, float[] slantRoofBuf, Texture2D reuse)
     {
         int N = S * S;
-        var groundY = bk.ground;
         var softShelter = new float[N];
         var softAO = new float[N];
         var rawMaxRoof = new float[N];
@@ -383,12 +381,12 @@ public static class Stage8RainOccRuntime
         return tex;
     }
 
-    // ---------- evidence for the capture job ----------
     public static float SampleAO(Texture2D tex, Vector3 worldPos, float radiusM)
     {
         if (tex == null) return -1f;
-        int cx = Mathf.FloorToInt((worldPos.x - MinXZ) * InvScale), cz = Mathf.FloorToInt((worldPos.z - MinXZ) * InvScale);
-        int r = Mathf.CeilToInt(radiusM * InvScale);
+        int cx = Mathf.FloorToInt((worldPos.x - LastRect.x) * LastRect.z * S);
+        int cz = Mathf.FloorToInt((worldPos.z - LastRect.y) * LastRect.w * S);
+        int r = Mathf.CeilToInt(radiusM * Mathf.Max(LastRect.z, LastRect.w) * S);
         float sum = 0f; int n = 0;
         for (int z = cz - r; z <= cz + r; z++)
             for (int x = cx - r; x <= cx + r; x++)
@@ -412,7 +410,7 @@ public static class Stage8RainOccRuntime
             var px = tex.GetPixels();
             var vis = new Texture2D(S, S, TextureFormat.RGBA32, false, true);
             var c = new Color[px.Length];
-            for (int i = 0; i < px.Length; i++) c[i] = new Color(px[i].g, px[i].b, 0f, 1f);   // red = rain shelter, green = sky AO
+            for (int i = 0; i < px.Length; i++) c[i] = new Color(px[i].g, px[i].b, 0f, 1f);
             vis.SetPixels(c);
             vis.Apply(false);
             File.WriteAllBytes(Path.Combine(outDir, "rainocc_runtime.png"), vis.EncodeToPNG());

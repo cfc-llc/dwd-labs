@@ -377,9 +377,8 @@ public static class Stage8FGeometryTools
 
         if (tris.Count < 4) return BuildRawGlbMesh(rawMesh, unityName, false, true);
 
-        // Extend bottom rim vertices down by -6.0m on landmarks so lifted mesas never float 360 deg
-        bool isLandmarkSkirt = unityName.Contains("Mesa_") || unityName.Contains("Butte_") ||
-                               unityName.Contains("Ridge_") || unityName.Contains("Hill_") || unityName.Contains("Rock_");
+        // Extend bottom rim vertices down by -6.0m on large rock/mesa formations (>= 4m tall) so hillsides never hover
+        bool isLandmarkSkirt = (bSize.y * wscale) >= 4.0f;
         if (isLandmarkSkirt)
         {
             float rimY = minY + 0.50f;
@@ -1396,8 +1395,6 @@ public static class Stage8FGeometryTools
             {
                 var n = tankRaw.nodes[i];
                 Quaternion rot = n.localRotation;
-                if (n.name.Contains("Turret")) rot = rot * Quaternion.Euler(0f, -8f, 0f);
-                if (n.name.Contains("Barrel")) rot = rot * Quaternion.Euler(-2f, 0f, 0f);
                 Matrix4x4 local = Matrix4x4.TRS(n.localPosition, rot, n.localScale);
                 nodeWorld[i] = n.parentIndex >= 0 ? nodeWorld[n.parentIndex] * local : local;
             }

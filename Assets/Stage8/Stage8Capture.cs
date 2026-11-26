@@ -40,6 +40,13 @@ public class Stage8Capture : MonoBehaviour
             return;
         }
 
+        if (HasArg(args, "-stage8CurbCloseup"))
+        {
+            Debug.Log($"[Stage8Capture] Starting T-junction curb close-up captures -> out={outDir}, {width}x{height}");
+            StartCoroutine(RunCurbCloseup(outDir, width, height));
+            return;
+        }
+
         if (HasArg(args, "-stage8Sr71Closeup"))
         {
             Debug.Log($"[Stage8Capture] Starting SR-71 close-up raindrop captures -> out={outDir}, {width}x{height}");
@@ -71,6 +78,55 @@ public class Stage8Capture : MonoBehaviour
             if (string.Equals(args[i], flag, StringComparison.OrdinalIgnoreCase))
                 return args[i + 1];
         return def;
+    }
+
+    IEnumerator RunCurbCloseup(string outDir, int width, int height)
+    {
+        IsCapturing = true;
+        Directory.CreateDirectory(outDir);
+        if (QualitySettings.names.Length > 1) QualitySettings.SetQualityLevel(1, true);
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = -1;
+        Application.runInBackground = true;
+        Screen.SetResolution(width, height, FullScreenMode.Windowed);
+
+        var ctrl = FindFirstObjectByType<Stage8Controller>();
+        if (ctrl == null || ctrl.freeCamera == null)
+        {
+            Debug.LogError("[Stage8Capture] Missing Stage8Controller or freeCamera for curb closeup");
+            IsCapturing = false;
+#if UNITY_EDITOR
+            if (Application.isBatchMode) UnityEditor.EditorApplication.Exit(2);
+#else
+            Application.Quit(2);
+#endif
+            yield break;
+        }
+
+        yield return null;
+        yield return null;
+
+        Camera cam = ctrl.freeCamera;
+        cam.fieldOfView = 40f;
+        Vector3 pos = new Vector3(16.0f, 6.5f, -52.0f);
+        Vector3 look = new Vector3(20.5f, 0.2f, -45.5f);
+        foreach (var st in new[] { "noon", "rain" })
+        {
+            ctrl.SetState(st);
+            ctrl.SelectCamera(-1);
+            cam.transform.SetPositionAndRotation(pos, Quaternion.LookRotation((look - pos).normalized, Vector3.up));
+            for (int i = 0; i < 12; i++) yield return null;
+            var img = CaptureCameraOrScreen(cam, width, height, ctrl);
+            File.WriteAllBytes(Path.Combine(outDir, $"Tjunction_{st}.png"), img.EncodeToPNG());
+            DestroyImmediate(img);
+        }
+        Debug.Log("[Stage8Capture] Curb closeup saved Tjunction_noon.png & Tjunction_rain.png");
+        IsCapturing = false;
+#if UNITY_EDITOR
+        if (Application.isBatchMode) UnityEditor.EditorApplication.Exit(0);
+#else
+        Application.Quit(0);
+#endif
     }
 
     IEnumerator RunCapture(string outDir, string[] shots, string[] states, bool measureFps, int width, int height)
@@ -227,22 +283,24 @@ public class Stage8Capture : MonoBehaviour
         }
 
         // Dynamically resolve landmark & detail bounds in current scene
-        Vector3 tankPos = ctrl.tankRoot ? ctrl.tankRoot.transform.position : new Vector3(11.0f, -1.1f, -51.5f);
+        Vector3 heroPos = ctrl.HeroSR71 != null ? ctrl.HeroSR71.transform.position
+            : (ctrl.tankRoot ? ctrl.tankRoot.transform.position : Vector3.zero);
         Vector3 hlMid = (ctrl.headlightLeft && ctrl.headlightRight)
             ? 0.5f * (ctrl.headlightLeft.transform.position + ctrl.headlightRight.transform.position)
-            : tankPos + Vector3.up * 1.4f;
+            : heroPos + Vector3.up * 1.4f;
         Vector3 hlFwd = ctrl.headlightLeft ? ctrl.headlightLeft.transform.forward : Vector3.right;
-        Vector3 rigPos = ctrl.lookdevEmissiveLight ? ctrl.lookdevEmissiveLight.transform.position : new Vector3(45.57f, 1.0f, -37.6f);
+        Vector3 rigPos = ctrl.lookdevEmissiveLight ? ctrl.lookdevEmissiveLight.transform.position : heroPos + new Vector3(30f, 1f, 10f);
 
         Bounds? lakeBounds = GameObject.Find("Lake_WaterPlane")?.GetComponent<Renderer>()?.bounds;
-        Vector3 lakeCtr = lakeBounds.HasValue ? lakeBounds.Value.center : new Vector3(0f, -1.65f, 0f);
+        float waterY = ctrl.sceneData != null ? ctrl.sceneData.waterLevelY : -1.65f;
+        Vector3 lakeCtr = lakeBounds.HasValue ? lakeBounds.Value.center : new Vector3(0f, waterY, 0f);
         Vector3 lakeExt = lakeBounds.HasValue ? lakeBounds.Value.extents : new Vector3(35f, 0.5f, 30f);
 
-        // Closest foreground tree root collar near Hero Tank / V3
-        Vector3 treeBase = new Vector3(-6.0f, -1.3f, -38.0f);
+        // Closest foreground tree root collar near Hero / V3
+        Vector3 treeBase = heroPos + new Vector3(-8f, 0f, 12f);
         float bestTreeDist = float.MaxValue;
         Bounds? puddle0Bounds = null;
-        Vector3 rockFocus = tankPos + new Vector3(-7f, 0.8f, 6f);
+        Vector3 rockFocus = heroPos + new Vector3(-7f, 0.8f, 6f);
         float bestRockDist = float.MaxValue;
 
         foreach (var mr in FindObjectsByType<MeshRenderer>(FindObjectsSortMode.None))
@@ -250,7 +308,7 @@ public class Stage8Capture : MonoBehaviour
             string nm = mr.gameObject.name;
             if (nm.StartsWith("Tree_"))
             {
-                float d = Vector3.Distance(mr.bounds.center, tankPos);
+                float d = Vector3.Distance(mr.bounds.center, heroPos);
                 if (d < bestTreeDist)
                 {
                     bestTreeDist = d;
@@ -263,7 +321,7 @@ public class Stage8Capture : MonoBehaviour
             }
             else if (nm.StartsWith("Boulder_Inst_") || nm == "Rock_ForeRight")
             {
-                float d = Vector3.Distance(mr.bounds.center, tankPos);
+                float d = Vector3.Distance(mr.bounds.center, heroPos);
                 if (d < bestRockDist && d > 3.5f)
                 {
                     bestRockDist = d;
@@ -272,17 +330,20 @@ public class Stage8Capture : MonoBehaviour
             }
         }
 
-        Vector3 puddleCtr = puddle0Bounds.HasValue ? new Vector3(21.6f, puddle0Bounds.Value.min.y, -58.6f) : new Vector3(21.6f, -1.52f, -58.6f);
-        Vector3 noonSunDir = new Vector3(0.79055f, 0.5225f, -0.3194f).normalized;
+        Vector3 puddleCtr = (ctrl.sceneData != null && ctrl.sceneData.puddles != null && ctrl.sceneData.puddles.Length > 0)
+            ? new Vector3(ctrl.sceneData.puddles[0].cx, ctrl.sceneData.puddles[0].surfaceY, ctrl.sceneData.puddles[0].cz)
+            : (puddle0Bounds.HasValue ? puddle0Bounds.Value.center : heroPos + new Vector3(12f, 0f, -6f));
+        ctrl.SetState("noon");
+        Vector3 noonSunDir = ctrl.sunLight != null ? -ctrl.sunLight.transform.forward : new Vector3(0.79055f, 0.5225f, -0.3194f).normalized;
         Vector3 sunHoriz = new Vector3(noonSunDir.x, 0f, noonSunDir.z).normalized;
         Vector3 w1Pos = lakeCtr - sunHoriz * Mathf.Max(14f, Mathf.Min(lakeExt.x, lakeExt.z) * 0.72f) + Vector3.up * 3.1f;
         Vector3 w1Look = w1Pos + sunHoriz * 55f + Vector3.up * 9.5f;
 
-        Vector3 hlSide = Vector3.Cross(Vector3.up, hlFwd).normalized;
-        Vector3 w2Pos = hlMid + hlFwd * 13.5f + hlSide * 7.2f + Vector3.up * 2.1f;
-        Vector3 w2Look = hlMid + hlFwd * 3.8f + Vector3.down * 0.35f;
-
         Vector3 rigBase = rigPos - Vector3.up * 1.4f;
+        Vector3 hlSide = Vector3.Cross(Vector3.up, hlFwd).normalized;
+        Vector3 w2Pos = ctrl.HeroSR71 != null ? (rigBase + new Vector3(-4.5f, 2.2f, -4.5f)) : (hlMid + hlFwd * 13.5f + hlSide * 7.2f + Vector3.up * 2.1f);
+        Vector3 w2Look = ctrl.HeroSR71 != null ? (rigBase + new Vector3(0f, 1.15f, 0f)) : (hlMid + hlFwd * 3.8f + Vector3.down * 0.35f);
+
         Vector3 w3Pos = rigBase + new Vector3(-3.8f, 2.3f, -4.4f);
         Vector3 w3Look = rigBase + new Vector3(0.0f, 1.15f, 0.0f);
 
@@ -296,13 +357,13 @@ public class Stage8Capture : MonoBehaviour
         Vector3 w6Look = treeBase + new Vector3(0f, 0.85f, 0f);
 
         Vector3 w7Pos = puddleCtr + new Vector3(-8.5f, 3.4f, -3.5f);
-        Vector3 w7Look = 0.5f * (puddleCtr + tankPos) + Vector3.up * 0.2f;
+        Vector3 w7Look = 0.5f * (puddleCtr + heroPos) + Vector3.up * 0.2f;
 
-        Vector3 tankSideDir = (rockFocus - tankPos);
+        Vector3 tankSideDir = (rockFocus - heroPos);
         tankSideDir.y = 0f;
         if (tankSideDir.sqrMagnitude < 0.01f) tankSideDir = Vector3.left;
         tankSideDir.Normalize();
-        Vector3 w8Mid = 0.5f * (tankPos + rockFocus);
+        Vector3 w8Mid = 0.5f * (heroPos + rockFocus);
         Vector3 w8Pos = w8Mid + Vector3.Cross(Vector3.up, tankSideDir).normalized * 7.8f + Vector3.up * 2.8f;
         Vector3 w8Look = w8Mid + Vector3.up * 0.85f;
 
@@ -600,9 +661,9 @@ public class Stage8Capture : MonoBehaviour
             ctrl.EnsureDynamicFX();
             Vector3 firePos = ctrl.DynamicFX != null && ctrl.DynamicFX.FireRoot != null
                 ? ctrl.DynamicFX.FireRoot.transform.position
-                : ctrl.HeroSR71.transform.TransformPoint(new Vector3(3.92f, 3.05f, -6.2f));
+                : ctrl.HeroSR71.transform.position + Vector3.up * 3f;
             Vector3 lookTarget = firePos + Vector3.up * 1.4f;
-            Vector3 camPos = ctrl.HeroSR71.transform.TransformPoint(new Vector3(11.8f, 5.2f, -12.5f));
+            Vector3 camPos = firePos + ctrl.HeroSR71.transform.TransformVector(new Vector3(7.9f, 2.15f, -6.3f));
             var fireShots = new (string file, string state)[]
             {
                 ("SR71_Fire_noon.png", "noon"),

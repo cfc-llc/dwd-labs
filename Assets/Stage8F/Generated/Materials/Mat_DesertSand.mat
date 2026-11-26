@@ -58,13 +58,13 @@ Material:
     m_Ints: []
     m_Floats:
     - _IsLakeBed: 0
-    - _LakeWaterY: -1.65
+    - _LakeWaterY: -1.6481438
     m_Colors:
     - _BaseColor: {r: 0.78, g: 0.29, b: 0.16, a: 1}
     - _DeepSandColor: {r: 0.58, g: 0.19, b: 0.1, a: 1}
     - _LakeBedColor: {r: 0.36, g: 0.22, b: 0.15, a: 1}
     - _LitterColor: {r: 0.34, g: 0.24, b: 0.16, a: 1}
     - _MossColor: {r: 0.3, g: 0.36, b: 0.19, a: 1}
-    - _OasisBiomeRect: {r: -220, g: -180, b: 220, a: 260}
+    - _OasisBiomeRect: {r: -696.9307, g: -127.2723, b: 692.5493, a: 1001.596}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

@@ -152,7 +152,9 @@ Shader "Stage8F/Skybox"
                     float billow = SkyFbm4(st * 4.40 - float2(w * 1.2, 3.7));
                     float stormD = smoothstep(0.24, 0.72, baseC * 0.62 + billow * 0.38) * clamp(_CloudCoverage * 1.15, 0.2, 1.0);
 
-                    float3 breakDir = normalize(float3(0.42, 0.44, -0.79));
+                    float3 breakDir = (dot(_Stage8SkyBreakDir.xyz, _Stage8SkyBreakDir.xyz) > 0.01)
+                        ? normalize(float3(_Stage8SkyBreakDir.x, _Stage8SkyBreakDir.y, -_Stage8SkyBreakDir.z))
+                        : normalize(float3(0.42, 0.56, -0.71));
                     float breakDot = max(dot(dir, breakDir), 0.0);
                     float silverRim = smoothstep(0.38, 0.78, billow) * pow(breakDot, 2.5);
 

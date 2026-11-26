@@ -19,7 +19,7 @@ public class Stage8Viewer : MonoBehaviour
     int savedWinH = 900;
     const float CamCollisionRadius = 0.32f;
     const float CamSkinWidth = 0.025f;
-    const int SolidCollisionMask = ~(1 << 4); // All solid geometry except Water layer (4)
+    const int SolidCollisionMask = Stage8Layers.CameraCollisionMask;
 
     static bool HasAutomatedCliArgs()
     {
@@ -184,7 +184,8 @@ public class Stage8Viewer : MonoBehaviour
                     float spd = fast ? Mathf.Max(baseMoveSpeed * 3.6f, 52f) : (slow ? Mathf.Min(baseMoveSpeed * 0.24f, 2.8f) : baseMoveSpeed);
                     if (!fast)
                         spd *= ComputeProximityDamping(ft.position, ft.forward);
-                    MoveCameraWithCollision(ft, move.normalized * (spd * dt));
+                    float minCamY = (controller.sceneData != null ? controller.sceneData.waterLevelY : -1.65f) + 0.35f;
+                    MoveCameraWithCollision(ft, move.normalized * (spd * dt), minCamY);
                 }
             }
         }
@@ -223,7 +224,8 @@ public class Stage8Viewer : MonoBehaviour
             float t = u - Mathf.Floor(u);
             Vector3 pos = CatmullRom(wps[i0], wps[i1], wps[i2], wps[i3], t);
             controller.freeCamera.transform.position = pos;
-            controller.freeCamera.transform.LookAt(new Vector3(4f, 4f, -18f));
+            Vector3 lookT = controller.sceneData != null ? controller.sceneData.flythroughLookTarget : Vector3.zero;
+            controller.freeCamera.transform.LookAt(lookT);
         }
     }
 
@@ -244,7 +246,7 @@ public class Stage8Viewer : MonoBehaviour
         return Mathf.Lerp(0.32f, 1.0f, Mathf.Clamp01((minD - 0.35f) / 3.15f));
     }
 
-    static void MoveCameraWithCollision(Transform ft, Vector3 delta)
+    static void MoveCameraWithCollision(Transform ft, Vector3 delta, float minCamY)
     {
         Vector3 pos = ft.position;
         Vector3 rem = delta;
@@ -280,7 +282,7 @@ public class Stage8Viewer : MonoBehaviour
         // Maintain ground & water clearance without snapping onto overhead tree canopies
         if (Physics.SphereCast(pos + Vector3.up * 0.14f, 0.22f, Vector3.down, out RaycastHit floorHit, 0.52f, SolidCollisionMask, QueryTriggerInteraction.Ignore))
             pos.y = Mathf.Max(pos.y, floorHit.point.y + 0.32f);
-        pos.y = Mathf.Max(pos.y, -1.30f);
+        pos.y = Mathf.Max(pos.y, minCamY);
 
         ft.position = pos;
     }

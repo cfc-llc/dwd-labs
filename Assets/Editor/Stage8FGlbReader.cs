@@ -263,7 +263,18 @@ public class Stage8FGlbData
         public Vector3 rawGltfPosition = Vector3.zero;
     }
 
+    public class MaterialData
+    {
+        public string name;
+        public Color baseColorLinear = Color.white;
+        public float metallic = 0f;
+        public float roughness = 0.5f;
+        public Color emissiveLinear = Color.black;
+        public bool isTransparent;
+    }
+
     public List<string> materialNames = new List<string>();
+    public List<MaterialData> materials = new List<MaterialData>();
     public List<MeshData> meshes = new List<MeshData>();
     public List<NodeData> nodes = new List<NodeData>();
 
@@ -303,7 +314,52 @@ public class Stage8FGlbData
         foreach (var mObj in gltfMaterials)
         {
             var md = Stage8FMiniJson.AsDict(mObj);
-            data.materialNames.Add(md != null && md.TryGetValue("name", out var n) ? Stage8FMiniJson.AsStr(n, "DefaultMat") : "DefaultMat");
+            string mName = md != null && md.TryGetValue("name", out var n) ? Stage8FMiniJson.AsStr(n, "DefaultMat") : "DefaultMat";
+            data.materialNames.Add(mName);
+
+            var matData = new MaterialData { name = mName };
+            if (md != null)
+            {
+                if (md.TryGetValue("pbrMetallicRoughness", out var pbrObj))
+                {
+                    var pbr = Stage8FMiniJson.AsDict(pbrObj);
+                    if (pbr != null)
+                    {
+                        if (pbr.TryGetValue("baseColorFactor", out var bcObj))
+                        {
+                            var bcl = Stage8FMiniJson.AsList(bcObj);
+                            if (bcl != null && bcl.Count >= 3)
+                            {
+                                float a = bcl.Count >= 4 ? Stage8FMiniJson.AsFloat(bcl[3], 1f) : 1f;
+                                matData.baseColorLinear = new Color(
+                                    Stage8FMiniJson.AsFloat(bcl[0], 1f),
+                                    Stage8FMiniJson.AsFloat(bcl[1], 1f),
+                                    Stage8FMiniJson.AsFloat(bcl[2], 1f),
+                                    a);
+                            }
+                        }
+                        if (pbr.TryGetValue("metallicFactor", out var mfObj))
+                            matData.metallic = Stage8FMiniJson.AsFloat(mfObj, 0f);
+                        if (pbr.TryGetValue("roughnessFactor", out var rfObj))
+                            matData.roughness = Stage8FMiniJson.AsFloat(rfObj, 0.5f);
+                    }
+                }
+                if (md.TryGetValue("emissiveFactor", out var emObj))
+                {
+                    var eml = Stage8FMiniJson.AsList(emObj);
+                    if (eml != null && eml.Count >= 3)
+                    {
+                        matData.emissiveLinear = new Color(
+                            Stage8FMiniJson.AsFloat(eml[0], 0f),
+                            Stage8FMiniJson.AsFloat(eml[1], 0f),
+                            Stage8FMiniJson.AsFloat(eml[2], 0f),
+                            1f);
+                    }
+                }
+                string alphaMode = md.TryGetValue("alphaMode", out var amObj) ? Stage8FMiniJson.AsStr(amObj, "OPAQUE") : "OPAQUE";
+                matData.isTransparent = string.Equals(alphaMode, "BLEND", StringComparison.OrdinalIgnoreCase) || matData.baseColorLinear.a < 0.95f;
+            }
+            data.materials.Add(matData);
         }
 
         for (int mi = 0; mi < gltfMeshes.Count; mi++)

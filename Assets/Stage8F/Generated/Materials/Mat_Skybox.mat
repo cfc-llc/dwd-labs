@@ -25,14 +25,14 @@ Material:
     m_TexEnvs: []
     m_Ints: []
     m_Floats:
-    - _AuroraIntensity: 1
-    - _CloudCoverage: 0
+    - _AuroraIntensity: 0
+    - _CloudCoverage: 0.88
     - _SkyExposure: 1
     - _SunDiscStrength: 0
     m_Colors:
-    - _SkyGround: {r: 0.04, g: 0.05, b: 0.09, a: 1}
-    - _SkyHorizon: {r: 0.022, g: 0.062, b: 0.148, a: 1}
-    - _SkyMid: {r: 0.01, g: 0.032, b: 0.092, a: 1}
-    - _SkyZenith: {r: 0.004, g: 0.012, b: 0.042, a: 1}
+    - _SkyGround: {r: 0.18, g: 0.21, b: 0.26, a: 1}
+    - _SkyHorizon: {r: 0.29, g: 0.34, b: 0.4, a: 1}
+    - _SkyMid: {r: 0.125, g: 0.155, b: 0.195, a: 1}
+    - _SkyZenith: {r: 0.036, g: 0.048, b: 0.068, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

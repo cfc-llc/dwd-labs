@@ -8,6 +8,7 @@ Shader "Stage8F/LookDev"
         _EmissionColor ("Emission Color", Color) = (0, 0, 0, 1)
         _EmissionEnergy ("Emission Energy", Range(0, 20)) = 0.0
         _IsNeutralCal ("Is Neutral Grey Calibration", Float) = 0.0
+        _ReceiveGroundDust ("Receive Ground Proximity Dust", Range(0, 1)) = 1.0
     }
     SubShader
     {
@@ -23,6 +24,7 @@ Shader "Stage8F/LookDev"
             float4 _EmissionColor;
             float _EmissionEnergy;
             float _IsNeutralCal;
+            float _ReceiveGroundDust;
         CBUFFER_END
 
         struct Attributes
@@ -101,7 +103,7 @@ Shader "Stage8F/LookDev"
             }
 
             float ldMetallic = _Metallic;
-            if (_IsNeutralCal < 0.5 && _Metallic < 0.90 && _EmissionEnergy < 0.05 && _Roughness > 0.10)
+            if (_ReceiveGroundDust > 0.5)
             {
                 float ldDustMask, ldDustRough;
                 float3 ldDustCol;

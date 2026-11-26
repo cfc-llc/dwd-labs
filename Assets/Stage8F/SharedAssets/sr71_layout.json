@@ -1,0 +1,61 @@
+{
+  "note": "Addendum to scene_layout.json (frozen, unchanged). SR-71 replaces the hero tank as the showcase vehicle only; stress tests keep the tank.",
+  "author": "Claude Opus 5.5 (claude.ai) 2026-11-24",
+  "asset": "exports/glb/SR71_Blackbird.glb (root SR71_Root at origin, wheel bottoms Z=0, local -Y forward)",
+  "hero_sr71": {
+    "pos": [
+      2,
+      -50,
+      0.36
+    ],
+    "yaw_deg": -70
+  },
+  "hero_tank_hidden": true,
+  "stats": {
+    "tris": 2758,
+    "length_y": 32.721,
+    "span_x": 16.94,
+    "height_z": 5.646,
+    "min_z": 0.0
+  },
+  "placement_check": {
+    "wheel_ground_spread_m": 0.014,
+    "footprint_clashes": [
+      "Boulder_Inst_12"
+    ]
+  },
+  "cameras": {
+    "V3_SR71": {
+      "loc": [
+        -17.298,
+        -84.693,
+        11.76
+      ],
+      "lens": 30.0
+    },
+    "V3_SR71_Context": {
+      "loc": [
+        10.0,
+        -108.0,
+        17.36
+      ],
+      "lens": 28.0
+    },
+    "V3c_SR71_Gear": {
+      "loc": [
+        -3.208,
+        -62.005,
+        1.56
+      ],
+      "lens": 24.0
+    },
+    "V3d_SR71_Canopy": {
+      "loc": [
+        -9.152,
+        -59.912,
+        4.91
+      ],
+      "lens": 50.0
+    }
+  }
+}

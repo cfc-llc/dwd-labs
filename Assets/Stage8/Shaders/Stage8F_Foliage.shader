@@ -108,14 +108,11 @@ Shader "Stage8F/Foliage"
 
                 float rh = saturate(input.meta.x * 5.2);
                 float windBark = smoothstep(-0.08, 0.55, dot(wn, -rIn));
-                float groundSplash = (1.0 - smoothstep(0.0, 0.55, rh)) * 0.65;
+                float hAboveG = max(posWS.y - Stage8SampleGroundHeight(posWS), 0.0);
+                float groundSplash = (1.0 - smoothstep(0.0, 1.2, hAboveG)) * 0.65;
                 float localWet = _Stage8Wetness * clamp(max(rainOcc * faceToRain, max(windBark * 0.72, groundSplash)) * 0.85, 0.12, 1.0);
 
-                float rootProx = 1.0 - smoothstep(0.0, 0.90, rh);
-                float3 rootSoil = lerp(float3(0.26, 0.14, 0.060), float3(0.08, 0.055, 0.028), _Stage8Wetness);
                 float3 albedo = _BaseColor.rgb * lerp(0.74, 1.05, bRao.g);
-                albedo = lerp(albedo, rootSoil, rootProx * 0.72);
-                albedo *= lerp(1.0, lerp(0.44, 0.24, _Stage8Wetness), rootProx * 0.92);
                 float3 wetCol = pow(max(albedo, 0.001), 1.12) * 0.50;
                 albedo = lerp(albedo, wetCol, localWet);
 
@@ -138,7 +135,7 @@ Shader "Stage8F/Foliage"
 
                 float barkDustMask, barkDustRough;
                 float3 barkDustCol;
-                Stage8EvalGroundProximityDust(posWS, wn, localWet, 2.4, 0.68, barkDustMask, barkDustCol, barkDustRough);
+                Stage8EvalGroundProximityDust(posWS, wn, localWet, 2.4, 0.70, barkDustMask, barkDustCol, barkDustRough);
                 albedo = lerp(albedo, barkDustCol, barkDustMask);
                 rough = lerp(rough, barkDustRough, barkDustMask);
                 clearCoat *= (1.0 - barkDustMask * 0.78);

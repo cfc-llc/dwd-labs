@@ -88,20 +88,12 @@ Shader "Stage8F/Tank"
             float3 alb = _BaseColor.rgb * lerp(0.92, 1.06, Stage8Fbm3(posWS.xz * 1.35 + posWS.y)) * lerp(float3(1,1,1), saturate(input.color0.rgb * 1.04), 0.32);
             alb = lerp(alb, float3(0.32, 0.33, 0.30), edgeWear * 0.35 * (1.0 - _Metallic));
 
-            float tankY = (length(posWS - _Stage8TankBasePosWS) < 8.0) ? (posWS.y - _Stage8TankBasePosWS.y) : input.posOS.y;
-            float soilWBase = smoothstep(1.35, 0.05, tankY) * saturate(0.35 + 0.65 * pat.r);
-            float dryDust = clamp(soilWBase * (0.45 + 0.55 * patS) * 0.68 * (1.0 - _Stage8Wetness * 0.72), 0.0, 0.36);
-            float wetMud = clamp(soilWBase * (0.45 + 0.55 * patS) * _Stage8Wetness * 0.92, 0.0, 0.48);
+            float tankDustMask, tankDustRough;
+            float3 tankDustCol;
+            Stage8EvalGroundProximityDust(posWS, wn, _Stage8Wetness, 1.8, 0.72, tankDustMask, tankDustCol, tankDustRough);
 
-            // Linear-space deep desert ochre dust & wet mud preserving dark tread silhouette (Godot v13r1301 parity)
-            float3 dryDustCol = float3(0.20, 0.085, 0.032) * lerp(0.85, 1.15, patS);
-            float3 wetMudCol = float3(0.052, 0.022, 0.010) * lerp(0.82, 1.18, patS);
-
-            alb = lerp(alb, dryDustCol, dryDust);
-            float metallic = lerp(_Metallic, 0.04, dryDust);
-            metallic = saturate(metallic + edgeWear * 0.22 * _Stage8OptSeamBevel * (1.0 - soilWBase));
+            float metallic = saturate(_Metallic + edgeWear * 0.22 * _Stage8OptSeamBevel * (1.0 - tankDustMask));
             float rough = clamp(_Roughness + (patS - 0.65) * 0.12 - edgeWear * 0.08, 0.22, 0.94);
-            rough = lerp(rough, 0.90, dryDust);
 
             float3 litN = wn;
             float clearCoat = 0.0;
@@ -110,13 +102,10 @@ Shader "Stage8F/Tank"
                 float occ = 1.0 - Stage8SampleRainShelter(posWS);
                 float wetEff = _Stage8Wetness * lerp(0.32, 1.0, occ);
                 alb = lerp(alb, alb * lerp(0.76, 0.88, _Metallic), wetEff * 0.72);
-                alb = lerp(alb, wetMudCol, wetMud);
-                metallic = lerp(metallic, 0.04, wetMud * 0.90);
-                rough = lerp(rough, clamp(lerp(0.34, 0.46, patS), 0.26, 0.52), wetMud);
-                rough = lerp(rough, min(rough, 0.34), wetEff * 0.55 * (1.0 - wetMud));
+                rough = lerp(rough, min(rough, 0.34), wetEff * 0.55);
 
-                float cleanArmor = 1.0 - wetMud * 0.78;
-                clearCoat = wetEff * 0.28 * (1.0 - wetMud * 0.7);
+                float cleanArmor = 1.0 - tankDustMask * 0.78;
+                clearCoat = wetEff * 0.28 * cleanArmor;
                 if (viewDist < 20.0 && wetEff * cleanArmor > 0.02)
                 {
                     float lodW = (1.0 - smoothstep(9.0, 20.0, viewDist)) * wetEff;
@@ -132,9 +121,6 @@ Shader "Stage8F/Tank"
                 }
             }
 
-            float tankDustMask, tankDustRough;
-            float3 tankDustCol;
-            Stage8EvalGroundProximityDust(posWS, wn, _Stage8Wetness, 1.8, 0.70, tankDustMask, tankDustCol, tankDustRough);
             alb = lerp(alb, tankDustCol, tankDustMask);
             rough = lerp(rough, tankDustRough, tankDustMask);
             metallic *= (1.0 - tankDustMask * 0.85);

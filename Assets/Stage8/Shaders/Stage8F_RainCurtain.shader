@@ -74,7 +74,7 @@ Shader "Stage8F/RainCurtain"
 
                 float3 camPos = GetCameraPositionWS();
                 float3 viewDirW = normalize(camPos - i.posWS);
-                float3 rainUpW = normalize(float3(0.34, 1.0, 0.06));
+                float3 rainUpW = SafeNormalize(-_Stage8RainDirWorld);
                 float axisVis = 1.0 - smoothstep(0.55, 0.96, abs(dot(viewDirW, rainUpW)));
                 if (axisVis <= 0.001) discard;
 

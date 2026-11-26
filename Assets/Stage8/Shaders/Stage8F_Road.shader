@@ -85,12 +85,12 @@ Shader "Stage8F/Road"
             float4 shadowCoord = TransformWorldToShadowCoord(posWS);
             float closeDetail = 1.0 - smoothstep(6.0, 22.0, viewDist);
 
-            // Sample baked 1024x2048 8SSEDT road soil mask (R=dEdge/4.5, GB=toSand*0.5+0.5, A=outerCurbMask)
+            // Sample baked 8SSEDT road soil mask (R=dEdge/4.5, GB=toSand*0.5+0.5)
             float2 maskUV = (posWS.xz - _RoadSoilRect.xy) / max(_RoadSoilRect.zw - _RoadSoilRect.xy, 1.0);
             float inMask = step(0.0, maskUV.x) * step(maskUV.x, 1.0) * step(0.0, maskUV.y) * step(maskUV.y, 1.0);
-            float4 rsm = inMask > 0.5 ? SAMPLE_TEXTURE2D(_RoadSoilMask, sampler_RoadSoilMask, saturate(maskUV)) : float4(0.35, 0.5, 0.5, _IsCurb);
+            float4 rsm = inMask > 0.5 ? SAMPLE_TEXTURE2D(_RoadSoilMask, sampler_RoadSoilMask, saturate(maskUV)) : float4(0.35, 0.5, 0.5, 1.0);
 
-            float outerCurbAlpha = smoothstep(0.42, 0.76, rsm.a) * smoothstep(0.25, 0.75, input.color0.a);
+            float outerCurbAlpha = smoothstep(0.25, 0.75, input.color0.a);
             float isOuterCurb = _IsCurb * outerCurbAlpha;
             float interiorFlatten = _IsCurb * (1.0 - outerCurbAlpha);
             wn = normalize(lerp(wn, float3(0.0, 1.0, 0.0), interiorFlatten * 0.96));
@@ -189,10 +189,9 @@ Shader "Stage8F/Road"
             float laneDust = (0.26 + 0.22 * macroWeather) * (1.0 - wheelLane * 0.52) * (1.0 - filmMask * 0.85);
 
             float rawDirt = max(max(driftFill * lerp(0.78, 1.0, mudGrit), max(dustVeil, mudSplash)), max(lipKiss * 0.94, centerDust));
-            float curbBlend = isOuterCurb * lerp(0.72, 0.96, rsm.a);
+            float curbBlend = isOuterCurb * 0.88;
             rawDirt = max(rawDirt, curbBlend * lerp(0.65, 1.0, mudGrit));
             float dirtCov = saturate(max(rawDirt, laneDust) * (1.0 - filmMask * 0.86)) * lerp(0.65, 1.0, _Stage8OptSeamBevel);
-            if (_IsCurb > 0.5) dirtCov *= lerp(0.35, 1.0, outerCurbAlpha);
 
             float3 baseConcrete = lerp(_BaseColor.rgb, _CurbColor.rgb, isOuterCurb) * lerp(0.92, 1.05, raoTex.g) * lerp(float3(1,1,1), pat, 0.52) * closeAO;
             float3 wetConcrete = lerp(float3(0.115, 0.120, 0.128), float3(0.155, 0.158, 0.165), isOuterCurb) * lerp(0.88, 1.08, raoTex.g) * closeAO;

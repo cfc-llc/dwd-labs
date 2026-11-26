@@ -259,16 +259,9 @@ Shader "Stage8F/Terrain"
                           * smoothstep(0.0, 0.04, biomeUV.y) * (1.0 - smoothstep(0.96, 1.0, biomeUV.y));
             float4 bSample = SAMPLE_TEXTURE2D(_OasisBiomeMap, sampler_OasisBiomeMap, saturate(biomeUV)) * inBiome;
 
-            // Monument Valley sand gradient: near-mesa weathered pediment matches talus foot, open desert gently lighter
-            float pedM0 = smoothstep(125.0, 34.0, length(xz - float2(-86.0, 64.0)));
-            float pedM1 = smoothstep(155.0, 46.0, length(xz - float2(101.0, 48.0)));
-            float pedM2 = smoothstep(105.0, 26.0, length(xz - float2(23.0, 164.0)));
-            float pedB0 = smoothstep(220.0, 62.0, length(xz - float2(-112.5, 460.0)));
-            float pedB1 = smoothstep(195.0, 52.0, length(xz - float2(-85.0, 620.0)));
-            float pedB2 = smoothstep(220.0, 62.0, length(xz - float2(4.0, 460.0)));
-            float pedAnalyt = max(max(max(pedM0, pedM1), pedM2), max(max(pedB0, pedB1), pedB2));
+            // Monument Valley sand gradient from baked full-scene oasis_biome_map.png A-channel
             float pedNoise = 0.85 + 0.30 * PcgNoise2(xz * 0.018 + float2(3.1, -4.7));
-            float pedW = saturate(max(bSample.a * 0.92, pedAnalyt) * pedNoise);
+            float pedW = saturate(bSample.a * pedNoise);
             float3 pedScale = lerp(float3(1.06, 1.08, 1.10), float3(0.86, 0.82, 0.80), pedW);
             sandCol *= lerp(float3(1.0, 1.0, 1.0), pedScale, (1.0 - effLakebed));
             sandCol *= lerp(0.92, 1.04, sandAoTex) * (1.0 + (raoRip.r - 0.92) * 0.24 * fineFade);
@@ -299,8 +292,10 @@ Shader "Stage8F/Terrain"
             float2 slopeXZ = lerp(slopeSand, slopeTurf, mossW * 0.65);
 
             // 3. Underwater Lakebed Terracotta-to-Silt + Real Physical Snell-Jacobian Caustics
-            float aboveWater = posWS.y - _LakeWaterY;
-            float inLakeZone = 1.0 - smoothstep(38.0, 50.0, length(xz - float2(-11.0, -6.7)));
+            float waterLevelY = _Stage8WaterLevelY;
+            float aboveWater = posWS.y - waterLevelY;
+            float2 lakeRel = (xz - _Stage8LakeCenterRadius.xy) / max(_Stage8LakeCenterRadius.zw, 1.0);
+            float inLakeZone = 1.0 - smoothstep(1.05, 1.42, length(lakeRel));
             float submerged = (1.0 - smoothstep(-0.06, 0.08, aboveWater)) * inLakeZone;
             if (submerged > 0.01)
             {
@@ -560,24 +555,34 @@ Shader "Stage8F/Terrain"
             struct MetaAttr
             {
                 float4 positionOS : POSITION;
+                float4 color : COLOR;
                 float2 uv1 : TEXCOORD1;
                 float2 uv2 : TEXCOORD2;
             };
             struct MetaVary
             {
                 float4 positionCS : SV_POSITION;
+                float3 posWS : TEXCOORD0;
+                float4 color0 : COLOR;
             };
             MetaVary MetaVert(MetaAttr input)
             {
                 MetaVary o;
                 o.positionCS = UnityMetaVertexPosition(input.positionOS.xyz, input.uv1, input.uv2);
+                o.posWS = TransformObjectToWorld(input.positionOS.xyz);
+                o.color0 = input.color;
                 return o;
             }
             half4 MetaFrag(MetaVary input) : SV_Target
             {
                 MetaInput metaInput = (MetaInput)0;
-                half3 trueSandAlb = lerp(half3(0.64h, 0.155h, 0.045h), (half3)_BaseColor.rgb, 0.20h);
-                metaInput.Albedo = (_IsLakeBed > 0.5) ? (half3)_LakeBedColor.rgb : trueSandAlb;
+                float2 biomeUV = (input.posWS.xz - _OasisBiomeRect.xy) / max(_OasisBiomeRect.zw - _OasisBiomeRect.xy, 1.0);
+                float inBiome = step(0.0, biomeUV.x) * step(biomeUV.x, 1.0) * step(0.0, biomeUV.y) * step(biomeUV.y, 1.0);
+                float4 bSample = SAMPLE_TEXTURE2D(_OasisBiomeMap, sampler_OasisBiomeMap, saturate(biomeUV)) * inBiome;
+                float3 sandAlb = (dot(input.color0.rgb, 1.0) > 0.02) ? input.color0.rgb : _BaseColor.rgb;
+                float3 oasisCol = lerp(sandAlb, _MossColor.rgb, saturate(bSample.r) * 0.54);
+                oasisCol = lerp(oasisCol, _LitterColor.rgb, saturate(bSample.g) * 0.50);
+                metaInput.Albedo = (_IsLakeBed > 0.5) ? (half3)_LakeBedColor.rgb : (half3)oasisCol;
                 metaInput.Emission = 0.0h;
                 return UnityMetaFragment(metaInput);
             }

@@ -28,6 +28,7 @@ Material:
     - _EmissionEnergy: 0
     - _IsNeutralCal: 0
     - _Metallic: 1
+    - _ReceiveGroundDust: 0
     - _Roughness: 0.7
     m_Colors:
     - _BaseColor: {r: 0.8962438, g: 0.8860039, b: 0.865042, a: 1}

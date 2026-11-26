@@ -49,8 +49,7 @@ public class Stage8FVolumetricFogFeature : ScriptableRendererFeature
             var camData = frameData.Get<UniversalCameraData>();
             if (camData.camera.cameraType != CameraType.Game && (!allowSceneView || camData.camera.cameraType != CameraType.SceneView))
                 return;
-            string cname = camData.camera.name;
-            if (cname.Contains("Planar") || cname.Contains("RainOcc"))
+            if (camData.camera.TryGetComponent<Stage8SkipPostPasses>(out _))
                 return;
 
             var resourceData = frameData.Get<UniversalResourceData>();
@@ -150,7 +149,7 @@ public class Stage8FVolumetricFogFeature : ScriptableRendererFeature
             var camData = frameData.Get<UniversalCameraData>();
             if (camData.camera.cameraType != CameraType.Game && camData.camera.cameraType != CameraType.SceneView && camData.camera.cameraType != CameraType.Reflection)
                 return;
-            if (camData.camera.name.Contains("RainOcc"))
+            if (camData.camera.TryGetComponent<Stage8SkipPostPasses>(out _))
                 return;
 
             var resourceData = frameData.Get<UniversalResourceData>();

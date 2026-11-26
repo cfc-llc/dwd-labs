@@ -33,8 +33,6 @@ Shader "Stage8F/VolumetricFog"
         float3 _Stage8FogSunDir;
         float3 _Stage8FogSunColor;
         float _Stage8CloudCoverage;
-        float _Stage8CloudBreakStrength;
-        float4 _Stage8CloudBreakCenterXZ;
         float _Stage8Wetness;
 
         float FogHash21(float2 p)
@@ -72,17 +70,10 @@ Shader "Stage8F/VolumetricFog"
             float2 p = hitXZ * 0.0052;
             float2 warp = float2(FogFbm3(p * 0.65 + float2(2.3, 4.1)), FogFbm3(p * 0.65 - float2(5.1, 1.7)));
             float cloudVal = saturate((FogFbm3(p + (warp - 0.5) * 1.45) - 0.30) / 0.42);
-            if (_Stage8CloudBreakStrength > 0.01)
+            if (_Stage8CloudCoverage > 0.50)
             {
-                float distB = length(hitXZ - _Stage8CloudBreakCenterXZ.xy);
-                float breakR = max(_Stage8CloudBreakCenterXZ.z, 125.0);
-                float radial = smoothstep(breakR * 1.15, breakR * 0.25, distB);
-                float gapRays = smoothstep(0.25, 0.78, FogFbm3(p * 2.9 - float2(4.1, 6.7)));
-                cloudVal -= _Stage8CloudBreakStrength * radial * lerp(0.32, 0.92, gapRays);
-            }
-            else if (_Stage8CloudCoverage < 0.35)
-            {
-                cloudVal -= smoothstep(260.0, 120.0, length(hitXZ - float2(302.0, -122.0))) * 0.65;
+                float gapRays = smoothstep(0.28, 0.80, FogFbm3(p * 2.1 - float2(4.1, 6.7)));
+                cloudVal -= gapRays * 0.28 * saturate((_Stage8CloudCoverage - 0.50) * 2.0);
             }
             float thresh = 1.0 - clamp(_Stage8CloudCoverage, 0.0, 0.98);
             return 1.0 - smoothstep(thresh - 0.12, thresh + 0.16, cloudVal) * lerp(0.58, 0.72, saturate(_Stage8Wetness));
@@ -134,7 +125,9 @@ Shader "Stage8F/VolumetricFog"
             float groundDens = _Stage8GroundFogParams.x;
             float hScale = max(1.0, _Stage8GroundFogParams.y);
             float hBase = _Stage8GroundFogParams.z;
-            float nightStrength = _Stage8FogEmissivePos.w;
+            float hlFogStrength = _Stage8FogHeadlightDir.w;
+            float emFogStrength = _Stage8FogEmissivePos.w;
+            float nightStrength = max(hlFogStrength, emFogStrength);
             float rainMistActive = saturate(_Stage8RainIntensity) * _Stage8RainMotionActive;
 
             float3 accumScatter = 0.0;
@@ -173,35 +166,37 @@ Shader "Stage8F/VolumetricFog"
                     + rainMistScatter
                     + _Stage8FogSunColor * (_Stage8VolFogColor.a * sunPhase * shadow * 0.65 * nearSunFade);
 
-                // Nighttime forward-scattered volumetric pool from Hero Tank headlights & Look-Dev Emissive ball
-                if (nightStrength > 0.05 && t < 160.0)
+                // Nighttime forward-scattered volumetric pool from headlights (when active) & Look-Dev Emissive ball
+                if (hlFogStrength > 0.01 && t < 160.0)
                 {
+                    float3 hlDir = normalize(_Stage8FogHeadlightDir.xyz);
                     float3 toHeadL = p - _Stage8FogHeadlightPosL.xyz;
                     float dL = length(toHeadL);
                     if (dL < 55.0)
                     {
-                        float3 hlDir = normalize(_Stage8FogHeadlightDir.xyz);
                         float coneL = smoothstep(0.62, 0.94, dot(toHeadL / max(dL, 1e-3), hlDir));
                         float attL = coneL * smoothstep(0.45, 1.85, dL) / (1.0 + dL * dL * 0.045);
                         float phL = min(HgPhase(dot(rayDir, -toHeadL / max(dL, 1e-3)), 0.58), 0.82);
-                        stepLight += float3(1.0, 0.92, 0.72) * min(attL * phL * nightStrength * 22.0, 1.1);
+                        stepLight += float3(1.0, 0.92, 0.72) * min(attL * phL * hlFogStrength * 22.0, 1.1);
                     }
                     float3 toHeadR = p - _Stage8FogHeadlightPosR.xyz;
                     float dR = length(toHeadR);
                     if (dR < 55.0)
                     {
-                        float3 hlDir = normalize(_Stage8FogHeadlightDir.xyz);
                         float coneR = smoothstep(0.62, 0.94, dot(toHeadR / max(dR, 1e-3), hlDir));
                         float attR = coneR * smoothstep(0.45, 1.85, dR) / (1.0 + dR * dR * 0.045);
                         float phR = min(HgPhase(dot(rayDir, -toHeadR / max(dR, 1e-3)), 0.58), 0.82);
-                        stepLight += float3(1.0, 0.92, 0.72) * min(attR * phR * nightStrength * 22.0, 1.1);
+                        stepLight += float3(1.0, 0.92, 0.72) * min(attR * phR * hlFogStrength * 22.0, 1.1);
                     }
+                }
+                if (emFogStrength > 0.01 && t < 160.0)
+                {
                     float3 toEm = p - _Stage8FogEmissivePos.xyz;
                     float dEm = length(toEm);
                     if (dEm < 24.0)
                     {
                         float attEm = smoothstep(0.35, 1.2, dEm) / (1.0 + dEm * dEm * 0.14);
-                        stepLight += float3(1.0, 0.74, 0.34) * min(attEm * nightStrength * 5.2, 0.9);
+                        stepLight += float3(1.0, 0.74, 0.34) * min(attEm * emFogStrength * 5.2, 0.9);
                     }
                 }
 

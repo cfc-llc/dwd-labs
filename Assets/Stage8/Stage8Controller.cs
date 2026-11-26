@@ -39,7 +39,6 @@ public class Stage8Controller : MonoBehaviour
     public Camera planarReflCam;
     public Texture2D staticRainOcclusionTex;
     public Texture2D terrainHeightTex;
-    public GameObject cloudShadowCanopy;
     public GameObject rainParticlesGo;
     public GameObject rainSplashesGo;
     public GameObject rainCurtainsGo;
@@ -88,13 +87,6 @@ public class Stage8Controller : MonoBehaviour
 
     static readonly Matrix4x4[] BatchBuf = new Matrix4x4[500];
 
-    // 2026-11-24 (Claude Opus 5.5 · claude.ai, J accepted SR-71 rev 2): the SR-71 replaces the hero tank as the
-    // showcase vehicle at runtime (play mode and builds only, so the scene file stays untouched). The tank keeps its
-    // GameObject and lights (tests and stress instances still use it); only its renderers are switched off.
-    // 11-24 J: moved toward the lake onto the road so V1 shows the whole aircraft. Blender (2,-50,0.36) yaw -70 deg -> Unity (x, z, y) mirror => position (2, y, -50), yaw +70 deg (Neon's frame).
-    static readonly Vector3 SR71Pos = new Vector3(2f, 0.36f, -50f);
-    const float SR71YawUnity = 70f;
-    static readonly Vector3[] SR71WheelsLocal = { new Vector3(0f, 0f, -6.774f), new Vector3(2.55f, 0f, 4.026f), new Vector3(-2.55f, 0f, 4.026f) };
     GameObject sr71Instance;
     public GameObject HeroSR71 => sr71Instance;
     public Stage8DynamicFX DynamicFX => dynamicFX;
@@ -108,7 +100,7 @@ public class Stage8Controller : MonoBehaviour
         Shader srSh = sr71Shader != null ? sr71Shader : Shader.Find("Stage8F/SR71");
         Shader fsSh = fireSmokeShader != null ? fireSmokeShader : Shader.Find("Stage8F/FireSmoke");
         Shader ltSh = lightningShader != null ? lightningShader : Shader.Find("Stage8F/Lightning");
-        dynamicFX.Initialize(sr71Instance, srSh, fsSh, ltSh);
+        dynamicFX.Initialize(sr71Instance, sceneData, srSh, fsSh, ltSh);
     }
 
     public void SpawnFrozenLightning()
@@ -139,197 +131,139 @@ public class Stage8Controller : MonoBehaviour
 
     void Awake()
     {
-        if (planarReflCam != null) planarReflCam.cameraType = CameraType.Reflection;
+        if (planarReflCam != null)
+        {
+            planarReflCam.cameraType = CameraType.Reflection;
+            if (planarReflCam.GetComponent<Stage8SkipPostPasses>() == null)
+                planarReflCam.gameObject.AddComponent<Stage8SkipPostPasses>();
+        }
         if (Application.isPlaying) InstallSR71();
     }
 
     void InstallSR71()
     {
-        if (sr71Instance != null) return;
-        var prefab = Resources.Load<GameObject>("SR71_Blackbird");
-        if (prefab == null) { Debug.LogError("[Stage8] SR-71 asset missing: Resources/SR71_Blackbird.glb"); return; }
-        if (tankRoot != null)
+        if (sr71Instance != null || sceneData == null || !sceneData.heroVehicle.enabled) return;
+        var hv = sceneData.heroVehicle;
+        var prefab = Resources.Load<GameObject>(hv.resourceName);
+        if (prefab == null) { Debug.LogError($"[Stage8] Hero vehicle asset missing: Resources/{hv.resourceName}"); return; }
+        if (hv.hideLegacyHeroTank && tankRoot != null)
         {
             foreach (var r in tankRoot.GetComponentsInChildren<Renderer>(true)) r.enabled = false;
             foreach (var l in tankRoot.GetComponentsInChildren<Light>(true)) l.enabled = false;
             foreach (var c in tankRoot.GetComponentsInChildren<Collider>(true)) c.enabled = false;
         }
-        var rot = Quaternion.Euler(0f, SR71YawUnity, 0f);
-        var pos = SR71Pos;
-        // Ground the wheels on the sculpted Part B terrain collider.
-        Physics.SyncTransforms();
-        float top = float.NegativeInfinity;
-        foreach (var w in SR71WheelsLocal)
-        {
-            Vector3 wp = pos + rot * w;
-            foreach (var h in Physics.RaycastAll(new Vector3(wp.x, 400f, wp.z), Vector3.down, 800f, ~0, QueryTriggerInteraction.Ignore))
-                if (h.collider != null && (h.collider.name.StartsWith("Terrain_DesertChassis") || h.collider.name.StartsWith("Road_Network"))) top = Mathf.Max(top, h.point.y);
-        }
-        if (!float.IsNegativeInfinity(top)) pos.y = top - 0.03f;
-        // Neon's scene converts glTF->Unity by negating Z (Stage8FGlbReader), glTFast negates X: the two frames differ by
-        // a 180 deg turn about Y, so the glTFast-imported aircraft gets that extra turn to face the same way as in Blender.
-        sr71Instance = Instantiate(prefab, pos, rot * Quaternion.Euler(0f, 180f, 0f), tankRoot != null ? tankRoot.transform.parent : transform);
+        var rot = Quaternion.Euler(0f, hv.yawDeg, 0f);
+        sr71Instance = Instantiate(prefab, hv.position, rot, tankRoot != null ? tankRoot.transform.parent : transform);
         sr71Instance.name = "Hero_SR71";
 
-        // Canopy glass: reuse Neon's tuned refractive look-dev glass shader (glTFast has no true transmission on URP).
-        Material glassSrc = null;
-        foreach (var r in FindObjectsByType<Renderer>(FindObjectsInactive.Include, FindObjectsSortMode.None))
-            if (r.name.Contains("Ball_Glass") && r.sharedMaterial != null) { glassSrc = r.sharedMaterial; break; }
-        Material glass = null;
-        if (glassSrc != null)
+        // Compute wheel contact points directly from instantiated lowest mesh vertices
+        float minLocalY = float.MaxValue;
+        var filters = sr71Instance.GetComponentsInChildren<MeshFilter>(true);
+        var rootInv = sr71Instance.transform.worldToLocalMatrix;
+        foreach (var mf in filters)
         {
-            glass = new Material(glassSrc) { name = "Mat_SR71_CanopyGlass_Unity" };
-            if (glass.HasProperty("_Tint")) glass.SetColor("_Tint", new Color(0.46f, 0.54f, 0.62f));
-            if (glass.HasProperty("_IsCanopyGlass")) glass.SetFloat("_IsCanopyGlass", 1f);
+            if (mf.sharedMesh == null) continue;
+            var m2r = rootInv * mf.transform.localToWorldMatrix;
+            foreach (var v in mf.sharedMesh.vertices)
+            {
+                float y = m2r.MultiplyPoint3x4(v).y;
+                if (y < minLocalY) minLocalY = y;
+            }
         }
-
-        Shader srSh = sr71Shader != null ? sr71Shader : Shader.Find("Stage8F/SR71");
-        var srMatCache = new System.Collections.Generic.Dictionary<string, Material>();
-        Material ConvertSr71OpaqueMat(Material src)
+        Vector3 sumA = Vector3.zero, sumB = Vector3.zero, sumC = Vector3.zero;
+        int cntA = 0, cntB = 0, cntC = 0;
+        if (minLocalY < float.MaxValue)
         {
-            string mName = src != null ? src.name : "Mat_SR71_Body";
-            if (srMatCache.TryGetValue(mName, out var cached)) return cached;
-
-            var m = new Material(srSh) { name = mName + "_Stage8F" };
-            Color fallbackLin = new Color(0.00657f, 0.00694f, 0.00826f);
-            float fallbackMet = 0.12f;
-            float fallbackRgh = 0.62f;
-            Color fallbackEmLin = Color.black;
-            float fallbackEmEnergy = 0f;
-            float wetEn = 1f;
-
-            if (mName.Contains("CockpitInterior"))
+            foreach (var mf in filters)
             {
-                fallbackLin = new Color(0.0100f, 0.0100f, 0.0116f);
-                fallbackMet = 0f; fallbackRgh = 0.80f; wetEn = 0f;
-            }
-            else if (mName.Contains("GearMetal"))
-            {
-                fallbackLin = new Color(0.1473f, 0.1549f, 0.1626f);
-                fallbackMet = 0.65f; fallbackRgh = 0.45f;
-            }
-            else if (mName.Contains("Tire"))
-            {
-                fallbackLin = new Color(0.00394f, 0.00394f, 0.00394f);
-                fallbackMet = 0f; fallbackRgh = 0.90f;
-            }
-            else if (mName.Contains("MarkingRed"))
-            {
-                fallbackLin = new Color(0.3424f, 0.00719f, 0.00490f);
-                fallbackMet = 0f; fallbackRgh = 0.70f;
-            }
-            else if (mName.Contains("DuctMetal"))
-            {
-                fallbackLin = new Color(0.00854f, 0.00785f, 0.00719f);
-                fallbackMet = 0.75f; fallbackRgh = 0.42f;
-            }
-            else if (mName.Contains("NavRed"))
-            {
-                fallbackLin = new Color(0.80f, 0.05f, 0.04f);
-                fallbackMet = 0f; fallbackRgh = 0.35f;
-                fallbackEmLin = new Color(1.0f, 0.05f, 0.03f);
-                fallbackEmEnergy = 1.5f;
-            }
-            else if (mName.Contains("NavGreen"))
-            {
-                fallbackLin = new Color(0.05f, 0.70f, 0.20f);
-                fallbackMet = 0f; fallbackRgh = 0.35f;
-                fallbackEmLin = new Color(0.05f, 1.0f, 0.25f);
-                fallbackEmEnergy = 1.5f;
-            }
-            else if (mName.Contains("NavWhite"))
-            {
-                fallbackLin = new Color(0.90f, 0.90f, 0.90f);
-                fallbackMet = 0f; fallbackRgh = 0.35f;
-                fallbackEmLin = new Color(1.0f, 0.97f, 0.90f);
-                fallbackEmEnergy = 1.5f;
-            }
-
-            Color baseCol = (src != null && src.HasProperty("baseColorFactor")) ? src.GetColor("baseColorFactor") : fallbackLin.gamma;
-            float met = (src != null && src.HasProperty("metallicFactor")) ? src.GetFloat("metallicFactor") : fallbackMet;
-            float rgh = (src != null && src.HasProperty("roughnessFactor")) ? src.GetFloat("roughnessFactor") : fallbackRgh;
-            Color emCol = fallbackEmLin;
-            float emEnergy = fallbackEmEnergy;
-            if (src != null && src.HasProperty("emissiveFactor"))
-            {
-                Color srcEm = src.GetColor("emissiveFactor");
-                if (srcEm.maxColorComponent > 0.01f)
+                if (mf.sharedMesh == null) continue;
+                var m2r = rootInv * mf.transform.localToWorldMatrix;
+                foreach (var v in mf.sharedMesh.vertices)
                 {
-                    emCol = srcEm;
-                    emEnergy = 1.0f;
+                    Vector3 lv = m2r.MultiplyPoint3x4(v);
+                    if (lv.y > minLocalY + 0.08f) continue;
+                    if (lv.z < 0f) { sumA += lv; cntA++; }
+                    else if (lv.x >= 0f) { sumB += lv; cntB++; }
+                    else { sumC += lv; cntC++; }
                 }
             }
+        }
+        var contactPts = new System.Collections.Generic.List<Vector3>(3);
+        if (cntA > 0) contactPts.Add(sumA / cntA);
+        if (cntB > 0) contactPts.Add(sumB / cntB);
+        if (cntC > 0) contactPts.Add(sumC / cntC);
+        if (contactPts.Count == 0) contactPts.Add(Vector3.zero);
 
-            m.SetColor("_BaseColor", baseCol);
-            m.SetFloat("_Metallic", met);
-            m.SetFloat("_Roughness", Mathf.Clamp(rgh, 0.02f, 1.0f));
-            m.SetColor("_EmissionColor", emCol);
-            m.SetFloat("_EmissionEnergy", emEnergy);
-            m.SetFloat("_WetEnabled", wetEn);
-            m.SetFloat("_BeadScale", 1.85f);
-            if (emEnergy > 0.01f && emCol.maxColorComponent > 0.01f)
-                m.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeIndirectEmission;
-
-            srMatCache[mName] = m;
-            return m;
+        Physics.SyncTransforms();
+        float top = float.NegativeInfinity;
+        foreach (var w in contactPts)
+        {
+            Vector3 wp = hv.position + rot * w;
+            foreach (var h in Physics.RaycastAll(new Vector3(wp.x, 400f, wp.z), Vector3.down, 800f, Stage8Layers.GroundMask, QueryTriggerInteraction.Ignore))
+                if (h.collider != null) top = Mathf.Max(top, h.point.y);
+        }
+        if (!float.IsNegativeInfinity(top))
+        {
+            Vector3 grounded = hv.position;
+            grounded.y = top - 0.03f;
+            sr71Instance.transform.position = grounded;
         }
 
-        int upgradedCount = 0;
+        var bindingMap = new System.Collections.Generic.Dictionary<string, Material>(System.StringComparer.Ordinal);
+        if (sceneData.sr71MaterialBindings != null)
+        {
+            foreach (var b in sceneData.sr71MaterialBindings)
+                if (!string.IsNullOrEmpty(b.name) && b.material != null && !bindingMap.ContainsKey(b.name))
+                    bindingMap[b.name] = b.material;
+        }
+
+        int boundCount = 0;
         foreach (var r in sr71Instance.GetComponentsInChildren<Renderer>(true))
         {
+            r.gameObject.layer = Stage8Layers.Solid;
             r.shadowCastingMode = ShadowCastingMode.On;
             var mats = r.sharedMaterials;
             bool changed = false;
+            bool isGlass = false;
             for (int i = 0; i < mats.Length; i++)
             {
                 var cur = mats[i];
                 if (cur == null) continue;
-                if (cur.name.StartsWith("Mat_SR71_CanopyGlass"))
+                string key = cur.name.EndsWith(" (Instance)") ? cur.name.Substring(0, cur.name.Length - " (Instance)".Length) : cur.name;
+                if (bindingMap.TryGetValue(key, out var boundMat))
                 {
-                    if (glass != null) { mats[i] = glass; changed = true; }
-                }
-                else if (srSh != null)
-                {
-                    mats[i] = ConvertSr71OpaqueMat(cur);
+                    mats[i] = boundMat;
                     changed = true;
-                    upgradedCount++;
+                    boundCount++;
                 }
+                if (mats[i] != null && mats[i].shader != null && mats[i].shader.name == "Stage8F/LookDevGlass")
+                    isGlass = true;
             }
             if (changed) r.sharedMaterials = mats;
-            bool isGlass = false;
-            foreach (var m in r.sharedMaterials)
-            {
-                if (m != null && ((m.shader != null && m.shader.name == "Stage8F/LookDevGlass") || m.name.Contains("CanopyGlass")))
-                {
-                    isGlass = true;
-                    break;
-                }
-            }
             r.renderingLayerMask = isGlass ? 1u : (1u | (1u << 1));
         }
-        foreach (var mf in sr71Instance.GetComponentsInChildren<MeshFilter>(true))
+        foreach (var mf in filters)
         {
+            mf.gameObject.layer = Stage8Layers.Solid;
             if (mf.sharedMesh == null || mf.GetComponent<Collider>() != null) continue;
             try { mf.gameObject.AddComponent<MeshCollider>().sharedMesh = mf.sharedMesh; } catch (Exception) { }
         }
-        Debug.Log($"[Stage8] SR-71 installed at {pos} yaw {SR71YawUnity} (glass={(glass != null ? glassSrc.shader.name : "glTFast")}, opaque={upgradedCount}x {(srSh ? srSh.name : "glTFast")})");
+        Physics.SyncTransforms();
+        Debug.Log($"[Stage8] SR-71 installed at {sr71Instance.transform.position} yaw {hv.yawDeg} (bound {boundCount} materials from Stage8FSceneData)");
         EnsureDynamicFX();
     }
 
-    // 2026-11-24 (Claude Opus 5.5 · claude.ai, J: make it real-time like Godot): the rain-occlusion map is rebuilt
-    // from the live scene whenever the weather or the tank count changes (Godot re-renders its RainOcclusionViewport
-    // on the same events). Neon's baked map stays as the fallback and as the ground-height source.
-    Texture2D bakedRainOcclusionTex;
     Texture2D runtimeRainOcclusionTex;
 
     public void RefreshRuntimeRainOcclusion(string reason)
     {
         if (!Application.isPlaying) return;
-        if (bakedRainOcclusionTex == null) bakedRainOcclusionTex = staticRainOcclusionTex;
         var log = new System.Text.StringBuilder();
         var sw = System.Diagnostics.Stopwatch.StartNew();
         Texture2D tex = null;
-        try { tex = Stage8RainOccRuntime.Build(bakedRainOcclusionTex, RainFallDir, runtimeRainOcclusionTex, log); }
+        Vector4 occRect = sceneData != null && sceneData.rainOccRect.z > 0f ? sceneData.rainOccRect : new Vector4(-110f, -110f, 1f / 220f, 1f / 220f);
+        Vector4 thRect = sceneData != null && sceneData.terrainHeightRect.z > 0f ? sceneData.terrainHeightRect : new Vector4(-260f, -180f, 1f / 520f, 1f / 860f);
+        try { tex = Stage8RainOccRuntime.Build(occRect, terrainHeightTex, thRect, RainFallDir, runtimeRainOcclusionTex, log); }
         catch (Exception e) { log.Append("build exception: ").Append(e.Message); }
         sw.Stop();
         if (tex != null)
@@ -337,9 +271,10 @@ public class Stage8Controller : MonoBehaviour
             runtimeRainOcclusionTex = tex;
             staticRainOcclusionTex = tex;
             Shader.SetGlobalTexture("_Stage8RainOccTex", tex);
+            Shader.SetGlobalVector("_Stage8RainOccRect", occRect);
         }
         string ao = sr71Instance != null
-            ? $" SR-71 area sky-AO runtime={Stage8RainOccRuntime.SampleAO(tex, sr71Instance.transform.position, 4f):F3} baked={Stage8RainOccRuntime.SampleAO(bakedRainOcclusionTex, sr71Instance.transform.position, 4f):F3};"
+            ? $" SR-71 area sky-AO={Stage8RainOccRuntime.SampleAO(tex, sr71Instance.transform.position, 4f):F3};"
             : "";
         string msg = $"[Stage8] RainOcc runtime ({reason}): method={Stage8RainOccRuntime.LastMethod}, {sw.ElapsedMilliseconds} ms;{ao} {log}";
         Debug.Log(msg);
@@ -615,9 +550,7 @@ public class Stage8Controller : MonoBehaviour
             lookdevEmissiveLight.range = 18f;
         }
 
-        // Weather Particles / Canopies (analytical cloud transmittance in shaders replaces hard binary cutout cloud canopy)
-        if (cloudShadowCanopy != null)
-            cloudShadowCanopy.SetActive(false);
+        // Weather Particles (analytical cloud transmittance in shaders replaces hard binary cutout cloud canopy)
         if (rainParticlesGo != null)
             rainParticlesGo.SetActive(rainMotion);
         if (rainSplashesGo != null)
@@ -628,10 +561,8 @@ public class Stage8Controller : MonoBehaviour
             SnapRainCurtainsToCamera(GetActiveCamera());
         }
 
-        // Procedural cloud coverage & storm break globals
+        // Procedural cloud coverage
         Shader.SetGlobalFloat("_Stage8CloudCoverage", isRain ? 0.88f : (isAurora ? 0.0f : 0.22f));
-        Shader.SetGlobalFloat("_Stage8CloudBreakStrength", isRain ? 1.0f : 0.0f);
-        Shader.SetGlobalVector("_Stage8CloudBreakCenterXZ", new Vector4(115f, 230f, 125f, 0f));
 
         // Volumetric & Rayleigh Depth Fog Shader Globals (convert sRGB Godot colors -> Linear for shader SetGlobalVector!)
         static Vector4 LinFog(float r, float g, float b, float a)
@@ -639,6 +570,7 @@ public class Stage8Controller : MonoBehaviour
             Color c = new Color(r, g, b).linear;
             return new Vector4(c.r, c.g, c.b, a);
         }
+        float waterY = sceneData != null ? sceneData.waterLevelY : -1.65f;
         float heavy = optHeavyAtmos ? 1.0f : 0.42f;
         int steps = qualityIndex >= 2 ? 22 : (qualityIndex == 1 ? 16 : 10);
         Shader.SetGlobalFloat("_Stage8VolFogEnabled", 1f);
@@ -646,7 +578,7 @@ public class Stage8Controller : MonoBehaviour
         {
             Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00078f * heavy, 560f, 0.49f, steps));
             Shader.SetGlobalVector("_Stage8VolFogColor", new Vector4(0.21f, 0.26f, 0.32f, 1.18f * heavy));
-            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00084f * heavy, 12.5f, -1.65f, 140f));
+            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00084f * heavy, 12.5f, waterY, 140f));
             Shader.SetGlobalVector("_Stage8GroundFogColor", new Vector4(0.18f, 0.22f, 0.28f, 0.36f * heavy));
             Shader.SetGlobalVector("_Stage8DepthFogParams", new Vector4(0.00132f * heavy, 105f, 0f, 1.0f));
             Shader.SetGlobalVector("_Stage8DepthFogColor", new Vector4(0.28f, 0.33f, 0.39f, 0.48f * heavy));
@@ -656,7 +588,7 @@ public class Stage8Controller : MonoBehaviour
         {
             Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00050f * heavy, 720f, 0.42f, steps));
             Shader.SetGlobalVector("_Stage8VolFogColor", new Vector4(0.018f, 0.056f, 0.142f, 0.48f));
-            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00105f * heavy, 15.0f, -1.65f, 180f));
+            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00105f * heavy, 15.0f, waterY, 180f));
             Shader.SetGlobalVector("_Stage8GroundFogColor", new Vector4(0.022f, 0.068f, 0.152f, 0.30f));
             Shader.SetGlobalVector("_Stage8DepthFogParams", new Vector4(0.00088f * heavy, 110f, 0f, 1.0f));
             Shader.SetGlobalVector("_Stage8DepthFogColor", new Vector4(0.022f, 0.062f, 0.148f, 0.78f));
@@ -666,22 +598,24 @@ public class Stage8Controller : MonoBehaviour
         {
             Shader.SetGlobalVector("_Stage8VolFogParams", new Vector4(0.00026f * heavy, 760f, 0.45f, steps));
             Shader.SetGlobalVector("_Stage8VolFogColor", LinFog(0.78f, 0.85f, 0.95f, 1.12f * heavy));
-            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00042f * heavy, 11.5f, -1.65f, 260f));
+            Shader.SetGlobalVector("_Stage8GroundFogParams", new Vector4(0.00042f * heavy, 11.5f, waterY, 260f));
             Shader.SetGlobalVector("_Stage8GroundFogColor", LinFog(0.84f, 0.84f, 0.87f, 0.0f));
             Shader.SetGlobalVector("_Stage8DepthFogParams", new Vector4(0.72f * (optHeavyAtmos ? 1f : 0.35f), 165f, 1020f, 0.96f));
             Shader.SetGlobalVector("_Stage8DepthFogColor", LinFog(0.70f, 0.80f, 0.89f, 0.0f));
             Shader.SetGlobalVector("_Stage8HorizonFogColor", LinFog(0.74f, 0.81f, 0.91f, 1.0f)); // Matches EvalSkyNoon _SkyHorizon.linear
         }
 
-        Vector3 hlL = headlightLeft ? headlightLeft.transform.position : new Vector3(8.5f, 1.2f, -49.8f);
-        Vector3 hlR = headlightRight ? headlightRight.transform.position : new Vector3(8.5f, 1.2f, -49.8f);
+        bool hlActive = (headlightLeft != null && headlightLeft.enabled) || (headlightRight != null && headlightRight.enabled);
+        Vector3 hlL = headlightLeft ? headlightLeft.transform.position : Vector3.zero;
+        Vector3 hlR = headlightRight ? headlightRight.transform.position : Vector3.zero;
         Vector3 hlD = headlightLeft ? headlightLeft.transform.forward : Vector3.right;
-        if (sr71Instance != null) { hlL = new Vector3(0f, -10000f, 0f); hlR = hlL; }   // no fog cone from the hidden tank
-        Vector3 emP = lookdevEmissiveLight ? lookdevEmissiveLight.transform.position : new Vector3(45.57f, 1.02f, -37.6f);
+        float hlFogStrength = hlActive ? nightStrength : 0f;
+        Vector3 emP = lookdevEmissiveLight ? lookdevEmissiveLight.transform.position : Vector3.zero;
+        float emFogStrength = lookdevEmissiveLight != null ? nightStrength : 0f;
         Shader.SetGlobalVector("_Stage8FogHeadlightPosL", hlL);
         Shader.SetGlobalVector("_Stage8FogHeadlightPosR", hlR);
-        Shader.SetGlobalVector("_Stage8FogHeadlightDir", hlD);
-        Shader.SetGlobalVector("_Stage8FogEmissivePos", new Vector4(emP.x, emP.y, emP.z, nightStrength));
+        Shader.SetGlobalVector("_Stage8FogHeadlightDir", new Vector4(hlD.x, hlD.y, hlD.z, hlFogStrength));
+        Shader.SetGlobalVector("_Stage8FogEmissivePos", new Vector4(emP.x, emP.y, emP.z, emFogStrength));
 
         if (Application.isPlaying)
         {
@@ -714,7 +648,8 @@ public class Stage8Controller : MonoBehaviour
         Shader.SetGlobalFloat("_Stage8RainMotionActive", rainMoving ? 1f : 0f);
         Shader.SetGlobalFloat("_Stage8MesopicFactor", currentMesopic);
         Shader.SetGlobalFloat("_Stage8SunSpecularScale", currentState == "aurora" ? 0.20f : (currentState == "rain" ? 0.08f : 1.0f));
-        Shader.SetGlobalVector("_Stage8TankBasePosWS", tankRoot ? (Vector4)tankRoot.transform.position : new Vector4(8.5f, 0.39f, -49.8f, 1f));
+        Shader.SetGlobalFloat("_Stage8WaterLevelY", sceneData != null ? sceneData.waterLevelY : -1.65f);
+        Shader.SetGlobalVector("_Stage8LakeCenterRadius", sceneData != null && sceneData.lakeCenterRadius.z > 0.1f ? sceneData.lakeCenterRadius : new Vector4(-11f, -6.7f, 40f, 40f));
         Shader.SetGlobalVector("_Stage8RainDirWorld", RainFallDir);
         Shader.SetGlobalFloat("_Stage8PuddleTime", rainFlowTime);
         Shader.SetGlobalFloat("_Stage8MicroNormalStrength", 1.0f);
@@ -731,10 +666,13 @@ public class Stage8Controller : MonoBehaviour
             Shader.SetGlobalVector("_Stage8ActiveCamPos", activeCam.transform.position);
         PushRainDynamicLights(activeCam != null ? activeCam.transform.position : Vector3.zero);
 
+        Vector4 occRect = sceneData != null && sceneData.rainOccRect.z > 0f ? sceneData.rainOccRect : new Vector4(-110f, -110f, 1f / 220f, 1f / 220f);
+        Vector4 thRect = sceneData != null && sceneData.terrainHeightRect.z > 0f ? sceneData.terrainHeightRect : new Vector4(-260f, -180f, 1f / 520f, 1f / 860f);
+
         if (staticRainOcclusionTex != null)
         {
             Shader.SetGlobalTexture("_Stage8RainOccTex", staticRainOcclusionTex);
-            Shader.SetGlobalVector("_Stage8RainOccRect", new Vector4(-110f, -110f, 1f / 220f, 1f / 220f));
+            Shader.SetGlobalVector("_Stage8RainOccRect", occRect);
             Shader.SetGlobalVector("_Stage8RainOccYRange", new Vector4(120f, 140f, 1f, 0.18f));
         }
         else
@@ -745,7 +683,7 @@ public class Stage8Controller : MonoBehaviour
         if (terrainHeightTex != null)
         {
             Shader.SetGlobalTexture("_Stage8TerrainHeightTex", terrainHeightTex);
-            Shader.SetGlobalVector("_Stage8TerrainHeightRect", new Vector4(-260f, -180f, 1f / 520f, 1f / 860f));
+            Shader.SetGlobalVector("_Stage8TerrainHeightRect", thRect);
             Shader.SetGlobalFloat("_Stage8HasTerrainHeight", 1f);
         }
         else
@@ -861,7 +799,7 @@ public class Stage8Controller : MonoBehaviour
         if (planarReflCam == null || srcCam == null) return;
         EnsurePlanarRT();
 
-        const float waterY = -1.65f;
+        float waterY = sceneData != null ? sceneData.waterLevelY : -1.65f;
         Transform st = srcCam.transform;
         Vector3 p = st.position;
         Vector3 f = st.forward;

@@ -28,9 +28,10 @@ Material:
     - _EmissionEnergy: 1
     - _IsNeutralCal: 0
     - _Metallic: 0
+    - _ReceiveGroundDust: 0
     - _Roughness: 0.3
     m_Colors:
     - _BaseColor: {r: 1, g: 0.896, b: 0.665, a: 1}
-    - _EmissionColor: {r: 13.5, g: 9.72, b: 4.05, a: 13.5}
+    - _EmissionColor: {r: 4.8, g: 3.4560003, b: 1.44, a: 4.8}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

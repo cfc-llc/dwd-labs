@@ -143,7 +143,6 @@ Shader "Stage8F/Rock"
             float4 shadowCoord = TransformWorldToShadowCoord(posWS);
 
             float hNorm = saturate(input.rockMeta.z);
-            float footProx = smoothstep(0.18, 0.0, hNorm) * smoothstep(-0.2, 0.7, wn.y) * (1.0 - _IsPebble);
             float upFlat = smoothstep(0.84, 0.96, wn.y);
             float wallMask = 1.0 - smoothstep(0.55, 0.90, abs(wn.y));
 
@@ -203,7 +202,8 @@ Shader "Stage8F/Rock"
 
             // Monument Valley continuous vertical weathering gradient (sand-matched talus foot -> mid cliff -> darkest maroon-umber summit)
             float strataWarp = (Stage8ValueNoise(posWS.xz * 0.032 + float2(1.7, -2.9)) - 0.5) * 0.10 + (strataQ1 - 0.5) * 0.05;
-            float heightDarkCap = lerp(0.52, 1.0, smoothstep(5.0, 20.0, posWS.y));
+            float hAboveGround = max(posWS.y - Stage8SampleGroundHeight(posWS), 0.0);
+            float heightDarkCap = lerp(0.52, 1.0, smoothstep(5.0, 20.0, hAboveGround));
             float hEff = saturate(saturate(hNorm + strataWarp) * heightDarkCap);
             float3 talusFootCol = float3(0.55, 0.132, 0.038);
             float3 midCliffCol = float3(0.33, 0.078, 0.028);
@@ -273,11 +273,6 @@ Shader "Stage8F/Rock"
             float localWet = saturate(max(rainOcc * faceToRain, cliffRunoff * 0.92) * _Stage8Wetness);
             float activeRiv = rivStream * smoothstep(0.10, 0.58, localWet) * wallMask * (1.0 - smoothstep(-0.2, 0.0, wn.y));
 
-            // Base talus desert sand collar (LINEAR terracotta (0.55, 0.15, 0.046), matching terrain desert sand!)
-            float3 sandDust = float3(0.545, 0.128, 0.036);
-            float footDrift = saturate(footProx * 0.85 + (1.0 - smoothstep(0.5, 5.5, posWS.y)) * 0.55) * (1.0 - upFlat * 0.65) * _Stage8OptSeamBevel * (1.0 - _IsPebble);
-            col = lerp(col, sandDust, footDrift * 0.55);
-
             float basinDepth = saturate(input.color0.b);
             float upPitDir = smoothstep(0.88, 0.97, wn.y);
             float pitH = lerp(raoMeso.b, raoMicro.b, 0.72 * microDistFade);
@@ -343,7 +338,7 @@ Shader "Stage8F/Rock"
 
             float rockDustMask, rockDustRough;
             float3 rockDustCol;
-            Stage8EvalGroundProximityDust(posWS, wn, localWet, 4.8, 0.72, rockDustMask, rockDustCol, rockDustRough);
+            Stage8EvalGroundProximityDust(posWS, wn, localWet, 5.2, 0.80, rockDustMask, rockDustCol, rockDustRough);
             col = lerp(col, rockDustCol, rockDustMask);
             roughness = lerp(roughness, rockDustRough, rockDustMask);
             clearCoat *= (1.0 - rockDustMask * 0.78);
