@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using UnityEditor;
+using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEngine;
 
@@ -56,10 +57,26 @@ public static class Stage8FBuildPlayer
 
         string origProduct = PlayerSettings.productName;
         string origCompany = PlayerSettings.companyName;
+        bool origSplashShow = PlayerSettings.SplashScreen.show;
+        bool origSplashLogo = PlayerSettings.SplashScreen.showUnityLogo;
+        Texture2D[] origIcons = PlayerSettings.GetIcons(NamedBuildTarget.Standalone, IconKind.Application);
         try
         {
             PlayerSettings.productName = productName;
             PlayerSettings.companyName = "";
+            PlayerSettings.SplashScreen.show = false;
+            PlayerSettings.SplashScreen.showUnityLogo = false;
+
+            const string iconPath = "Assets/Stage8/BlindTestIcon.png";
+            AssetDatabase.ImportAsset(iconPath, ImportAssetOptions.ForceSynchronousImport);
+            Texture2D iconTex = AssetDatabase.LoadAssetAtPath<Texture2D>(iconPath);
+            if (iconTex != null)
+            {
+                int[] sizes = PlayerSettings.GetIconSizes(NamedBuildTarget.Standalone, IconKind.Application);
+                Texture2D[] icons = new Texture2D[sizes.Length];
+                for (int i = 0; i < icons.Length; i++) icons[i] = iconTex;
+                PlayerSettings.SetIcons(NamedBuildTarget.Standalone, icons, IconKind.Application);
+            }
 
             var opts = new BuildPlayerOptions
             {
@@ -78,6 +95,9 @@ public static class Stage8FBuildPlayer
         }
         finally
         {
+            PlayerSettings.SetIcons(NamedBuildTarget.Standalone, origIcons, IconKind.Application);
+            PlayerSettings.SplashScreen.showUnityLogo = origSplashLogo;
+            PlayerSettings.SplashScreen.show = origSplashShow;
             PlayerSettings.productName = origProduct;
             PlayerSettings.companyName = origCompany;
         }

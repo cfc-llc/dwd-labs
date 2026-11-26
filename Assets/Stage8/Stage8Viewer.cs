@@ -66,6 +66,8 @@ public class Stage8Viewer : MonoBehaviour
             savedWinW = w;
             savedWinH = h;
             Screen.SetResolution(w, h, FullScreenMode.Windowed);
+            QualitySettings.vSyncCount = 0;
+            Application.targetFrameRate = -1;
         }
         if (!controller) controller = FindFirstObjectByType<Stage8Controller>();
         if (!Application.isBatchMode && !Stage8Capture.IsCapturing && !HasAutomatedCliArgs())
