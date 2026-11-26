@@ -485,8 +485,12 @@ public class Stage8DynamicFX : MonoBehaviour
         for (int i = 0; i < hits.Length; i++)
         {
             var c = hits[i].collider;
-            if (c != null && (c.name.StartsWith("Terrain_DesertChassis") || c.name.StartsWith("Terrain_HorizonSkirt") || c.name.StartsWith("Road_Network")))
-                bestY = Mathf.Max(bestY, hits[i].point.y);
+            if (c == null) continue;
+            string n = c.name;
+            if (n.Contains("Rain") || n.Contains("Fog") || n.Contains("Water") || n.Contains("Puddle") ||
+                n.Contains("Sky") || n.Contains("Aurora") || n.Contains("Fire") || n.Contains("Smoke"))
+                continue;
+            bestY = Mathf.Max(bestY, hits[i].point.y);
         }
         return Mathf.Max(bestY, -1.65f);
     }

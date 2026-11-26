@@ -413,7 +413,7 @@ Shader "Stage8F/Terrain"
             col *= lerp(1.0, 0.86, puddleHalo * 0.55);
             col *= lerp(1.0, 0.86, wetHalo * 0.55);
             col *= lerp(1.0, 0.80, wetSheenRaw * 0.55);
-            col *= lerp(1.0, 0.68, smoothstep(0.35, 0.85, input.concavity) * localWet);
+            col *= lerp(1.0, 0.82, smoothstep(0.42, 0.90, input.concavity) * localWet);
             col = lerp(col, col * 0.88, rivFlow * 0.30);
 
             // Anchor trees & tank into overcast sky hemisphere occlusion contact shadows

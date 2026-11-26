@@ -183,6 +183,64 @@ public static class Stage8FGeometryTools
         }
     }
 
+    static int AuditRockOpenEdges(
+        IList<Vector3> pts,
+        IList<(int a, int b, int c, int surf, float wear, float ao)> tris,
+        float tolM,
+        List<Vector3> outBadPts,
+        out int nonManifoldCount)
+    {
+        float invT = 1.0f / Mathf.Max(tolM, 1e-5f);
+        var wmap = new Dictionary<long, int>(pts.Count);
+        var wPos = new List<Vector3>(pts.Count);
+        var vid = new int[pts.Count];
+        for (int i = 0; i < pts.Count; i++)
+        {
+            Vector3 p = pts[i];
+            int qx = Mathf.RoundToInt(p.x * invT);
+            int qy = Mathf.RoundToInt(p.y * invT);
+            int qz = Mathf.RoundToInt(p.z * invT);
+            long k = CellKey3(qx, qy, qz);
+            if (!wmap.TryGetValue(k, out int id))
+            {
+                id = wPos.Count;
+                wPos.Add(p);
+                wmap[k] = id;
+            }
+            vid[i] = id;
+        }
+        var ec = new Dictionary<ulong, int>(tris.Count * 2);
+        for (int ti = 0; ti < tris.Count; ti++)
+        {
+            var t = tris[ti];
+            int a = vid[t.a], b = vid[t.b], c = vid[t.c];
+            if (a == b || b == c || c == a) continue;
+            ulong e0 = MakeEdgeKey(a, b); ec[e0] = ec.TryGetValue(e0, out int c0) ? c0 + 1 : 1;
+            ulong e1 = MakeEdgeKey(b, c); ec[e1] = ec.TryGetValue(e1, out int c1) ? c1 + 1 : 1;
+            ulong e2 = MakeEdgeKey(c, a); ec[e2] = ec.TryGetValue(e2, out int c2) ? c2 + 1 : 1;
+        }
+        int openCnt = 0;
+        nonManifoldCount = 0;
+        if (outBadPts != null) outBadPts.Clear();
+        foreach (var kv in ec)
+        {
+            if (kv.Value == 1)
+            {
+                openCnt++;
+                if (outBadPts != null)
+                {
+                    outBadPts.Add(wPos[(int)(kv.Key >> 32)]);
+                    outBadPts.Add(wPos[(int)(kv.Key & 0xffffffff)]);
+                }
+            }
+            else if (kv.Value > 2)
+            {
+                nonManifoldCount++;
+            }
+        }
+        return openCnt;
+    }
+
     struct RockVert
     {
         public Vector3 pos;
@@ -318,6 +376,30 @@ public static class Stage8FGeometryTools
         }
 
         if (tris.Count < 4) return BuildRawGlbMesh(rawMesh, unityName, false, true);
+
+        // Extend bottom rim vertices down by -6.0m on landmarks so lifted mesas never float 360 deg
+        bool isLandmarkSkirt = unityName.Contains("Mesa_") || unityName.Contains("Butte_") ||
+                               unityName.Contains("Ridge_") || unityName.Contains("Hill_") || unityName.Contains("Rock_");
+        if (isLandmarkSkirt)
+        {
+            float rimY = minY + 0.50f;
+            for (int vi = 0; vi < uPos.Count; vi++)
+            {
+                if (uPos[vi].y <= rimY)
+                {
+                    Vector3 p = uPos[vi];
+                    uPos[vi] = new Vector3(p.x, p.y - 6.0f, p.z);
+                }
+            }
+            minY -= 6.0f;
+            heightSpan = Mathf.Max(0.25f, bMax.y - minY);
+            for (int ti = 0; ti < tris.Count; ti++)
+            {
+                var t = tris[ti];
+                Vector3 tn = Vector3.Cross(uPos[t.b] - uPos[t.a], uPos[t.c] - uPos[t.a]);
+                triN[ti] = tn.sqrMagnitude > 1e-10f ? tn.normalized : triN[ti];
+            }
+        }
 
         for (int ti = 0; ti < tris.Count; ti++)
         {
@@ -523,6 +605,14 @@ public static class Stage8FGeometryTools
         // At u0: f0 exits (u0->v0) on one side of face f0 while f1 enters (v0->u0) on opposite side,
         // giving exact cyclic walk vc: f1 -> f0 at u0 and f0 -> f1 at v0.
         var vertNextFace = new Dictionary<int, Dictionary<int, int>>();
+        var nonCreaseAdj = new Dictionary<int, List<(int f0, int f1, int ov)>>();
+        // Pin bottom rim vertices so bottom ground skirts never bevel inward
+        for (int vi = 0; vi < uPos.Count; vi++)
+        {
+            if (uPos[vi].y <= minY + 0.60f)
+                isOpenV.Add(vi);
+        }
+
         foreach (var kv in edgeFaces)
         {
             int ea = (int)(kv.Key >> 32), eb = (int)(kv.Key & 0xffffffff);
@@ -544,8 +634,39 @@ public static class Stage8FGeometryTools
                 if (!vertNextFace.TryGetValue(v0, out var mV)) { mV = new Dictionary<int, int>(); vertNextFace[v0] = mV; }
                 mV[f0] = f1;
                 if (Vector3.Dot(faceN[f0], faceN[f1]) < 0.945f)
+                {
                     isCrease.Add(kv.Key);
+                }
+                else
+                {
+                    if (!nonCreaseAdj.TryGetValue(u0, out var ncU)) { ncU = new List<(int, int, int)>(2); nonCreaseAdj[u0] = ncU; }
+                    ncU.Add((f0, f1, v0));
+                    if (!nonCreaseAdj.TryGetValue(v0, out var ncV)) { ncV = new List<(int, int, int)>(2); nonCreaseAdj[v0] = ncV; }
+                    ncV.Add((f0, f1, u0));
+                }
             }
+        }
+
+        // Verify single closed cyclic ring around every non-open vertex
+        for (int vc = 0; vc < uPos.Count; vc++)
+        {
+            if (isOpenV.Contains(vc)) continue;
+            if (!vertNextFace.TryGetValue(vc, out var vmap) || vmap.Count < 3)
+            {
+                isOpenV.Add(vc);
+                continue;
+            }
+            int sf = -1;
+            foreach (int kF in vmap.Keys) { sf = kF; break; }
+            int cf = sf, cnt = 0;
+            for (int step = 0; step <= vmap.Count; step++)
+            {
+                cnt++;
+                if (!vmap.TryGetValue(cf, out cf)) break;
+                if (cf == sf) break;
+            }
+            if (cf != sf || cnt != vmap.Count)
+                isOpenV.Add(vc);
         }
 
         var faceVertAlt = new Dictionary<ulong, float>();
@@ -570,185 +691,273 @@ public static class Stage8FGeometryTools
             }
         }
 
-        var cornerMap = new Dictionary<ulong, Vector3>();
+        List<Vector3> interPos = null;
+        List<Color> interCol = null;
+        List<Vector2> interUv = null;
+        List<float> interWear = null;
+        List<float> interAo = null;
+        List<(int a, int b, int c, int surf, float wear, float ao)> interTris = null;
         float maxShiftLocal = 0f;
+        int totalBevelEdges = 0, terraceBevelEdges = 0, totalTruncCorners = 0;
 
-        for (int fid = 0; fid < faces.Count; fid++)
+        void RunBevelPass(HashSet<int> pinnedVerts)
         {
-            Vector3 fn = faceN[fid];
-            Vector3 refAx = Mathf.Abs(fn.y) < 0.92f ? Vector3.up : Vector3.right;
-            Vector3 fu = Vector3.Cross(fn, refAx).normalized;
-            Vector3 fv = Vector3.Cross(fn, fu).normalized;
+            var cornerMap = new Dictionary<ulong, Vector3>();
+            maxShiftLocal = 0f;
 
-            foreach (var loop in faceLoops[fid])
+            for (int fid = 0; fid < faces.Count; fid++)
             {
-                int m = loop.Count;
-                for (int k = 0; k < m; k++)
-                {
-                    int vp = loop[(k - 1 + m) % m];
-                    int vc = loop[k];
-                    int vn = loop[(k + 1) % m];
-                    Vector3 shift = Vector3.zero;
-                    if (!isOpenV.Contains(vc))
-                    {
-                        ulong eIn = MakeEdgeKey(vp, vc);
-                        ulong eOut = MakeEdgeKey(vc, vn);
-                        float dInLen = Vector3.Distance(uPos[vc], uPos[vp]);
-                        float dOutLen = Vector3.Distance(uPos[vn], uPos[vc]);
-                        float altLim = faceVertAlt.TryGetValue(MakeDirKey(fid, vc), out float al) ? al : 1e6f;
-                        float vcLim = Mathf.Min(Mathf.Min(minIncLen[vc], minTriEdge[vc]), altLim);
-                        float wIn = isCrease.Contains(eIn) ? Mathf.Min(dBase, Mathf.Min(0.32f * dInLen, 0.32f * vcLim)) : 0f;
-                        float wOut = isCrease.Contains(eOut) ? Mathf.Min(dBase, Mathf.Min(0.32f * dOutLen, 0.32f * vcLim)) : 0f;
+                Vector3 fn = faceN[fid];
+                Vector3 refAx = Mathf.Abs(fn.y) < 0.92f ? Vector3.up : Vector3.right;
+                Vector3 fu = Vector3.Cross(fn, refAx).normalized;
+                Vector3 fv = Vector3.Cross(fn, fu).normalized;
 
-                        if (wIn > 0f || wOut > 0f)
+                foreach (var loop in faceLoops[fid])
+                {
+                    int m = loop.Count;
+                    for (int k = 0; k < m; k++)
+                    {
+                        int vp = loop[(k - 1 + m) % m];
+                        int vc = loop[k];
+                        int vn = loop[(k + 1) % m];
+                        Vector3 shift = Vector3.zero;
+                        if (!pinnedVerts.Contains(vc))
                         {
-                            // In Unity left-handed loop u->v viewed from +fn: CW goes right -> Cross(fn, dir) points INSIDE polygon!
-                            Vector3 dir1 = (uPos[vc] - uPos[vp]).normalized;
-                            Vector3 dir2 = (uPos[vn] - uPos[vc]).normalized;
-                            Vector3 n1 = Vector3.Cross(fn, dir1).normalized;
-                            Vector3 n2 = Vector3.Cross(fn, dir2).normalized;
-                            Vector2 n1_2 = new Vector2(Vector3.Dot(n1, fu), Vector3.Dot(n1, fv));
-                            Vector2 n2_2 = new Vector2(Vector3.Dot(n2, fu), Vector3.Dot(n2, fv));
-                            float det = n1_2.x * n2_2.y - n1_2.y * n2_2.x;
-                            if (Mathf.Abs(det) > 0.16f)
+                            ulong eIn = MakeEdgeKey(vp, vc);
+                            ulong eOut = MakeEdgeKey(vc, vn);
+                            float dInLen = Vector3.Distance(uPos[vc], uPos[vp]);
+                            float dOutLen = Vector3.Distance(uPos[vn], uPos[vc]);
+                            float altLim = faceVertAlt.TryGetValue(MakeDirKey(fid, vc), out float al) ? al : 1e6f;
+                            float vcLim = Mathf.Min(Mathf.Min(minIncLen[vc], minTriEdge[vc]), altLim);
+                            float wIn = isCrease.Contains(eIn) ? Mathf.Min(dBase, Mathf.Min(0.32f * dInLen, 0.32f * vcLim)) : 0f;
+                            float wOut = isCrease.Contains(eOut) ? Mathf.Min(dBase, Mathf.Min(0.32f * dOutLen, 0.32f * vcLim)) : 0f;
+
+                            if (wIn > 0f || wOut > 0f)
                             {
-                                float sx = (wIn * n2_2.y - wOut * n1_2.y) / det;
-                                float sy = (n1_2.x * wOut - n2_2.x * wIn) / det;
-                                shift = fu * sx + fv * sy;
+                                Vector3 dir1 = (uPos[vc] - uPos[vp]).normalized;
+                                Vector3 dir2 = (uPos[vn] - uPos[vc]).normalized;
+                                Vector3 n1 = Vector3.Cross(fn, dir1).normalized;
+                                Vector3 n2 = Vector3.Cross(fn, dir2).normalized;
+                                Vector2 n1_2 = new Vector2(Vector3.Dot(n1, fu), Vector3.Dot(n1, fv));
+                                Vector2 n2_2 = new Vector2(Vector3.Dot(n2, fu), Vector3.Dot(n2, fv));
+                                float det = n1_2.x * n2_2.y - n1_2.y * n2_2.x;
+                                if (Mathf.Abs(det) > 0.16f)
+                                {
+                                    float sx = (wIn * n2_2.y - wOut * n1_2.y) / det;
+                                    float sy = (n1_2.x * wOut - n2_2.x * wIn) / det;
+                                    shift = fu * sx + fv * sy;
+                                }
+                                else
+                                {
+                                    shift = (n1 * wIn + n2 * wOut) * 0.5f;
+                                }
+                                float maxS = Mathf.Min(0.34f * Mathf.Min(Mathf.Min(dInLen, dOutLen), vcLim), 0.34f * altLim);
+                                if (shift.magnitude > maxS)
+                                    shift = shift.normalized * maxS;
+                                maxShiftLocal = Mathf.Max(maxShiftLocal, shift.magnitude);
                             }
-                            else
-                            {
-                                shift = (n1 * wIn + n2 * wOut) * 0.5f;
-                            }
-                            float maxS = Mathf.Min(0.34f * Mathf.Min(Mathf.Min(dInLen, dOutLen), vcLim), 0.34f * altLim);
-                            if (shift.magnitude > maxS)
-                                shift = shift.normalized * maxS;
-                            maxShiftLocal = Mathf.Max(maxShiftLocal, shift.magnitude);
+                        }
+                        cornerMap[MakeDirKey(fid, vc)] = uPos[vc] + shift;
+                    }
+                }
+            }
+
+            // Watertight Non-Crease Sector Unification: prevent diagonal T-junction slits across smooth edges
+            foreach (var nkv in nonCreaseAdj)
+            {
+                int vc = nkv.Key;
+                if (pinnedVerts.Contains(vc)) continue;
+                var ncList = nkv.Value;
+                var adjF = new Dictionary<int, HashSet<int>>();
+                var edgeOf = new Dictionary<ulong, int>();
+                foreach (var item in ncList)
+                {
+                    if (!adjF.TryGetValue(item.f0, out var s0)) { s0 = new HashSet<int>(); adjF[item.f0] = s0; }
+                    s0.Add(item.f1);
+                    if (!adjF.TryGetValue(item.f1, out var s1)) { s1 = new HashSet<int>(); adjF[item.f1] = s1; }
+                    s1.Add(item.f0);
+                    edgeOf[MakeDirKey(item.f0, item.f1)] = item.ov;
+                    edgeOf[MakeDirKey(item.f1, item.f0)] = item.ov;
+                }
+                var visited = new HashSet<int>();
+                foreach (int fStart in adjF.Keys)
+                {
+                    if (visited.Contains(fStart)) continue;
+                    var comp = new List<int>();
+                    var st = new Stack<int>();
+                    st.Push(fStart);
+                    visited.Add(fStart);
+                    while (st.Count > 0)
+                    {
+                        int cf = st.Pop();
+                        comp.Add(cf);
+                        foreach (int nb in adjF[cf])
+                        {
+                            if (!visited.Contains(nb)) { visited.Add(nb); st.Push(nb); }
                         }
                     }
-                    cornerMap[MakeDirKey(fid, vc)] = uPos[vc] + shift;
+                    if (comp.Count == 2)
+                    {
+                        int f0 = comp[0], f1 = comp[1];
+                        int ov = edgeOf[MakeDirKey(f0, f1)];
+                        Vector3 edir = (uPos[ov] - uPos[vc]).normalized;
+                        Vector3 p0 = cornerMap.TryGetValue(MakeDirKey(f0, vc), out var cp0) ? cp0 : uPos[vc];
+                        Vector3 p1 = cornerMap.TryGetValue(MakeDirKey(f1, vc), out var cp1) ? cp1 : uPos[vc];
+                        float t0 = Vector3.Dot(p0 - uPos[vc], edir);
+                        float t1 = Vector3.Dot(p1 - uPos[vc], edir);
+                        Vector3 sharedPt = uPos[vc] + edir * Mathf.Max(0f, Mathf.Min(t0, t1));
+                        cornerMap[MakeDirKey(f0, vc)] = sharedPt;
+                        cornerMap[MakeDirKey(f1, vc)] = sharedPt;
+                    }
+                    else
+                    {
+                        foreach (int cf in comp)
+                            cornerMap[MakeDirKey(cf, vc)] = uPos[vc];
+                    }
+                }
+            }
+
+            interPos = new List<Vector3>();
+            interCol = new List<Color>();
+            interUv = new List<Vector2>();
+            interWear = new List<float>();
+            interAo = new List<float>();
+            interTris = new List<(int a, int b, int c, int surf, float wear, float ao)>();
+
+            void PushTriOriented(
+                Vector3 p0, Vector3 p1, Vector3 p2,
+                Color c0, Color c1, Color c2,
+                Vector2 uv0, Vector2 uv1, Vector2 uv2,
+                Vector3 expectedN, int surf, float wear, float ao)
+            {
+                if ((p1 - p0).sqrMagnitude < 1e-12f || (p2 - p1).sqrMagnitude < 1e-12f || (p0 - p2).sqrMagnitude < 1e-12f) return;
+                Vector3 fn = Vector3.Cross(p1 - p0, p2 - p0);
+                if (Vector3.Dot(fn, expectedN) < 0f)
+                {
+                    var tp = p1; p1 = p2; p2 = tp;
+                    var tc = c1; c1 = c2; c2 = tc;
+                    var tu = uv1; uv1 = uv2; uv2 = tu;
+                }
+                int i0 = interPos.Count;
+                interPos.Add(p0); interPos.Add(p1); interPos.Add(p2);
+                interCol.Add(c0); interCol.Add(c1); interCol.Add(c2);
+                interUv.Add(uv0); interUv.Add(uv1); interUv.Add(uv2);
+                interWear.Add(wear); interWear.Add(wear); interWear.Add(wear);
+                interAo.Add(ao); interAo.Add(ao); interAo.Add(ao);
+                interTris.Add((i0, i0 + 1, i0 + 2, surf, wear, ao));
+            }
+
+            totalBevelEdges = 0; terraceBevelEdges = 0; totalTruncCorners = 0;
+
+            for (int fid = 0; fid < faces.Count; fid++)
+            {
+                Vector3 fn = faceN[fid];
+                int fs = faceSurf[fid];
+                foreach (int ti in faces[fid])
+                {
+                    var t = tris[ti];
+                    Vector3 p0 = cornerMap.TryGetValue(MakeDirKey(fid, t.a), out var q0) ? q0 : uPos[t.a];
+                    Vector3 p1 = cornerMap.TryGetValue(MakeDirKey(fid, t.b), out var q1) ? q1 : uPos[t.b];
+                    Vector3 p2 = cornerMap.TryGetValue(MakeDirKey(fid, t.c), out var q2) ? q2 : uPos[t.c];
+                    float avgH = Mathf.Clamp01(((p0.y + p1.y + p2.y) / 3f - minY) / heightSpan);
+                    PushTriOriented(p0, p1, p2, uCol[t.a], uCol[t.b], uCol[t.c], uUv[t.a], uUv[t.b], uUv[t.c], fn, fs,
+                        fn.y > 0.72f ? 0.32f : 0.14f, (1f - avgH) * 0.28f);
+                }
+            }
+
+            foreach (var kv in edgeFaces)
+            {
+                var efs = kv.Value;
+                if (efs.Count != 2 || efs[0].u == efs[1].u) continue;
+                int f0 = efs[0].fid, u = efs[0].u, v = efs[0].v;
+                int f1 = efs[1].fid;
+                Vector3 p0u = cornerMap.TryGetValue(MakeDirKey(f0, u), out var a0u) ? a0u : uPos[u];
+                Vector3 p0v = cornerMap.TryGetValue(MakeDirKey(f0, v), out var a0v) ? a0v : uPos[v];
+                Vector3 p1u = cornerMap.TryGetValue(MakeDirKey(f1, u), out var a1u) ? a1u : uPos[u];
+                Vector3 p1v = cornerMap.TryGetValue(MakeDirKey(f1, v), out var a1v) ? a1v : uPos[v];
+                if ((p0u - p1u).sqrMagnitude < 1e-12f && (p0v - p1v).sqrMagnitude < 1e-12f) continue;
+
+                if (isCrease.Contains(kv.Key))
+                {
+                    totalBevelEdges++;
+                    if (Mathf.Abs(faceN[f0].y - faceN[f1].y) > 0.45f) terraceBevelEdges++;
+                }
+                int wallS = Mathf.Abs(faceN[f0].y) < Mathf.Abs(faceN[f1].y) ? faceSurf[f0] : faceSurf[f1];
+                Vector3 expectedN = (faceN[f0] + faceN[f1]).sqrMagnitude > 1e-6f ? (faceN[f0] + faceN[f1]).normalized : uNrm[u];
+                PushTriOriented(p0v, p0u, p1u, uCol[v], uCol[u], uCol[u], uUv[v], uUv[u], uUv[u], expectedN, wallS, 0.86f, 0.12f);
+                PushTriOriented(p0v, p1u, p1v, uCol[v], uCol[u], uCol[v], uUv[v], uUv[u], uUv[v], expectedN, wallS, 0.86f, 0.12f);
+            }
+
+            for (int vc = 0; vc < uPos.Count; vc++)
+            {
+                if (pinnedVerts.Contains(vc) || !vertNextFace.TryGetValue(vc, out var vmapF)) continue;
+                if (vmapF.Count < 3) continue;
+                int startF = -1;
+                foreach (int kF in vmapF.Keys) { startF = kF; break; }
+                int curF = startF;
+                var cycPts = new List<Vector3>();
+                bool closed = false;
+                for (int step = 0; step <= vmapF.Count; step++)
+                {
+                    Vector3 pt = cornerMap.TryGetValue(MakeDirKey(curF, vc), out var cp) ? cp : uPos[vc];
+                    if (cycPts.Count == 0 || (cycPts[cycPts.Count - 1] - pt).sqrMagnitude >= 1e-12f)
+                        cycPts.Add(pt);
+                    if (!vmapF.TryGetValue(curF, out int nxtF)) break;
+                    curF = nxtF;
+                    if (curF == startF) { closed = true; break; }
+                }
+                if (cycPts.Count >= 2 && (cycPts[cycPts.Count - 1] - cycPts[0]).sqrMagnitude < 1e-12f)
+                    cycPts.RemoveAt(cycPts.Count - 1);
+                if (!closed || cycPts.Count < 3) continue;
+
+                totalTruncCorners++;
+                int cs = vertDomSurf[vc];
+                Vector3 expN = uNrm[vc];
+                if (cycPts.Count == 3)
+                {
+                    PushTriOriented(cycPts[0], cycPts[1], cycPts[2], uCol[vc], uCol[vc], uCol[vc], uUv[vc], uUv[vc], uUv[vc], expN, cs, 0.90f, 0.10f);
+                }
+                else
+                {
+                    Vector3 center = Vector3.zero;
+                    for (int k = 0; k < cycPts.Count; k++) center += cycPts[k];
+                    center /= cycPts.Count;
+                    for (int k = 0; k < cycPts.Count; k++)
+                        PushTriOriented(center, cycPts[k], cycPts[(k + 1) % cycPts.Count], uCol[vc], uCol[vc], uCol[vc], uUv[vc], uUv[vc], uUv[vc], expN, cs, 0.90f, 0.10f);
                 }
             }
         }
 
-        // Collect all bevelled triangles per surface + bevel quads + truncated corner caps into unified indexed intermediate
-        var interPos = new List<Vector3>();
-        var interCol = new List<Color>();
-        var interUv = new List<Vector2>();
-        var interWear = new List<float>();
-        var interAo = new List<float>();
-        var interTris = new List<(int a, int b, int c, int surf, float wear, float ao)>();
-
-        void PushTriOriented(
-            Vector3 p0, Vector3 p1, Vector3 p2,
-            Color c0, Color c1, Color c2,
-            Vector2 uv0, Vector2 uv1, Vector2 uv2,
-            Vector3 expectedN, int surf, float wear, float ao)
+        RunBevelPass(isOpenV);
+        var badPts = new List<Vector3>();
+        int openEdges = AuditRockOpenEdges(interPos, interTris, 0.002f, badPts, out int nmEdges);
+        if (openEdges > 0)
         {
-            Vector3 fn = Vector3.Cross(p1 - p0, p2 - p0);
-            if (fn.sqrMagnitude < 1e-12f) return;
-            if (Vector3.Dot(fn, expectedN) < 0f)
+            for (int vi = 0; vi < uPos.Count; vi++)
             {
-                var tp = p1; p1 = p2; p2 = tp;
-                var tc = c1; c1 = c2; c2 = tc;
-                var tu = uv1; uv1 = uv2; uv2 = tu;
+                Vector3 up = uPos[vi];
+                for (int bi = 0; bi < badPts.Count; bi++)
+                {
+                    if ((up - badPts[bi]).sqrMagnitude <= 0.0004f) // within 0.02 m
+                    {
+                        isOpenV.Add(vi);
+                        break;
+                    }
+                }
             }
-            int i0 = interPos.Count;
-            interPos.Add(p0); interPos.Add(p1); interPos.Add(p2);
-            interCol.Add(c0); interCol.Add(c1); interCol.Add(c2);
-            interUv.Add(uv0); interUv.Add(uv1); interUv.Add(uv2);
-            interWear.Add(wear); interWear.Add(wear); interWear.Add(wear);
-            interAo.Add(ao); interAo.Add(ao); interAo.Add(ao);
-            interTris.Add((i0, i0 + 1, i0 + 2, surf, wear, ao));
+            RunBevelPass(isOpenV);
+            openEdges = AuditRockOpenEdges(interPos, interTris, 0.002f, badPts, out nmEdges);
         }
-
-        int totalBevelEdges = 0, terraceBevelEdges = 0, totalTruncCorners = 0;
-
-        // (a) Shrunk flat polygonal face interiors
-        for (int fid = 0; fid < faces.Count; fid++)
+        if (openEdges > 0)
         {
-            Vector3 fn = faceN[fid];
-            int fs = faceSurf[fid];
-            foreach (int ti in faces[fid])
-            {
-                var t = tris[ti];
-                Vector3 p0 = cornerMap.TryGetValue(MakeDirKey(fid, t.a), out var q0) ? q0 : uPos[t.a];
-                Vector3 p1 = cornerMap.TryGetValue(MakeDirKey(fid, t.b), out var q1) ? q1 : uPos[t.b];
-                Vector3 p2 = cornerMap.TryGetValue(MakeDirKey(fid, t.c), out var q2) ? q2 : uPos[t.c];
-                float avgH = Mathf.Clamp01(((p0.y + p1.y + p2.y) / 3f - minY) / heightSpan);
-                PushTriOriented(p0, p1, p2, uCol[t.a], uCol[t.b], uCol[t.c], uUv[t.a], uUv[t.b], uUv[t.c], fn, fs,
-                    fn.y > 0.72f ? 0.32f : 0.14f, (1f - avgH) * 0.28f);
-            }
-        }
-
-        // (b) 1-Segment Chamfer Bevel strips across ALL separated manifold edges
-        foreach (var kv in edgeFaces)
-        {
-            var efs = kv.Value;
-            if (efs.Count != 2 || efs[0].u == efs[1].u) continue;
-            int f0 = efs[0].fid, u = efs[0].u, v = efs[0].v;
-            int f1 = efs[1].fid;
-            Vector3 p0u = cornerMap.TryGetValue(MakeDirKey(f0, u), out var a0u) ? a0u : uPos[u];
-            Vector3 p0v = cornerMap.TryGetValue(MakeDirKey(f0, v), out var a0v) ? a0v : uPos[v];
-            Vector3 p1u = cornerMap.TryGetValue(MakeDirKey(f1, u), out var a1u) ? a1u : uPos[u];
-            Vector3 p1v = cornerMap.TryGetValue(MakeDirKey(f1, v), out var a1v) ? a1v : uPos[v];
-            if ((p0u - p1u).sqrMagnitude <= 1e-8f && (p0v - p1v).sqrMagnitude <= 1e-8f) continue;
-
-            if (isCrease.Contains(kv.Key))
-            {
-                totalBevelEdges++;
-                if (Mathf.Abs(faceN[f0].y - faceN[f1].y) > 0.45f) terraceBevelEdges++;
-            }
-            int wallS = Mathf.Abs(faceN[f0].y) < Mathf.Abs(faceN[f1].y) ? faceSurf[f0] : faceSurf[f1];
-            Vector3 expectedN = (faceN[f0] + faceN[f1]).sqrMagnitude > 1e-6f ? (faceN[f0] + faceN[f1]).normalized : uNrm[u];
-            PushTriOriented(p0v, p0u, p1u, uCol[v], uCol[u], uCol[u], uUv[v], uUv[u], uUv[u], expectedN, wallS, 0.86f, 0.12f);
-            PushTriOriented(p0v, p1u, p1v, uCol[v], uCol[u], uCol[v], uUv[v], uUv[u], uUv[v], expectedN, wallS, 0.86f, 0.12f);
-        }
-
-        // (c) Topological Ring-Walk Truncated Corner Caps
-        for (int vc = 0; vc < uPos.Count; vc++)
-        {
-            if (isOpenV.Contains(vc) || !vertNextFace.TryGetValue(vc, out var vmapF)) continue;
-            if (vmapF.Count < 3) continue;
-            int startF = -1;
-            foreach (int kF in vmapF.Keys) { startF = kF; break; }
-            int curF = startF;
-            var cycPts = new List<Vector3>();
-            bool closed = false;
-            for (int step = 0; step <= vmapF.Count; step++)
-            {
-                Vector3 pt = cornerMap.TryGetValue(MakeDirKey(curF, vc), out var cp) ? cp : uPos[vc];
-                if (cycPts.Count == 0 || (cycPts[cycPts.Count - 1] - pt).sqrMagnitude > 1e-8f)
-                    cycPts.Add(pt);
-                if (!vmapF.TryGetValue(curF, out int nxtF)) break;
-                curF = nxtF;
-                if (curF == startF) { closed = true; break; }
-            }
-            if (cycPts.Count >= 2 && (cycPts[cycPts.Count - 1] - cycPts[0]).sqrMagnitude <= 1e-8f)
-                cycPts.RemoveAt(cycPts.Count - 1);
-            if (!closed || cycPts.Count < 3) continue;
-
-            totalTruncCorners++;
-            int cs = vertDomSurf[vc];
-            Vector3 expN = uNrm[vc];
-            if (cycPts.Count == 3)
-            {
-                PushTriOriented(cycPts[0], cycPts[1], cycPts[2], uCol[vc], uCol[vc], uCol[vc], uUv[vc], uUv[vc], uUv[vc], expN, cs, 0.90f, 0.10f);
-            }
-            else
-            {
-                Vector3 center = Vector3.zero;
-                for (int k = 0; k < cycPts.Count; k++) center += cycPts[k];
-                center /= cycPts.Count;
-                for (int k = 0; k < cycPts.Count; k++)
-                    PushTriOriented(center, cycPts[k], cycPts[(k + 1) % cycPts.Count], uCol[vc], uCol[vc], uCol[vc], uUv[vc], uUv[vc], uUv[vc], expN, cs, 0.90f, 0.10f);
-            }
+            Debug.LogWarning($"[Stage8F] WARN_ROCK_BEVEL_OPEN_EDGES {unityName} open_edges={openEdges} -> raw closed mesh fallback");
+            return BuildRawGlbMesh(rawMesh, unityName, false, true);
         }
 
         if (unityName.Contains("Mesa_Right") || unityName.Contains("Mesa_Left") || unityName.Contains("Mesa_MidBack") ||
-            unityName.Contains("Rock_FgRight") || unityName.Contains("Boulder_LakeIslet"))
+            unityName.Contains("Rock_FgRight") || unityName.Contains("Boulder_LakeIslet") || unityName.Contains("Butte_"))
         {
-            Debug.Log($"[Stage8F] MESA_BEVEL_CHECK {unityName} edges={totalBevelEdges} terrace_edges={terraceBevelEdges} corners={totalTruncCorners} max_shift={maxShiftLocal * wscale:0.##}m");
+            Debug.Log($"[Stage8F] ROCK_WATERTIGHT {unityName} edges={totalBevelEdges} terrace_edges={terraceBevelEdges} corners={totalTruncCorners} open_edges={openEdges} non_manifold={nmEdges} max_shift={maxShiftLocal * wscale:0.##}m");
         }
 
         // Convert to flat Unity Mesh helper
