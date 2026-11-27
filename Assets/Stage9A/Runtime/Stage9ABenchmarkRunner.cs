@@ -1,0 +1,365 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using UnityEngine;
+using Dwd.SimCore;
+using Debug = UnityEngine.Debug;
+
+public class Stage9ABenchmarkRunner : MonoBehaviour
+{
+    public Stage9ARtsBootstrap bootstrap;
+
+    void Start()
+    {
+        if (!bootstrap) bootstrap = FindFirstObjectByType<Stage9ARtsBootstrap>();
+        var args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "--verify-replay", StringComparison.OrdinalIgnoreCase) && i + 2 < args.Length)
+            {
+                string tapePath = args[i + 1];
+                string outJson = args[i + 2];
+                RunVerifyReplay(tapePath, outJson);
+                return;
+            }
+            if (string.Equals(args[i], "--bench9a", StringComparison.OrdinalIgnoreCase))
+            {
+                string outDir = GetArg(args, "--out", Path.Combine(Environment.CurrentDirectory, "bench9a_out"));
+                float seconds = float.TryParse(GetArg(args, "--seconds", "30"), NumberStyles.Float, CultureInfo.InvariantCulture, out float s) ? Mathf.Max(5f, s) : 30f;
+                StartCoroutine(RunBenchmark9A(outDir, seconds));
+                return;
+            }
+        }
+    }
+
+    static string GetArg(string[] args, string flag, string def)
+    {
+        for (int i = 0; i + 1 < args.Length; i++)
+            if (string.Equals(args[i], flag, StringComparison.OrdinalIgnoreCase))
+                return args[i + 1];
+        return def;
+    }
+
+    void RunVerifyReplay(string tapePath, string outJson)
+    {
+        try
+        {
+            string gridPath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "stage8f_map_grid.bytes");
+            var grid = SimMapGrid.LoadFromBytes(File.ReadAllBytes(gridPath));
+            var tape = CommandTape.FromJson(File.ReadAllText(tapePath, Encoding.UTF8));
+            var res = CommandTape.RunTape(grid, tape);
+            string dir = Path.GetDirectoryName(outJson);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(outJson, res.ToJson("unity_standalone"), new UTF8Encoding(false));
+            Debug.Log($"[Stage9A] Standalone replay PASS: ticks={res.TotalTicks} blue={res.BlueAlive} red={res.RedAlive} final={res.FinalHash:X16}");
+            Application.Quit(0);
+        }
+        catch (Exception ex)
+        {
+            Debug.LogError($"[Stage9A] Standalone replay FAIL: {ex}");
+            Application.Quit(1);
+        }
+    }
+
+    IEnumerator RunBenchmark9A(string outDir, float seconds)
+    {
+        Directory.CreateDirectory(outDir);
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = -1;
+        Application.runInBackground = true;
+        Screen.SetResolution(1920, 1080, FullScreenMode.Windowed);
+        yield return null;
+        yield return null;
+
+        string gridPath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "stage8f_map_grid.bytes");
+        string tapePath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "canonical_replay_tape.json");
+        var grid = SimMapGrid.LoadFromBytes(File.ReadAllBytes(gridPath));
+        var tape = CommandTape.FromJson(File.ReadAllText(tapePath, Encoding.UTF8));
+        bootstrap.InitializeFromGridAndUnits(grid, tape);
+
+        var camCtrl = bootstrap.cameraController;
+        var inputCtrl = bootstrap.inputController;
+        var vfx = bootstrap.vfxController;
+
+        // Place camera over Blue deployment zone for crisp selection shot
+        Vector3 blueCenter = ComputeTeamCenter(Team.Blue);
+        Vector3 redCenter = ComputeTeamCenter(Team.Red);
+        Vector3 midPoint = (blueCenter + redCenter) * 0.5f;
+
+        camCtrl.FocusPoint(blueCenter + new Vector3(0f, 0f, 16f), 78f, 8f);
+        bootstrap.SyncVisuals(1f, 0f);
+        yield return null;
+        yield return null;
+
+        // 1) Selected screenshot (select 16 Blue tanks + show box & rings)
+        var halfBlue = new List<int>(16);
+        for (int i = 0; i < 16; i++) halfBlue.Add(i);
+        bootstrap.SetSelection(halfBlue, false);
+        if (inputCtrl != null) inputCtrl.SetScriptedDragBox(true, new Vector2(460f, 220f), new Vector2(1420f, 640f));
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "selected.png"));
+        if (inputCtrl != null) inputCtrl.SetScriptedDragBox(false, Vector2.zero, Vector2.zero);
+
+        // Issue Move command for all 32 Blue tanks toward enemy flank around center
+        var allBlue = new List<int>(32);
+        for (int i = 0; i < 32; i++) allBlue.Add(i);
+        bootstrap.SetSelection(allBlue, false);
+        FixVec2 moveTarget = new FixVec2(
+            Fix32.FromMilli(Mathf.RoundToInt(midPoint.x * 1000f)),
+            Fix32.FromMilli(Mathf.RoundToInt(midPoint.z * 1000f)));
+        bootstrap.IssueMoveCommand(moveTarget);
+        if (vfx != null)
+        {
+            float gy = Stage9ARtsBootstrap.SampleTerrainY(midPoint.x, midPoint.z);
+            vfx.SpawnMoveMarker(new Vector3(midPoint.x, gy + 0.3f, midPoint.z));
+        }
+
+        // Advance ~40 ticks (2.0s) so Blue convoy is clearly driving with dust & spread formation
+        for (int s = 0; s < 40; s++)
+        {
+            bootstrap.StepOnceTimed();
+            if (vfx != null) vfx.StepTransients(0.05f);
+        }
+        camCtrl.FocusPoint(ComputeTeamCenter(Team.Blue) + new Vector3(0f, 0f, 18f), 84f, 10f);
+        bootstrap.SyncVisuals(1f, 0.05f);
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "moving.png"));
+
+        // Advance Blue & Red into active firing engagement
+        var allRed = new List<int>(32);
+        for (int i = 32; i < 64; i++) allRed.Add(i);
+        bootstrap.World.EnqueueCommand(new SimCommand
+        {
+            ExecuteTick = bootstrap.World.CurrentTick + 2,
+            Type = CommandType.Move,
+            Team = Team.Red,
+            TargetPos = moveTarget,
+            TargetUnitId = -1,
+            UnitIds = allRed.ToArray()
+        });
+
+        bool capturedCombat = false;
+        bool capturedWreck = false;
+        for (int s = 0; s < 560; s++)
+        {
+            bootstrap.StepOnceTimed();
+            if (vfx != null) vfx.StepTransients(0.05f);
+            int totalAlive = bootstrap.World.CountAlive(Team.Blue) + bootstrap.World.CountAlive(Team.Red);
+            int deadCount = 64 - totalAlive;
+
+            if (!capturedCombat && deadCount >= 2 && s >= 45)
+            {
+                // Step 2 more ticks so active tracers/muzzle flash are visible
+                bootstrap.StepOnceTimed();
+                if (vfx != null) vfx.StepTransients(0.02f);
+                Vector3 fightPos = ComputeActiveCombatCenter();
+                camCtrl.FocusPoint(fightPos + new Vector3(0f, 0f, 16f), 78f, 6f);
+                bootstrap.SyncVisuals(0.5f, 0.05f);
+                yield return null;
+                yield return new WaitForEndOfFrame();
+                CaptureScreenPng(Path.Combine(outDir, "combat.png"));
+                capturedCombat = true;
+            }
+            if (!capturedWreck && deadCount >= 12)
+            {
+                Vector3 fightPos = ComputeWreckCenter();
+                camCtrl.FocusPoint(fightPos + new Vector3(0f, 0f, 14f), 72f, 12f);
+                bootstrap.SyncVisuals(1f, 0.05f);
+                yield return null;
+                yield return new WaitForEndOfFrame();
+                CaptureScreenPng(Path.Combine(outDir, "wreck.png"));
+                capturedWreck = true;
+                break;
+            }
+        }
+
+        if (!capturedCombat)
+        {
+            camCtrl.FocusPoint(midPoint, 68f, 28f);
+            bootstrap.SyncVisuals(1f, 0.05f);
+            yield return new WaitForEndOfFrame();
+            CaptureScreenPng(Path.Combine(outDir, "combat.png"));
+        }
+        if (!capturedWreck)
+        {
+            camCtrl.FocusPoint(midPoint, 64f, 35f);
+            bootstrap.SyncVisuals(1f, 0.05f);
+            yield return new WaitForEndOfFrame();
+            CaptureScreenPng(Path.Combine(outDir, "wreck.png"));
+        }
+
+        // Now run clean wall-clock 1080p benchmark with live 64-tank fresh simulation
+        bootstrap.InitializeFromGridAndUnits(grid, tape);
+        bootstrap.World.EnqueueCommand(new SimCommand
+        {
+            ExecuteTick = 2,
+            Type = CommandType.Move,
+            Team = Team.Blue,
+            TargetPos = moveTarget,
+            TargetUnitId = -1,
+            UnitIds = allBlue.ToArray()
+        });
+        bootstrap.World.EnqueueCommand(new SimCommand
+        {
+            ExecuteTick = 2,
+            Type = CommandType.Move,
+            Team = Team.Red,
+            TargetPos = moveTarget,
+            TargetUnitId = -1,
+            UnitIds = allRed.ToArray()
+        });
+        camCtrl.FocusPoint(midPoint, 86f, 20f);
+        bootstrap.SimStepSamplesMs.Clear();
+
+        // 5s warmup
+        double warmEnd = Time.realtimeSinceStartupAsDouble + 5.0;
+        while (Time.realtimeSinceStartupAsDouble < warmEnd)
+        {
+            bootstrap.StepSimulationWithAccumulator(Time.unscaledDeltaTime);
+            yield return null;
+        }
+
+        bootstrap.SimStepSamplesMs.Clear();
+        var frameDts = new List<double>(4096);
+        var fpsRows = new List<string> { "second,fps,width,height,gpu" };
+        double startWall = Time.realtimeSinceStartupAsDouble;
+        double prevFrame = startWall;
+        double secStart = startWall;
+        int secFrames = 0;
+        int secIndex = 1;
+
+        while (Time.realtimeSinceStartupAsDouble - startWall < seconds)
+        {
+            bootstrap.StepSimulationWithAccumulator(Time.unscaledDeltaTime);
+            yield return null;
+            double now = Time.realtimeSinceStartupAsDouble;
+            frameDts.Add(now - prevFrame);
+            prevFrame = now;
+            secFrames++;
+            if (now - secStart >= 1.0)
+            {
+                double secFps = secFrames / (now - secStart);
+                fpsRows.Add(string.Format(CultureInfo.InvariantCulture,
+                    "{0},{1:0.00},{2},{3},\"{4}\"",
+                    secIndex++, secFps, Screen.width, Screen.height, SystemInfo.graphicsDeviceName));
+                secStart = now;
+                secFrames = 0;
+            }
+        }
+        double totalWall = Time.realtimeSinceStartupAsDouble - startWall;
+        double avgFps = frameDts.Count / Math.Max(totalWall, 1e-4);
+        frameDts.Sort();
+        int slowCount = Math.Max(1, (int)Math.Ceiling(frameDts.Count * 0.01));
+        double slowSum = 0;
+        for (int k = frameDts.Count - slowCount; k < frameDts.Count; k++) slowSum += frameDts[k];
+        double low1Fps = 1.0 / Math.Max(slowSum / slowCount, 1e-5);
+
+        var simSamples = new List<double>(bootstrap.SimStepSamplesMs);
+        double avgSim = 0, p99Sim = 0, maxSim = 0;
+        if (simSamples.Count > 0)
+        {
+            simSamples.Sort();
+            double sum = 0;
+            for (int k = 0; k < simSamples.Count; k++) sum += simSamples[k];
+            avgSim = sum / simSamples.Count;
+            p99Sim = simSamples[Mathf.Clamp((int)Math.Floor(simSamples.Count * 0.99), 0, simSamples.Count - 1)];
+            maxSim = simSamples[simSamples.Count - 1];
+        }
+
+        File.WriteAllLines(Path.Combine(outDir, "bench_9a_fps.csv"), fpsRows, new UTF8Encoding(false));
+        string json = string.Format(CultureInfo.InvariantCulture,
+            "{{\n" +
+            "  \"width\": {0},\n" +
+            "  \"height\": {1},\n" +
+            "  \"gpu\": \"{2}\",\n" +
+            "  \"frames\": {3},\n" +
+            "  \"wall_seconds\": {4:0.000},\n" +
+            "  \"avg_fps\": {5:0.00},\n" +
+            "  \"low1_fps\": {6:0.00},\n" +
+            "  \"sim_ticks\": {7},\n" +
+            "  \"avg_sim_ms\": {8:0.000},\n" +
+            "  \"p99_sim_ms\": {9:0.000},\n" +
+            "  \"max_sim_ms\": {10:0.000},\n" +
+            "  \"blue_alive_end\": {11},\n" +
+            "  \"red_alive_end\": {12}\n" +
+            "}}",
+            Screen.width, Screen.height, SystemInfo.graphicsDeviceName,
+            frameDts.Count, totalWall, avgFps, low1Fps,
+            simSamples.Count, avgSim, p99Sim, maxSim,
+            bootstrap.World.CountAlive(Team.Blue), bootstrap.World.CountAlive(Team.Red));
+        File.WriteAllText(Path.Combine(outDir, "bench_9a.json"), json, new UTF8Encoding(false));
+
+        Debug.Log($"[Stage9A] Bench9A PASS: avg_fps={avgFps:0.00} low1_fps={low1Fps:0.00} avg_sim_ms={avgSim:0.000}");
+        Application.Quit(0);
+    }
+
+    Vector3 ComputeTeamCenter(Team team)
+    {
+        Vector3 sum = Vector3.zero;
+        int cnt = 0;
+        for (int i = 0; i < bootstrap.World.TankCount; i++)
+        {
+            if (bootstrap.World.Tanks[i].Team != team || bootstrap.World.Tanks[i].Alive == 0) continue;
+            sum += Stage9ARtsBootstrap.ToWorldPos(bootstrap.World.Tanks[i].Pos);
+            cnt++;
+        }
+        return cnt > 0 ? sum / cnt : Vector3.zero;
+    }
+
+    Vector3 ComputeActiveCombatCenter()
+    {
+        Vector3 sum = Vector3.zero;
+        int cnt = 0;
+        for (int i = 0; i < bootstrap.World.TankCount; i++)
+        {
+            if (bootstrap.World.Tanks[i].Alive == 0 || bootstrap.World.Tanks[i].Hp < bootstrap.World.Tanks[i].MaxHp)
+            {
+                sum += Stage9ARtsBootstrap.ToWorldPos(bootstrap.World.Tanks[i].Pos);
+                cnt++;
+            }
+        }
+        return cnt > 0 ? sum / cnt : ComputeActiveCenter();
+    }
+
+    Vector3 ComputeWreckCenter()
+    {
+        Vector3 sum = Vector3.zero;
+        int cnt = 0;
+        for (int i = 0; i < bootstrap.World.TankCount; i++)
+        {
+            if (bootstrap.World.Tanks[i].Alive == 0)
+            {
+                sum += Stage9ARtsBootstrap.ToWorldPos(bootstrap.World.Tanks[i].Pos);
+                cnt++;
+            }
+        }
+        return cnt > 0 ? sum / cnt : ComputeActiveCenter();
+    }
+
+    Vector3 ComputeActiveCenter()
+    {
+        Vector3 sum = Vector3.zero;
+        int cnt = 0;
+        for (int i = 0; i < bootstrap.World.TankCount; i++)
+        {
+            sum += Stage9ARtsBootstrap.ToWorldPos(bootstrap.World.Tanks[i].Pos);
+            cnt++;
+        }
+        return cnt > 0 ? sum / cnt : Vector3.zero;
+    }
+
+    static void CaptureScreenPng(string path)
+    {
+        var tex = new Texture2D(Screen.width, Screen.height, TextureFormat.RGB24, false);
+        tex.ReadPixels(new Rect(0, 0, Screen.width, Screen.height), 0, 0);
+        tex.Apply();
+        File.WriteAllBytes(path, tex.EncodeToPNG());
+        DestroyImmediate(tex);
+    }
+}

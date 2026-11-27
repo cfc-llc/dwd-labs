@@ -61,20 +61,20 @@ namespace Dwd.SimCore
                 TickRate = 20,
                 TickDt = Fix32.FromRatio(1, 20),
                 CommandDelayTicks = 2,
-                TankRadius = Fix32.FromMilli(2400),
+                TankRadius = Fix32.FromMilli(3500),
                 TankSpeed = Fix32.FromInt(9),
                 TankAccel = Fix32.FromInt(18),
                 HullTurnRateRad = pi,                 // pi rad/s (180 deg/s)
                 TurretTurnRateRad = (pi * 4) / 3,     // 240 deg/s
                 FireConeRad = pi / 15,                // 12 deg
-                AttackRange = Fix32.FromInt(48),
+                AttackRange = Fix32.FromInt(50),
                 ReloadTicks = 36,                     // 1.8 s
                 ProjectileSpeed = Fix32.FromInt(75),
                 ProjectileLifeTicks = 24,             // 1.2 s max flight
                 ProjectileDamage = 25,
                 TankMaxHp = 100,
                 AutoRetaliateLeash = Fix32.FromInt(36),
-                GroupSlotSpacing = Fix32.FromMilli(6800),
+                GroupSlotSpacing = Fix32.FromMilli(9000),
                 ArrivalRadius = Fix32.FromMilli(1600)
             };
         }

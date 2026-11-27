@@ -1,0 +1,594 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using UnityEngine;
+using UnityEngine.Rendering;
+using Dwd.SimCore;
+using Debug = UnityEngine.Debug;
+
+public class Stage9ARtsBootstrap : MonoBehaviour
+{
+    public const float FixInv = 1f / Fix32.OneRaw;
+
+    [Header("Tank Visual Assets")]
+    public Mesh hullMesh;
+    public Mesh tracksMesh;
+    public Mesh turretMesh;
+    public Mesh barrelMesh;
+    public Material blueArmorMaterial;
+    public Material redArmorMaterial;
+    public Material wreckArmorMaterial;
+    public Material darkMetalMaterial;
+    public Material tracksMaterial;
+    public Material headlightMaterial;
+    public Material wreckTracksMaterial;
+    public Material unlitFxMaterial;
+
+    [Header("Scene References")]
+    public Stage8Controller stage8Controller;
+    public Stage9ACameraController cameraController;
+    public Stage9AInputController inputController;
+    public Stage9AVfxController vfxController;
+    public Stage9ADebugOverlay debugOverlay;
+
+    public SimMapGrid MapGrid { get; private set; }
+    public SimWorld World { get; private set; }
+    public bool IsInitialized { get; private set; }
+    public bool IsAutomatedMode { get; private set; }
+    public float LastSimStepMs { get; private set; }
+    public double AvgSimStepMs { get; private set; }
+    public readonly List<double> SimStepSamplesMs = new List<double>(2048);
+
+    public readonly HashSet<int> SelectedUnitIds = new HashSet<int>();
+    public readonly List<TankVisual> TankVisuals = new List<TankVisual>();
+    public FixVec2 LastMoveOrderPos { get; private set; }
+    public bool HasLastMoveOrder { get; private set; }
+
+    float simAccumulator;
+    const float FixedSimDt = 0.05f; // 20 Hz
+    readonly List<SimEvent> eventBuffer = new List<SimEvent>(128);
+    readonly Stopwatch stepStopwatch = new Stopwatch();
+    double simMsAccum;
+    int simStepCount;
+
+    static Texture2D whiteTex;
+
+    public class TankVisual
+    {
+        public int UnitId;
+        public Team Team;
+        public GameObject Root;
+        public Transform HullPivot;
+        public Transform TurretPivot;
+        public Transform BarrelPivot;
+        public MeshRenderer[] ArmorRenderers;
+        public MeshRenderer TracksRenderer;
+        public LineRenderer SelectionRing;
+        public Collider PickCollider;
+        public bool WasAlive = true;
+        public Vector3 GroundPos;
+        public Quaternion GroundTilt = Quaternion.identity;
+        public float LastTrackDist;
+        public float DustCooldown;
+    }
+
+    public static float ToFloat(Fix32 v) => v.Raw * FixInv;
+    public static Vector3 ToWorldPos(FixVec2 p, float y = 0f) => new Vector3(p.X.Raw * FixInv, y, p.Z.Raw * FixInv);
+    public static float SimAngleToUnityYaw(Fix32 rad) => -90f - (rad.Raw * FixInv) * Mathf.Rad2Deg;
+
+    void Awake()
+    {
+        IsAutomatedMode = HasAutomatedArgs();
+        if (!IsAutomatedMode && !Application.isBatchMode)
+        {
+            // Interactive mode: VSync ON to prevent screen tearing (lesson from 8A-1F)
+            QualitySettings.vSyncCount = 1;
+            Application.targetFrameRate = -1;
+            int maxW = Mathf.Max(1280, Display.main.systemWidth - 120);
+            int maxH = Mathf.Max(720, Display.main.systemHeight - 100);
+            int w = Mathf.Min(1600, maxW);
+            int h = Mathf.RoundToInt(w * 9f / 16f);
+            if (h > maxH) { h = maxH; w = Mathf.RoundToInt(h * 16f / 9f); }
+            Screen.SetResolution(w, h, FullScreenMode.Windowed);
+        }
+    }
+
+    static bool HasAutomatedArgs()
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "--verify-replay", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench9a", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    void Start()
+    {
+        if (!stage8Controller) stage8Controller = FindFirstObjectByType<Stage8Controller>();
+        if (stage8Controller != null)
+        {
+            stage8Controller.SetState("noon");
+            stage8Controller.SetStressTankCount(0);
+            stage8Controller.SelectCamera(-1);
+            if (stage8Controller.tankRoot != null) stage8Controller.tankRoot.SetActive(false);
+            if (stage8Controller.HeroSR71 != null) stage8Controller.HeroSR71.SetActive(false);
+            var lookDevRig = GameObject.Find("Scene_LookDev_5BallRig_Root");
+            if (lookDevRig != null) lookDevRig.SetActive(false);
+            var heroOnly = GameObject.Find("Hero_SR71");
+            if (heroOnly != null) heroOnly.SetActive(false);
+        }
+        if (cameraController != null && cameraController.cam != null)
+        {
+            cameraController.cam.gameObject.SetActive(true);
+            cameraController.cam.enabled = true;
+        }
+
+        if (IsAutomatedMode)
+        {
+            // BenchmarkRunner drives initialization and replay/benchmark explicitly
+            return;
+        }
+
+        InitializeMatchFromStreamingAssets();
+    }
+
+    public void InitializeMatchFromStreamingAssets()
+    {
+        string gridPath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "stage8f_map_grid.bytes");
+        string tapePath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "canonical_replay_tape.json");
+
+        byte[] gridBytes = File.ReadAllBytes(gridPath);
+        MapGrid = SimMapGrid.LoadFromBytes(gridBytes);
+
+        CommandTape tape = CommandTape.FromJson(File.ReadAllText(tapePath));
+        World = new SimWorld(MapGrid, SimConfig.CreateDefault(), tape.Seed);
+        for (int i = 0; i < tape.Units.Count; i++)
+        {
+            var u = tape.Units[i];
+            World.SpawnTank(u.Team, new FixVec2(Fix32.FromRaw(u.PosXRaw), Fix32.FromRaw(u.PosZRaw)), Fix32.FromRaw(u.FacingRaw));
+        }
+
+        BuildAllTankVisuals();
+        if (cameraController != null) cameraController.FocusOverview();
+        IsInitialized = true;
+    }
+
+    public void InitializeFromGridAndUnits(SimMapGrid grid, CommandTape tape)
+    {
+        MapGrid = grid;
+        MapGrid.ClearDynamic();
+        World = new SimWorld(MapGrid, SimConfig.CreateDefault(), tape.Seed);
+        for (int i = 0; i < tape.Units.Count; i++)
+        {
+            var u = tape.Units[i];
+            World.SpawnTank(u.Team, new FixVec2(Fix32.FromRaw(u.PosXRaw), Fix32.FromRaw(u.PosZRaw)), Fix32.FromRaw(u.FacingRaw));
+        }
+
+        ClearVisuals();
+        BuildAllTankVisuals();
+        IsInitialized = true;
+    }
+
+    void ClearVisuals()
+    {
+        for (int i = 0; i < TankVisuals.Count; i++)
+        {
+            if (TankVisuals[i].Root != null) Destroy(TankVisuals[i].Root);
+        }
+        TankVisuals.Clear();
+        SelectedUnitIds.Clear();
+        simAccumulator = 0f;
+        SimStepSamplesMs.Clear();
+        simMsAccum = 0;
+        simStepCount = 0;
+        LastSimStepMs = 0f;
+        AvgSimStepMs = 0;
+    }
+
+    void BuildAllTankVisuals()
+    {
+        var container = GameObject.Find("Stage9A_Units");
+        if (container == null) container = new GameObject("Stage9A_Units");
+
+        for (int i = 0; i < World.TankCount; i++)
+        {
+            ref readonly TankState t = ref World.Tanks[i];
+            TankVisual tv = CreateTankVisual(i, t.Team, container.transform);
+            TankVisuals.Add(tv);
+            ApplyTankPose(tv, World.CurrTankSnapshots[i], World.CurrTankSnapshots[i], 1f, 0f);
+        }
+    }
+
+    TankVisual CreateTankVisual(int unitId, Team team, Transform parent)
+    {
+        var root = new GameObject($"Tank_{team}_{unitId:D2}");
+        root.transform.SetParent(parent, false);
+        root.layer = Stage8Layers.Solid;
+
+        var hullPivot = new GameObject("HullPivot").transform;
+        hullPivot.SetParent(root.transform, false);
+
+        Material armorMat = team == Team.Blue ? blueArmorMaterial : redArmorMaterial;
+        var armorRenderers = new List<MeshRenderer>(3);
+
+        // Tracks
+        var tracksGo = CreatePart("Tracks", hullPivot, tracksMesh, new[] { tracksMaterial }, Vector3.zero, Quaternion.identity);
+        var tracksMr = tracksGo.GetComponent<MeshRenderer>();
+
+        // Hull
+        var hullGo = CreatePart("Hull", hullPivot, hullMesh, new[] { armorMat, darkMetalMaterial, headlightMaterial }, Vector3.zero, Quaternion.identity);
+        armorRenderers.Add(hullGo.GetComponent<MeshRenderer>());
+
+        // Turret
+        var turretPivot = new GameObject("TurretPivot").transform;
+        turretPivot.SetParent(hullPivot, false);
+        turretPivot.localPosition = new Vector3(0f, 1.26f, -0.10f);
+        var turretGo = CreatePart("Turret", turretPivot, turretMesh, new[] { armorMat, darkMetalMaterial }, Vector3.zero, Quaternion.identity);
+        armorRenderers.Add(turretGo.GetComponent<MeshRenderer>());
+
+        // Barrel (local offset matches Scene_Tank_Barrel under Turret, facing -Z)
+        var barrelPivot = new GameObject("BarrelPivot").transform;
+        barrelPivot.SetParent(turretPivot, false);
+        barrelPivot.localPosition = new Vector3(0f, 0.45f, -0.96f);
+        barrelPivot.localRotation = Quaternion.Euler(1.5f, 0f, 0f);
+        var barrelGo = CreatePart("Barrel", barrelPivot, barrelMesh, new[] { armorMat, darkMetalMaterial }, Vector3.zero, Quaternion.identity);
+        armorRenderers.Add(barrelGo.GetComponent<MeshRenderer>());
+
+        // Selection ring
+        var ringGo = new GameObject("SelectionRing");
+        ringGo.transform.SetParent(root.transform, false);
+        var lr = ringGo.AddComponent<LineRenderer>();
+        lr.useWorldSpace = false;
+        lr.loop = true;
+        lr.widthMultiplier = 0.24f;
+        lr.positionCount = 32;
+        lr.shadowCastingMode = ShadowCastingMode.Off;
+        lr.receiveShadows = false;
+        var ringMat = unlitFxMaterial != null
+            ? new Material(unlitFxMaterial)
+            : new Material(Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default"));
+        ringMat.color = new Color(0.22f, 1f, 0.38f, 0.95f);
+        lr.material = ringMat;
+        for (int s = 0; s < 32; s++)
+        {
+            float ang = s * Mathf.PI * 2f / 32f;
+            lr.SetPosition(s, new Vector3(Mathf.Cos(ang) * 3.1f, 0.32f, Mathf.Sin(ang) * 3.1f));
+        }
+        lr.enabled = false;
+
+        // Pick collider
+        var box = root.AddComponent<BoxCollider>();
+        box.center = new Vector3(0f, 1.15f, 0f);
+        box.size = new Vector3(3.8f, 2.3f, 6.8f);
+
+        return new TankVisual
+        {
+            UnitId = unitId,
+            Team = team,
+            Root = root,
+            HullPivot = hullPivot,
+            TurretPivot = turretPivot,
+            BarrelPivot = barrelPivot,
+            ArmorRenderers = armorRenderers.ToArray(),
+            TracksRenderer = tracksMr,
+            SelectionRing = lr,
+            PickCollider = box,
+            WasAlive = true
+        };
+    }
+
+    static GameObject CreatePart(string name, Transform parent, Mesh mesh, Material[] mats, Vector3 localPos, Quaternion localRot)
+    {
+        var go = new GameObject(name);
+        go.transform.SetParent(parent, false);
+        go.transform.localPosition = localPos;
+        go.transform.localRotation = localRot;
+        go.layer = Stage8Layers.Solid;
+        var mf = go.AddComponent<MeshFilter>();
+        mf.sharedMesh = mesh;
+        var mr = go.AddComponent<MeshRenderer>();
+        mr.sharedMaterials = mats;
+        mr.shadowCastingMode = ShadowCastingMode.On;
+        mr.receiveShadows = true;
+        mr.renderingLayerMask = 3u;
+        return go;
+    }
+
+    public void IssueMoveCommand(FixVec2 targetPos)
+    {
+        if (SelectedUnitIds.Count == 0 || World == null) return;
+        var ids = new int[SelectedUnitIds.Count];
+        SelectedUnitIds.CopyTo(ids);
+        Array.Sort(ids);
+        LastMoveOrderPos = targetPos;
+        HasLastMoveOrder = true;
+        World.EnqueueCommand(new SimCommand
+        {
+            ExecuteTick = World.CurrentTick + World.Config.CommandDelayTicks,
+            Type = CommandType.Move,
+            Team = Team.Blue,
+            TargetPos = targetPos,
+            TargetUnitId = -1,
+            UnitIds = ids
+        });
+    }
+
+    public void IssueAttackCommand(int targetEnemyId)
+    {
+        if (SelectedUnitIds.Count == 0 || World == null) return;
+        var ids = new int[SelectedUnitIds.Count];
+        SelectedUnitIds.CopyTo(ids);
+        Array.Sort(ids);
+        World.EnqueueCommand(new SimCommand
+        {
+            ExecuteTick = World.CurrentTick + World.Config.CommandDelayTicks,
+            Type = CommandType.AttackUnit,
+            Team = Team.Blue,
+            TargetPos = FixVec2.Zero,
+            TargetUnitId = targetEnemyId,
+            UnitIds = ids
+        });
+    }
+
+    public void IssueStopCommand()
+    {
+        if (SelectedUnitIds.Count == 0 || World == null) return;
+        var ids = new int[SelectedUnitIds.Count];
+        SelectedUnitIds.CopyTo(ids);
+        Array.Sort(ids);
+        World.EnqueueCommand(new SimCommand
+        {
+            ExecuteTick = World.CurrentTick + World.Config.CommandDelayTicks,
+            Type = CommandType.Stop,
+            Team = Team.Blue,
+            TargetPos = FixVec2.Zero,
+            TargetUnitId = -1,
+            UnitIds = ids
+        });
+    }
+
+    public void SetSelection(IEnumerable<int> ids, bool additive)
+    {
+        if (!additive) SelectedUnitIds.Clear();
+        foreach (int id in ids)
+        {
+            if (id >= 0 && id < World.TankCount && World.Tanks[id].Alive != 0 && World.Tanks[id].Team == Team.Blue)
+                SelectedUnitIds.Add(id);
+        }
+        RefreshSelectionRings();
+    }
+
+    public void RefreshSelectionRings()
+    {
+        for (int i = 0; i < TankVisuals.Count; i++)
+        {
+            var tv = TankVisuals[i];
+            bool sel = SelectedUnitIds.Contains(tv.UnitId) && World.Tanks[tv.UnitId].Alive != 0;
+            if (tv.SelectionRing != null) tv.SelectionRing.enabled = sel;
+        }
+    }
+
+    void Update()
+    {
+        if (!IsInitialized || IsAutomatedMode || World == null) return;
+        StepSimulationWithAccumulator(Time.deltaTime);
+    }
+
+    public void StepSimulationWithAccumulator(float dt)
+    {
+        float clampedDt = Mathf.Min(dt, 0.25f);
+        simAccumulator += clampedDt;
+        int subSteps = 0;
+        while (simAccumulator >= FixedSimDt && subSteps < 5)
+        {
+            StepOnceTimed();
+            simAccumulator -= FixedSimDt;
+            subSteps++;
+        }
+
+        float alpha = Mathf.Clamp01(simAccumulator / FixedSimDt);
+        SyncVisuals(alpha, clampedDt);
+    }
+
+    public void StepOnceTimed()
+    {
+        stepStopwatch.Restart();
+        World.Step();
+        stepStopwatch.Stop();
+        double ms = stepStopwatch.Elapsed.TotalMilliseconds;
+        LastSimStepMs = (float)ms;
+        simMsAccum += ms;
+        simStepCount++;
+        AvgSimStepMs = simMsAccum / simStepCount;
+        SimStepSamplesMs.Add(ms);
+
+        World.DrainEvents(eventBuffer);
+        if (vfxController != null && eventBuffer.Count > 0)
+        {
+            for (int i = 0; i < eventBuffer.Count; i++)
+            {
+                SimEvent ev = eventBuffer[i];
+                Vector3 wp = ToWorldPos(ev.Pos, SampleTerrainY(ToFloat(ev.Pos.X), ToFloat(ev.Pos.Z)));
+                if (ev.Type == SimEventType.Fired)
+                {
+                    float muzzleY = wp.y + 1.72f;
+                    if (ev.UnitId >= 0 && ev.UnitId < TankVisuals.Count && TankVisuals[ev.UnitId].BarrelPivot != null)
+                    {
+                        var bp = TankVisuals[ev.UnitId].BarrelPivot;
+                        wp = bp.TransformPoint(new Vector3(0f, 0f, -2.5f));
+                        muzzleY = wp.y;
+                    }
+                    vfxController.SpawnMuzzleFlash(new Vector3(wp.x, muzzleY, wp.z));
+                }
+                else if (ev.Type == SimEventType.Hit)
+                {
+                    vfxController.SpawnExplosion(new Vector3(wp.x, wp.y + 1.15f, wp.z), 1.0f);
+                }
+                else if (ev.Type == SimEventType.Destroyed)
+                {
+                    vfxController.SpawnExplosion(new Vector3(wp.x, wp.y + 1.3f, wp.z), 2.4f);
+                }
+            }
+        }
+    }
+
+    public void SyncVisuals(float alpha, float frameDt)
+    {
+        for (int i = 0; i < TankVisuals.Count; i++)
+        {
+            ApplyTankPose(TankVisuals[i], World.PrevTankSnapshots[i], World.CurrTankSnapshots[i], alpha, frameDt);
+        }
+
+        if (vfxController != null)
+        {
+            vfxController.SyncProjectiles(World.PrevProjectileSnapshots, World.CurrProjectileSnapshots, World.MaxProjectiles, alpha, SampleTerrainY);
+        }
+    }
+
+    void ApplyTankPose(TankVisual tv, in TankSnapshot prev, in TankSnapshot curr, float alpha, float frameDt)
+    {
+        float x = Mathf.Lerp(ToFloat(prev.Pos.X), ToFloat(curr.Pos.X), alpha);
+        float z = Mathf.Lerp(ToFloat(prev.Pos.Z), ToFloat(curr.Pos.Z), alpha);
+        SampleTerrainPose(x, z, out float gy, out Vector3 gNormal);
+
+        tv.Root.transform.position = new Vector3(x, gy, z);
+        tv.GroundPos = tv.Root.transform.position;
+
+        float hullYaw = Mathf.LerpAngle(SimAngleToUnityYaw(prev.HullAngle), SimAngleToUnityYaw(curr.HullAngle), alpha);
+        float turretYaw = Mathf.LerpAngle(SimAngleToUnityYaw(prev.TurretAngle), SimAngleToUnityYaw(curr.TurretAngle), alpha);
+
+        Quaternion tilt = Quaternion.FromToRotation(Vector3.up, gNormal);
+        tv.GroundTilt = Quaternion.Slerp(tv.GroundTilt, tilt, frameDt > 0f ? Mathf.Clamp01(frameDt * 12f) : 1f);
+        tv.HullPivot.rotation = tv.GroundTilt * Quaternion.Euler(0f, hullYaw, 0f);
+        tv.TurretPivot.localRotation = Quaternion.Euler(0f, Mathf.DeltaAngle(hullYaw, turretYaw), 0f);
+
+        bool alive = curr.Alive != 0;
+        if (tv.WasAlive && !alive)
+        {
+            tv.WasAlive = false;
+            SelectedUnitIds.Remove(tv.UnitId);
+            if (tv.SelectionRing != null) tv.SelectionRing.enabled = false;
+            for (int m = 0; m < tv.ArmorRenderers.Length; m++)
+            {
+                var mr = tv.ArmorRenderers[m];
+                var mats = mr.sharedMaterials;
+                if (mats.Length > 0)
+                {
+                    mats[0] = wreckArmorMaterial;
+                    mr.sharedMaterials = mats;
+                }
+            }
+            if (tv.TracksRenderer != null && wreckTracksMaterial != null)
+                tv.TracksRenderer.sharedMaterial = wreckTracksMaterial;
+            // Subtle battle-wreck tilt
+            tv.TurretPivot.localRotation *= Quaternion.Euler(7f, 18f, -5f);
+        }
+
+        // Moving dust & wreck smoke
+        if (vfxController != null && frameDt > 0f)
+        {
+            float td = ToFloat(curr.TrackDist);
+            float moved = td - tv.LastTrackDist;
+            tv.LastTrackDist = td;
+            tv.DustCooldown -= frameDt;
+            if (alive && moved > 0.02f && tv.DustCooldown <= 0f)
+            {
+                tv.DustCooldown = 0.22f;
+                Vector3 rearOffset = tv.HullPivot.rotation * new Vector3(0f, 0.25f, 2.8f);
+                vfxController.SpawnTrackDust(tv.Root.transform.position + rearOffset);
+            }
+            else if (!alive && tv.DustCooldown <= 0f)
+            {
+                tv.DustCooldown = 0.45f;
+                vfxController.SpawnWreckSmoke(tv.Root.transform.position + new Vector3(0f, 1.4f, 0f));
+            }
+        }
+    }
+
+    public static float SampleTerrainY(float x, float z)
+    {
+        if (Physics.Raycast(new Vector3(x, 200f, z), Vector3.down, out RaycastHit hit, 400f, Stage8Layers.GroundMask, QueryTriggerInteraction.Ignore))
+            return hit.point.y;
+        return 0f;
+    }
+
+    public static void SampleTerrainPose(float x, float z, out float y, out Vector3 normal)
+    {
+        if (Physics.Raycast(new Vector3(x, 200f, z), Vector3.down, out RaycastHit hit, 400f, Stage8Layers.GroundMask, QueryTriggerInteraction.Ignore))
+        {
+            y = hit.point.y;
+            normal = hit.normal.y > 0.6f ? hit.normal : Vector3.up;
+            return;
+        }
+        y = 0f;
+        normal = Vector3.up;
+    }
+
+    void OnGUI()
+    {
+        if (!IsInitialized || World == null) return;
+        if (Stage8Capture.IsCapturing) return;
+
+        if (whiteTex == null)
+        {
+            whiteTex = new Texture2D(1, 1);
+            whiteTex.SetPixel(0, 0, Color.white);
+            whiteTex.Apply();
+        }
+
+        Camera cam = cameraController != null ? cameraController.cam : Camera.main;
+        if (cam != null)
+        {
+            for (int i = 0; i < TankVisuals.Count; i++)
+            {
+                var tv = TankVisuals[i];
+                ref readonly TankSnapshot snap = ref World.CurrTankSnapshots[i];
+                if (snap.Alive == 0) continue;
+
+                bool showBar = SelectedUnitIds.Contains(tv.UnitId) || snap.Hp < snap.MaxHp;
+                if (!showBar) continue;
+
+                Vector3 worldTop = tv.Root.transform.position + new Vector3(0f, 3.0f, 0f);
+                Vector3 sp = cam.WorldToScreenPoint(worldTop);
+                if (sp.z <= 0f) continue;
+
+                float guiX = sp.x;
+                float guiY = Screen.height - sp.y;
+                float bw = 34f;
+                float bh = 4f;
+                float frac = Mathf.Clamp01((float)snap.Hp / Mathf.Max(1, snap.MaxHp));
+
+                GUI.color = new Color(0f, 0f, 0f, 0.72f);
+                GUI.DrawTexture(new Rect(guiX - bw * 0.5f - 1f, guiY - 1f, bw + 2f, bh + 2f), whiteTex);
+                GUI.color = snap.Team == Team.Blue ? new Color(0.25f, 0.85f, 1f, 0.95f) : new Color(1f, 0.35f, 0.28f, 0.95f);
+                GUI.DrawTexture(new Rect(guiX - bw * 0.5f, guiY, bw * frac, bh), whiteTex);
+                GUI.color = Color.white;
+            }
+        }
+
+        // Top HUD bar (skip during automated benchmark screenshots if requested? Keep clean HUD visible unless hidden)
+        if (!IsAutomatedMode || (debugOverlay != null && debugOverlay.showHud))
+        {
+            int blueAlive = World.CountAlive(Team.Blue);
+            int redAlive = World.CountAlive(Team.Red);
+            float fps = 1f / Mathf.Max(Time.unscaledDeltaTime, 0.0001f);
+
+            GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.78f);
+            GUI.DrawTexture(new Rect(12f, 10f, 760f, 30f), whiteTex);
+            GUI.color = Color.white;
+            GUI.Label(new Rect(22f, 15f, 740f, 24f),
+                $"DWD 9A (Unity 6.7 + Dwd.SimCore 20Hz) | Blue: {blueAlive}/32  Red: {redAlive}/32 | Tick: {World.CurrentTick} | Sim: {LastSimStepMs:0.00}ms | FPS: {fps:0}");
+
+            GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.68f);
+            GUI.DrawTexture(new Rect(12f, Screen.height - 34f, 780f, 24f), whiteTex);
+            GUI.color = new Color(0.92f, 0.95f, 0.98f, 0.95f);
+            GUI.Label(new Rect(20f, Screen.height - 31f, 764f, 20f),
+                "LMB: Select / Box | Shift: Add | RMB: Move / Attack | S: Stop | WASD/Wheel/QE: Camera | F3: Debug | F11: Fullscreen");
+            GUI.color = Color.white;
+        }
+    }
+}

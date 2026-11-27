@@ -527,7 +527,7 @@ namespace Dwd.SimCore
             // Rebuild spatial grid after integration
             Spatial.Rebuild(Tanks, TankCount);
 
-            for (int iter = 0; iter < 2; iter++)
+            for (int iter = 0; iter < 4; iter++)
             {
                 for (int i = 0; i < TankCount; i++)
                 {
