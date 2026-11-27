@@ -1,0 +1,167 @@
+using System;
+
+namespace Dwd.SimCore
+{
+    public enum Team : byte
+    {
+        Blue = 0,
+        Red = 1
+    }
+
+    public enum OrderType : byte
+    {
+        None = 0,
+        Move = 1,
+        AttackUnit = 2,
+        Stop = 3
+    }
+
+    public enum CommandType : byte
+    {
+        Move = 0,
+        AttackUnit = 1,
+        Stop = 2
+    }
+
+    public enum SimEventType : byte
+    {
+        Fired = 0,
+        Hit = 1,
+        Destroyed = 2
+    }
+
+    public struct SimConfig
+    {
+        public int TickRate;
+        public Fix32 TickDt;
+        public int CommandDelayTicks;
+
+        public Fix32 TankRadius;
+        public Fix32 TankSpeed;
+        public Fix32 TankAccel;
+        public Fix32 HullTurnRateRad;
+        public Fix32 TurretTurnRateRad;
+        public Fix32 FireConeRad;
+        public Fix32 AttackRange;
+        public int ReloadTicks;
+        public Fix32 ProjectileSpeed;
+        public int ProjectileLifeTicks;
+        public int ProjectileDamage;
+        public int TankMaxHp;
+        public Fix32 AutoRetaliateLeash;
+        public Fix32 GroupSlotSpacing;
+        public Fix32 ArrivalRadius;
+
+        public static SimConfig CreateDefault()
+        {
+            // 180 deg/s hull, 240 deg/s turret, ~12 deg fire cone
+            Fix32 pi = Fix32.Pi;
+            return new SimConfig
+            {
+                TickRate = 20,
+                TickDt = Fix32.FromRatio(1, 20),
+                CommandDelayTicks = 2,
+                TankRadius = Fix32.FromMilli(2400),
+                TankSpeed = Fix32.FromInt(9),
+                TankAccel = Fix32.FromInt(18),
+                HullTurnRateRad = pi,                 // pi rad/s (180 deg/s)
+                TurretTurnRateRad = (pi * 4) / 3,     // 240 deg/s
+                FireConeRad = pi / 15,                // 12 deg
+                AttackRange = Fix32.FromInt(48),
+                ReloadTicks = 36,                     // 1.8 s
+                ProjectileSpeed = Fix32.FromInt(75),
+                ProjectileLifeTicks = 24,             // 1.2 s max flight
+                ProjectileDamage = 25,
+                TankMaxHp = 100,
+                AutoRetaliateLeash = Fix32.FromInt(36),
+                GroupSlotSpacing = Fix32.FromMilli(6800),
+                ArrivalRadius = Fix32.FromMilli(1600)
+            };
+        }
+    }
+
+    public struct TankState
+    {
+        public int Id;
+        public Team Team;
+        public byte Alive;
+        public FixVec2 Pos;
+        public FixVec2 Vel;
+        public Fix32 HullAngle;
+        public Fix32 TurretAngle;
+        public int Hp;
+        public int MaxHp;
+        public int ReloadTicks;
+
+        public OrderType OrderType;
+        public FixVec2 OrderTargetPos;
+        public FixVec2 AssignedGoalPos;
+        public FixVec2 HomePos;
+        public int OrderTargetId;
+        public int LastAttackerId;
+        public Fix32 TrackDist;
+        public byte Arrived;
+        public int StuckTicks;
+        public FixVec2 LastProgressPos;
+        public int ProgressCheckTicks;
+    }
+
+    public struct ProjectileState
+    {
+        public int Id;
+        public byte Active;
+        public Team Team;
+        public int OwnerId;
+        public FixVec2 Pos;
+        public FixVec2 PrevPos;
+        public FixVec2 Vel;
+        public int Damage;
+        public int RemainingTicks;
+    }
+
+    public struct SimCommand
+    {
+        public int ExecuteTick;
+        public int Seq;
+        public CommandType Type;
+        public Team Team;
+        public FixVec2 TargetPos;
+        public int TargetUnitId;
+        public int[] UnitIds;
+    }
+
+    public struct SimEvent
+    {
+        public int Tick;
+        public SimEventType Type;
+        public Team Team;
+        public int UnitId;
+        public int OtherUnitId;
+        public FixVec2 Pos;
+        public Fix32 Angle;
+    }
+
+    public struct TankSnapshot
+    {
+        public int Id;
+        public Team Team;
+        public byte Alive;
+        public FixVec2 Pos;
+        public Fix32 HullAngle;
+        public Fix32 TurretAngle;
+        public int Hp;
+        public int MaxHp;
+        public Fix32 TrackDist;
+        public OrderType OrderType;
+        public FixVec2 AssignedGoalPos;
+    }
+
+    public struct ProjectileSnapshot
+    {
+        public int Id;
+        public byte Active;
+        public Team Team;
+        public FixVec2 Pos;
+        public FixVec2 Vel;
+    }
+}

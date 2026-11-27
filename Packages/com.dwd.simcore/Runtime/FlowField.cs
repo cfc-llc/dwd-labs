@@ -1,0 +1,302 @@
+using System;
+
+namespace Dwd.SimCore
+{
+    /// <summary>
+    /// Deterministic Dijkstra integration + 8-neighbor flow field with fixed-size FIFO cache.
+    /// Shared across all tanks moving toward the same destination cell.
+    /// </summary>
+    public sealed class FlowField
+    {
+        public readonly int Width;
+        public readonly int Height;
+        public readonly int GoalX;
+        public readonly int GoalZ;
+        public int DynamicVersion { get; private set; }
+        public int LastUsedTick { get; set; }
+
+        public readonly int[] IntegrationCost;
+        public readonly FixVec2[] Directions;
+
+        // Fixed neighbor order: N, E, S, W, NE, SE, SW, NW
+        private static readonly int[] DX = { 0, 1, 0, -1, 1, 1, -1, -1 };
+        private static readonly int[] DZ = { 1, 0, -1, 0, 1, -1, -1, 1 };
+        private static readonly int[] StepCost = { 10, 10, 10, 10, 14, 14, 14, 14 };
+        // Diag unit raw: 46341 = round(65536 / sqrt(2))
+        private static readonly FixVec2[] DirVecs =
+        {
+            new FixVec2(Fix32.Zero, Fix32.One),
+            new FixVec2(Fix32.One, Fix32.Zero),
+            new FixVec2(Fix32.Zero, -Fix32.One),
+            new FixVec2(-Fix32.One, Fix32.Zero),
+            new FixVec2(Fix32.FromRaw(46341), Fix32.FromRaw(46341)),
+            new FixVec2(Fix32.FromRaw(46341), Fix32.FromRaw(-46341)),
+            new FixVec2(Fix32.FromRaw(-46341), Fix32.FromRaw(-46341)),
+            new FixVec2(Fix32.FromRaw(-46341), Fix32.FromRaw(46341))
+        };
+
+        public FlowField(int width, int height, int goalX, int goalZ)
+        {
+            Width = width;
+            Height = height;
+            GoalX = goalX;
+            GoalZ = goalZ;
+            IntegrationCost = new int[width * height];
+            Directions = new FixVec2[width * height];
+        }
+
+        public void Build(SimMapGrid grid, int[] heapNodes, int[] heapCosts)
+        {
+            int total = Width * Height;
+            for (int i = 0; i < total; i++)
+            {
+                IntegrationCost[i] = int.MaxValue;
+                Directions[i] = FixVec2.Zero;
+            }
+
+            DynamicVersion = grid.DynamicVersion;
+            if (!grid.InBounds(GoalX, GoalZ) || grid.IsBlocked(GoalX, GoalZ))
+                return;
+
+            int goalIdx = GoalZ * Width + GoalX;
+            IntegrationCost[goalIdx] = 0;
+
+            int heapCount = 0;
+            HeapPush(heapNodes, heapCosts, ref heapCount, goalIdx, 0);
+
+            while (heapCount > 0)
+            {
+                HeapPop(heapNodes, heapCosts, ref heapCount, out int curIdx, out int curCost);
+                if (curCost > IntegrationCost[curIdx]) continue;
+
+                int cx = curIdx % Width;
+                int cz = curIdx / Width;
+
+                for (int d = 0; d < 8; d++)
+                {
+                    int nx = cx + DX[d];
+                    int nz = cz + DZ[d];
+                    if (!grid.InBounds(nx, nz) || grid.IsBlocked(nx, nz)) continue;
+
+                    // Prevent diagonal corner cutting across blocked orthogonal neighbors
+                    if (d >= 4)
+                    {
+                        if (grid.IsBlocked(cx + DX[d], cz) || grid.IsBlocked(cx, cz + DZ[d]))
+                            continue;
+                    }
+
+                    int nIdx = nz * Width + nx;
+                    int newCost = curCost + StepCost[d];
+                    if (newCost < IntegrationCost[nIdx])
+                    {
+                        IntegrationCost[nIdx] = newCost;
+                        HeapPush(heapNodes, heapCosts, ref heapCount, nIdx, newCost);
+                    }
+                }
+            }
+
+            // Compute flow vector at every reachable walkable cell
+            for (int cz = 0; cz < Height; cz++)
+            {
+                int row = cz * Width;
+                for (int cx = 0; cx < Width; cx++)
+                {
+                    int idx = row + cx;
+                    if (idx == goalIdx || IntegrationCost[idx] == int.MaxValue) continue;
+
+                    int bestCost = IntegrationCost[idx];
+                    int bestDir = -1;
+
+                    for (int d = 0; d < 8; d++)
+                    {
+                        int nx = cx + DX[d];
+                        int nz = cz + DZ[d];
+                        if (!grid.InBounds(nx, nz) || grid.IsBlocked(nx, nz)) continue;
+                        if (d >= 4)
+                        {
+                            if (grid.IsBlocked(cx + DX[d], cz) || grid.IsBlocked(cx, cz + DZ[d]))
+                                continue;
+                        }
+                        int nCost = IntegrationCost[nz * Width + nx];
+                        if (nCost < bestCost)
+                        {
+                            bestCost = nCost;
+                            bestDir = d;
+                        }
+                    }
+
+                    if (bestDir >= 0)
+                        Directions[idx] = DirVecs[bestDir];
+                }
+            }
+        }
+
+        public FixVec2 SampleDirection(SimMapGrid grid, FixVec2 worldPos)
+        {
+            int cx = grid.WorldToCellX(worldPos.X);
+            int cz = grid.WorldToCellZ(worldPos.Z);
+            return Directions[cz * Width + cx];
+        }
+
+        public bool IsReachable(SimMapGrid grid, FixVec2 worldPos)
+        {
+            int cx = grid.WorldToCellX(worldPos.X);
+            int cz = grid.WorldToCellZ(worldPos.Z);
+            return IntegrationCost[cz * Width + cx] < int.MaxValue;
+        }
+
+        private static void HeapPush(int[] nodes, int[] costs, ref int count, int node, int cost)
+        {
+            int i = count++;
+            while (i > 0)
+            {
+                int p = (i - 1) >> 1;
+                int pCost = costs[p];
+                int pNode = nodes[p];
+                if (pCost < cost || (pCost == cost && pNode <= node)) break;
+                nodes[i] = pNode;
+                costs[i] = pCost;
+                i = p;
+            }
+            nodes[i] = node;
+            costs[i] = cost;
+        }
+
+        private static void HeapPop(int[] nodes, int[] costs, ref int count, out int outNode, out int outCost)
+        {
+            outNode = nodes[0];
+            outCost = costs[0];
+            int lastIdx = --count;
+            if (lastIdx <= 0) return;
+
+            int node = nodes[lastIdx];
+            int cost = costs[lastIdx];
+            int i = 0;
+            while (true)
+            {
+                int left = (i << 1) + 1;
+                if (left >= count) break;
+                int best = left;
+                int right = left + 1;
+                if (right < count)
+                {
+                    if (costs[right] < costs[left] || (costs[right] == costs[left] && nodes[right] < nodes[left]))
+                        best = right;
+                }
+                if (cost < costs[best] || (cost == costs[best] && node <= nodes[best])) break;
+                nodes[i] = nodes[best];
+                costs[i] = costs[best];
+                i = best;
+            }
+            nodes[i] = node;
+            costs[i] = cost;
+        }
+    }
+
+    /// <summary>
+    /// Deterministic fixed-capacity flow-field cache and group destination slot spreader.
+    /// </summary>
+    public sealed class FlowFieldCache
+    {
+        private const int MaxCachedFields = 24;
+        private readonly SimMapGrid grid;
+        private readonly FlowField[] entries = new FlowField[MaxCachedFields];
+        private readonly int[] heapNodes;
+        private readonly int[] heapCosts;
+
+        public FlowFieldCache(SimMapGrid grid)
+        {
+            this.grid = grid;
+            int total = grid.Width * grid.Height;
+            // Generous heap capacity for rare re-pushes
+            heapNodes = new int[total * 2];
+            heapCosts = new int[total * 2];
+        }
+
+        public FlowField GetOrCompute(int goalX, int goalZ, int currentTick)
+        {
+            if (!grid.InBounds(goalX, goalZ) || grid.IsBlocked(goalX, goalZ))
+            {
+                grid.FindNearestWalkableCell(goalX, goalZ, 30, out goalX, out goalZ);
+            }
+
+            int emptySlot = -1;
+            int oldestSlot = 0;
+            int oldestTick = int.MaxValue;
+
+            for (int i = 0; i < MaxCachedFields; i++)
+            {
+                var f = entries[i];
+                if (f == null)
+                {
+                    if (emptySlot == -1) emptySlot = i;
+                    continue;
+                }
+                if (f.GoalX == goalX && f.GoalZ == goalZ && f.DynamicVersion == grid.DynamicVersion)
+                {
+                    f.LastUsedTick = currentTick;
+                    return f;
+                }
+                if (f.LastUsedTick < oldestTick)
+                {
+                    oldestTick = f.LastUsedTick;
+                    oldestSlot = i;
+                }
+            }
+
+            int slot = emptySlot >= 0 ? emptySlot : oldestSlot;
+            var created = new FlowField(grid.Width, grid.Height, goalX, goalZ);
+            created.Build(grid, heapNodes, heapCosts);
+            created.LastUsedTick = currentTick;
+            entries[slot] = created;
+            return created;
+        }
+
+        /// <summary>
+        /// Assigns distinct reachable walkable target positions around targetCenter so groups spread cleanly.
+        /// </summary>
+        public void AssignGroupSlots(FixVec2 targetCenter, int count, Fix32 spacing, int currentTick, FixVec2[] outSlots)
+        {
+            if (count <= 0) return;
+
+            int gx = grid.WorldToCellX(targetCenter.X);
+            int gz = grid.WorldToCellZ(targetCenter.Z);
+            if (grid.IsBlocked(gx, gz))
+                grid.FindNearestWalkableCell(gx, gz, 30, out gx, out gz);
+
+            FlowField ff = GetOrCompute(gx, gz, currentTick);
+            FixVec2 center = grid.CellCenterWorld(gx, gz);
+            if (count == 1)
+            {
+                outSlots[0] = center;
+                return;
+            }
+
+            int cellStep = Math.Max(2, (spacing / grid.CellSize).ToIntRound());
+            int assigned = 0;
+
+            for (int ring = 0; ring <= 14 && assigned < count; ring++)
+            {
+                for (int rz = -ring; rz <= ring && assigned < count; rz++)
+                {
+                    for (int rx = -ring; rx <= ring && assigned < count; rx++)
+                    {
+                        if (Math.Abs(rx) != ring && Math.Abs(rz) != ring) continue;
+                        int cx = gx + rx * cellStep;
+                        int cz = gz + rz * cellStep;
+                        if (!grid.InBounds(cx, cz) || grid.IsBlocked(cx, cz)) continue;
+                        int idx = cz * grid.Width + cx;
+                        if (ff.IntegrationCost[idx] == int.MaxValue) continue;
+                        // Require 1-cell clearance from static walls if possible for smooth parking
+                        outSlots[assigned++] = grid.CellCenterWorld(cx, cz);
+                    }
+                }
+            }
+
+            while (assigned < count)
+            {
+                outSlots[assigned++] = center;
+            }
+        }
+    }
+}

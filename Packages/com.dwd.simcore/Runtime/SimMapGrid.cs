@@ -1,0 +1,255 @@
+using System;
+using System.IO;
+
+namespace Dwd.SimCore
+{
+    /// <summary>
+    /// 2m uniform grid storing static terrain obstacles (water/cliff/mesa) and dynamic wreck obstacles.
+    /// StaticFlags bits: 0 = Walkable, 1 = Impassable (water), 3 = Impassable + SightBlocking (mesa/rock).
+    /// </summary>
+    public sealed class SimMapGrid
+    {
+        public const byte FlagWalkable = 0;
+        public const byte FlagBlockMove = 1;
+        public const byte FlagBlockSight = 2;
+        public const byte FlagSolidObstacle = FlagBlockMove | FlagBlockSight;
+
+        public readonly int Width;
+        public readonly int Height;
+        public readonly Fix32 OriginX;
+        public readonly Fix32 OriginZ;
+        public readonly Fix32 CellSize;
+        public readonly byte[] StaticFlags;
+        public readonly byte[] DynamicBlocked;
+        public int DynamicVersion { get; private set; }
+
+        public SimMapGrid(int width, int height, Fix32 originX, Fix32 originZ, Fix32 cellSize, byte[] staticFlags = null)
+        {
+            Width = width;
+            Height = height;
+            OriginX = originX;
+            OriginZ = originZ;
+            CellSize = cellSize;
+            StaticFlags = new byte[width * height];
+            DynamicBlocked = new byte[width * height];
+            if (staticFlags != null)
+            {
+                Array.Copy(staticFlags, StaticFlags, Math.Min(staticFlags.Length, StaticFlags.Length));
+            }
+            DynamicVersion = 1;
+        }
+
+        public bool InBounds(int cx, int cz) => cx >= 0 && cx < Width && cz >= 0 && cz < Height;
+
+        public int CellIndex(int cx, int cz) => cz * Width + cx;
+
+        public int WorldToCellX(Fix32 x)
+        {
+            int c = ((x - OriginX) / CellSize).ToIntFloor();
+            if (c < 0) return 0;
+            if (c >= Width) return Width - 1;
+            return c;
+        }
+
+        public int WorldToCellZ(Fix32 z)
+        {
+            int c = ((z - OriginZ) / CellSize).ToIntFloor();
+            if (c < 0) return 0;
+            if (c >= Height) return Height - 1;
+            return c;
+        }
+
+        public FixVec2 CellCenterWorld(int cx, int cz)
+        {
+            Fix32 half = CellSize / 2;
+            return new FixVec2(
+                OriginX + CellSize * cx + half,
+                OriginZ + CellSize * cz + half);
+        }
+
+        public bool IsStaticBlocked(int cx, int cz)
+        {
+            if (!InBounds(cx, cz)) return true;
+            return (StaticFlags[cz * Width + cx] & FlagBlockMove) != 0;
+        }
+
+        public bool BlocksSight(int cx, int cz)
+        {
+            if (!InBounds(cx, cz)) return true;
+            return (StaticFlags[cz * Width + cx] & FlagBlockSight) != 0;
+        }
+
+        public bool IsBlocked(int cx, int cz)
+        {
+            if (!InBounds(cx, cz)) return true;
+            int idx = cz * Width + cx;
+            return (StaticFlags[idx] & FlagBlockMove) != 0 || DynamicBlocked[idx] != 0;
+        }
+
+        public void SetStaticFlag(int cx, int cz, byte flag)
+        {
+            if (!InBounds(cx, cz)) return;
+            StaticFlags[cz * Width + cx] = flag;
+        }
+
+        public void SetDynamicBlocked(int cx, int cz, bool blocked)
+        {
+            if (!InBounds(cx, cz)) return;
+            int idx = cz * Width + cx;
+            byte val = blocked ? (byte)1 : (byte)0;
+            if (DynamicBlocked[idx] != val)
+            {
+                DynamicBlocked[idx] = val;
+                DynamicVersion++;
+            }
+        }
+
+        public void ClearDynamic()
+        {
+            for (int i = 0; i < DynamicBlocked.Length; i++)
+                DynamicBlocked[i] = 0;
+            DynamicVersion = 1;
+        }
+
+        public bool FindNearestWalkableCell(int startX, int startZ, int maxRadius, out int outX, out int outZ)
+        {
+            if (startX < 0) startX = 0;
+            if (startX >= Width) startX = Width - 1;
+            if (startZ < 0) startZ = 0;
+            if (startZ >= Height) startZ = Height - 1;
+
+            if (!IsBlocked(startX, startZ))
+            {
+                outX = startX;
+                outZ = startZ;
+                return true;
+            }
+
+            for (int r = 1; r <= maxRadius; r++)
+            {
+                int minZ = Math.Max(0, startZ - r);
+                int maxZ = Math.Min(Height - 1, startZ + r);
+                int minX = Math.Max(0, startX - r);
+                int maxX = Math.Min(Width - 1, startX + r);
+
+                for (int cz = minZ; cz <= maxZ; cz++)
+                {
+                    for (int cx = minX; cx <= maxX; cx++)
+                    {
+                        if (Math.Abs(cx - startX) != r && Math.Abs(cz - startZ) != r) continue;
+                        if (!IsBlocked(cx, cz))
+                        {
+                            outX = cx;
+                            outZ = cz;
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            outX = startX;
+            outZ = startZ;
+            return false;
+        }
+
+        /// <summary>
+        /// Deterministic integer Bresenham line-of-sight over static sight-blocking cells.
+        /// </summary>
+        public bool HasLineOfSight(FixVec2 a, FixVec2 b)
+        {
+            int x0 = WorldToCellX(a.X);
+            int z0 = WorldToCellZ(a.Z);
+            int x1 = WorldToCellX(b.X);
+            int z1 = WorldToCellZ(b.Z);
+
+            int dx = Math.Abs(x1 - x0);
+            int dz = Math.Abs(z1 - z0);
+            int sx = x0 < x1 ? 1 : -1;
+            int sz = z0 < z1 ? 1 : -1;
+            int err = dx - dz;
+
+            int x = x0;
+            int z = z0;
+
+            while (true)
+            {
+                if (BlocksSight(x, z)) return false;
+                if (x == x1 && z == z1) break;
+                int e2 = err << 1;
+                if (e2 > -dz && e2 < dx)
+                {
+                    // Check both corner cells to prevent diagonal sight leaks through thin walls
+                    if (BlocksSight(x + sx, z) && BlocksSight(x, z + sz)) return false;
+                }
+                if (e2 > -dz)
+                {
+                    err -= dz;
+                    x += sx;
+                }
+                if (e2 < dx)
+                {
+                    err += dx;
+                    z += sz;
+                }
+            }
+
+            return true;
+        }
+
+        public byte[] ToBytes()
+        {
+            using (var ms = new MemoryStream(32 + StaticFlags.Length))
+            using (var bw = new BinaryWriter(ms))
+            {
+                bw.Write((byte)'D');
+                bw.Write((byte)'W');
+                bw.Write((byte)'D');
+                bw.Write((byte)'M');
+                bw.Write(1); // version
+                bw.Write(Width);
+                bw.Write(Height);
+                bw.Write(OriginX.Raw);
+                bw.Write(OriginZ.Raw);
+                bw.Write(CellSize.Raw);
+                bw.Write(StaticFlags);
+                bw.Flush();
+                return ms.ToArray();
+            }
+        }
+
+        public static SimMapGrid LoadFromBytes(byte[] data)
+        {
+            using (var ms = new MemoryStream(data))
+            using (var br = new BinaryReader(ms))
+            {
+                if (br.ReadByte() != 'D' || br.ReadByte() != 'W' || br.ReadByte() != 'D' || br.ReadByte() != 'M')
+                    throw new InvalidDataException("Invalid DWDM map header");
+                int ver = br.ReadInt32();
+                if (ver != 1) throw new InvalidDataException($"Unsupported DWDM version {ver}");
+                int w = br.ReadInt32();
+                int h = br.ReadInt32();
+                Fix32 ox = Fix32.FromRaw(br.ReadInt32());
+                Fix32 oz = Fix32.FromRaw(br.ReadInt32());
+                Fix32 cs = Fix32.FromRaw(br.ReadInt32());
+                byte[] flags = br.ReadBytes(w * h);
+                if (flags.Length != w * h) throw new InvalidDataException("Truncated DWDM flags");
+                return new SimMapGrid(w, h, ox, oz, cs, flags);
+            }
+        }
+
+        public uint StaticHash()
+        {
+            uint h = 2166136261u;
+            h = (h ^ (uint)Width) * 16777619u;
+            h = (h ^ (uint)Height) * 16777619u;
+            h = (h ^ (uint)OriginX.Raw) * 16777619u;
+            h = (h ^ (uint)OriginZ.Raw) * 16777619u;
+            h = (h ^ (uint)CellSize.Raw) * 16777619u;
+            for (int i = 0; i < StaticFlags.Length; i++)
+            {
+                h = (h ^ StaticFlags[i]) * 16777619u;
+            }
+            return h;
+        }
+    }
+}
