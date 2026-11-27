@@ -61,8 +61,7 @@ public static class Stage9ABuilder
             s8Ctrl.SelectCamera(-1);
         }
 
-        var rig = GameObject.Find("Scene_LookDev_5BallRig_Root");
-        if (rig != null) rig.SetActive(false);
+        // Keep 8A-1F Scene_LookDev_5BallRig_Root and Hero_SR71 intact in 9A
 
         // Add Stage9A_RtsRoot
         var oldRts = GameObject.Find("Stage9A_RtsRoot");

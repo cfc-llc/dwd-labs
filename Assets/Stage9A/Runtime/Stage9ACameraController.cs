@@ -3,40 +3,64 @@ using UnityEngine.InputSystem;
 
 public class Stage9ACameraController : MonoBehaviour
 {
+    public const float RightDragThresholdPx = 6f;
+
     public Camera cam;
-    public Vector3 focusPoint = new Vector3(-2f, 0f, -15f);
-    public float yawDeg = 22f;
-    public float distance = 92f;
     public float minDistance = 22f;
     public float maxDistance = 165f;
-    public float panSpeed = 48f;
-    public float yawSpeed = 75f;
+    public float baseMoveSpeed = 14f;
 
-    Vector2 lastMidPos;
-    bool midDragging;
+    float yaw;
+    float pitch = 42f;
+    bool rmbHeld;
+    Vector2 rmbDownPos;
+    bool midHeld;
     int savedW = 1600;
     int savedH = 900;
 
+    const float CamCollisionRadius = 0.32f;
+    const float CamSkinWidth = 0.025f;
+    const int SolidCollisionMask = Stage8Layers.CameraCollisionMask;
+
+    public bool IsRightDragging { get; private set; }
+
     public void FocusOverview()
     {
-        focusPoint = new Vector3(0f, 0f, -86f);
-        yawDeg = 0f;
-        distance = 96f;
-        ApplyTransform();
+        FocusPoint(new Vector3(0f, 0f, -86f), 96f, 0f);
     }
 
-    public void FocusPoint(Vector3 target, float dist, float yaw)
+    public void FocusPoint(Vector3 target, float dist, float yawDeg)
     {
-        focusPoint = target;
-        distance = Mathf.Clamp(dist, minDistance, maxDistance);
-        yawDeg = yaw;
-        ApplyTransform();
+        if (!cam) cam = Camera.main;
+        if (!cam) return;
+        float clampedDist = Mathf.Clamp(dist, minDistance, maxDistance);
+        float t = Mathf.Clamp01((clampedDist - minDistance) / Mathf.Max(1f, maxDistance - minDistance));
+        pitch = Mathf.Lerp(26f, 52f, t);
+        yaw = yawDeg;
+        Quaternion rot = Quaternion.Euler(pitch, yaw, 0f);
+        Vector3 pos = target - rot * Vector3.forward * clampedDist;
+        float minGroundY = Stage9ARtsBootstrap.SampleTerrainY(pos.x, pos.z) + 4f;
+        if (pos.y < minGroundY) pos.y = minGroundY;
+        ApplyCameraPose(pos, rot, 45f);
     }
 
     void Start()
     {
         if (!cam) cam = Camera.main;
-        ApplyTransform();
+        if (cam != null)
+        {
+            Vector3 e = cam.transform.eulerAngles;
+            yaw = e.y;
+            pitch = e.x > 180f ? e.x - 360f : e.x;
+        }
+    }
+
+    void ApplyCameraPose(Vector3 pos, Quaternion rot, float fov)
+    {
+        if (!cam) return;
+        cam.transform.SetPositionAndRotation(pos, rot);
+        cam.fieldOfView = fov;
+        Shader.SetGlobalVector("_Stage8ActiveCamPos", pos);
     }
 
     void Update()
@@ -45,61 +69,230 @@ public class Stage9ACameraController : MonoBehaviour
         var bs = FindFirstObjectByType<Stage9ARtsBootstrap>();
         if (bs != null && bs.IsAutomatedMode) return;
 
+        var s8 = bs != null ? bs.stage8Controller : FindFirstObjectByType<Stage8Controller>();
         var kb = Keyboard.current;
         var mouse = Mouse.current;
-        float dt = Time.unscaledDeltaTime;
-
-        Vector3 fwd = Quaternion.Euler(0f, yawDeg, 0f) * Vector3.forward;
-        Vector3 right = Quaternion.Euler(0f, yawDeg, 0f) * Vector3.right;
-        Vector3 move = Vector3.zero;
+        float dt = Mathf.Max(Time.unscaledDeltaTime, 0.0001f);
 
         if (kb != null)
         {
-            if (kb.wKey.isPressed || kb.upArrowKey.isPressed) move += fwd;
-            if (kb.downArrowKey.isPressed || (kb.sKey.isPressed && (bs == null || bs.SelectedUnitIds.Count == 0))) move -= fwd;
-            if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) move -= right;
-            if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) move += right;
-            if (kb.qKey.isPressed) yawDeg -= yawSpeed * dt;
-            if (kb.eKey.isPressed) yawDeg += yawSpeed * dt;
-            if (kb.homeKey.wasPressedThisFrame || kb.hKey.wasPressedThisFrame) FocusOverview();
-            if (kb.f11Key.wasPressedThisFrame) ToggleFullscreen();
-        }
+            // 8A-1F camera presets [1-5] & overview [Home]
+            if (s8 != null && s8.presetCameras != null)
+            {
+                if (kb.digit1Key.wasPressedThisFrame) JumpToPreset(s8, 0);
+                else if (kb.digit2Key.wasPressedThisFrame) JumpToPreset(s8, 1);
+                else if (kb.digit3Key.wasPressedThisFrame) JumpToPreset(s8, 2);
+                else if (kb.digit4Key.wasPressedThisFrame) JumpToPreset(s8, 3);
+                else if (kb.digit5Key.wasPressedThisFrame) JumpToPreset(s8, 4);
+            }
+            if (kb.homeKey.wasPressedThisFrame) FocusOverview();
 
-        if (move.sqrMagnitude > 0.001f)
-        {
-            float zoomMul = Mathf.Lerp(0.55f, 1.5f, (distance - minDistance) / Mathf.Max(1f, maxDistance - minDistance));
-            focusPoint += move.normalized * (panSpeed * zoomMul * dt);
-            focusPoint.x = Mathf.Clamp(focusPoint.x, -135f, 135f);
-            focusPoint.z = Mathf.Clamp(focusPoint.z, -135f, 135f);
+            // 8A-1F weather & graphics hotkeys
+            if (s8 != null)
+            {
+                if (kb.f1Key.wasPressedThisFrame) s8.SetState("noon");
+                else if (kb.f2Key.wasPressedThisFrame) s8.SetState("rain");
+                else if (kb.f3Key.wasPressedThisFrame) s8.SetState("aurora");
+                else if (kb.lKey.wasPressedThisFrame)
+                {
+                    string next = s8.currentState == "noon" ? "rain" : (s8.currentState == "rain" ? "aurora" : "noon");
+                    s8.SetState(next);
+                }
+
+                if (kb.kKey.wasPressedThisFrame) s8.ToggleFreezeRain();
+                if (kb.fKey.wasPressedThisFrame)
+                {
+                    bool shiftHeld = (kb.leftShiftKey != null && kb.leftShiftKey.isPressed) || (kb.rightShiftKey != null && kb.rightShiftKey.isPressed);
+                    if (shiftHeld)
+                        s8.ClearFrozenLightning();
+                    else
+                    {
+                        if (s8.currentState != "rain") s8.SetState("rain");
+                        s8.SpawnFrozenLightning();
+                    }
+                }
+
+                if (kb.gKey.wasPressedThisFrame) s8.SetQualityIndex((s8.qualityIndex + 1) % 3);
+                if (kb.zKey.wasPressedThisFrame) { s8.optMicroOptics = !s8.optMicroOptics; s8.ApplyState(s8.currentState, false); }
+                if (kb.xKey.wasPressedThisFrame) { s8.optSeamBevel = !s8.optSeamBevel; s8.ApplyState(s8.currentState, false); }
+                if (kb.cKey.wasPressedThisFrame) { s8.optFilmicPost = !s8.optFilmicPost; s8.ApplyState(s8.currentState, false); }
+                if (kb.vKey.wasPressedThisFrame) { s8.optHeavyAtmos = !s8.optHeavyAtmos; s8.ApplyState(s8.currentState, false); }
+                if (kb.bKey.wasPressedThisFrame) { s8.optSurfaceCacheGI = !s8.optSurfaceCacheGI; s8.ApplyState(s8.currentState, false); }
+            }
+
+            if (kb.hKey.wasPressedThisFrame && bs != null && bs.debugOverlay != null)
+            {
+                bs.debugOverlay.showHud = !bs.debugOverlay.showHud;
+            }
+
+            bool altHeld = (kb.leftAltKey != null && kb.leftAltKey.isPressed) || (kb.rightAltKey != null && kb.rightAltKey.isPressed);
+            if (kb.f11Key.wasPressedThisFrame || (altHeld && (kb.enterKey.wasPressedThisFrame || (kb.numpadEnterKey != null && kb.numpadEnterKey.wasPressedThisFrame))))
+                ToggleFullscreen();
+
+            // 8A-1F WASD/Arrows horizontal move & Q/E descend/ascend (exact match with Stage8Viewer)
+            bool wantsMove = kb.wKey.isPressed || kb.aKey.isPressed || kb.sKey.isPressed || kb.dKey.isPressed ||
+                             kb.qKey.isPressed || kb.eKey.isPressed ||
+                             kb.upArrowKey.isPressed || kb.downArrowKey.isPressed ||
+                             kb.leftArrowKey.isPressed || kb.rightArrowKey.isPressed;
+            if (wantsMove)
+            {
+                Transform ft = cam.transform;
+                Vector3 flatFwd = ft.forward;
+                flatFwd.y = 0f;
+                flatFwd = flatFwd.sqrMagnitude < 1e-6f ? (Quaternion.Euler(0f, yaw, 0f) * Vector3.forward) : flatFwd.normalized;
+
+                Vector3 flatRight = ft.right;
+                flatRight.y = 0f;
+                flatRight = flatRight.sqrMagnitude < 1e-6f ? (Quaternion.Euler(0f, yaw, 0f) * Vector3.right) : flatRight.normalized;
+
+                Vector3 move = Vector3.zero;
+                if (kb.wKey.isPressed || kb.upArrowKey.isPressed) move += flatFwd;
+                if (kb.sKey.isPressed || kb.downArrowKey.isPressed) move -= flatFwd;
+                if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) move += flatRight;
+                if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) move -= flatRight;
+                if (kb.eKey.isPressed) move += Vector3.up;
+                if (kb.qKey.isPressed) move -= Vector3.up;
+
+                if (move.sqrMagnitude > 1e-6f)
+                {
+                    bool fast = (kb.leftShiftKey != null && kb.leftShiftKey.isPressed) || (kb.rightShiftKey != null && kb.rightShiftKey.isPressed);
+                    bool slow = (kb.leftCtrlKey != null && kb.leftCtrlKey.isPressed) || (kb.rightCtrlKey != null && kb.rightCtrlKey.isPressed);
+                    float groundY = Stage9ARtsBootstrap.SampleTerrainY(ft.position.x, ft.position.z);
+                    float heightFactor = Mathf.Clamp((ft.position.y - groundY) / 20f, 1f, 2.5f);
+                    float baseSpd = baseMoveSpeed * heightFactor;
+                    float spd = fast ? Mathf.Max(baseSpd * 3.6f, 52f) : (slow ? Mathf.Min(baseSpd * 0.24f, 2.8f) : baseSpd);
+                    if (!fast)
+                        spd *= ComputeProximityDamping(ft.position, ft.forward);
+                    float waterY = s8 != null && s8.sceneData != null ? s8.sceneData.waterLevelY : -1.65f;
+                    MoveCameraWithCollision(ft, move.normalized * (spd * dt), waterY + 0.35f);
+                }
+            }
         }
 
         if (mouse != null)
         {
-            float scroll = mouse.scroll.ReadValue().y;
-            if (Mathf.Abs(scroll) > 0.01f)
+            // Scroll wheel dolly along camera forward (exact match with Stage8Viewer)
+            float scrollY = mouse.scroll.ReadValue().y;
+            if (Mathf.Abs(scrollY) > 0.01f)
             {
-                distance = Mathf.Clamp(distance - scroll * 0.08f, minDistance, maxDistance);
+                Transform ft = cam.transform;
+                float notches = Mathf.Abs(scrollY) >= 20f ? (scrollY / 120f) : scrollY;
+                bool fast = kb != null && ((kb.leftShiftKey != null && kb.leftShiftKey.isPressed) || (kb.rightShiftKey != null && kb.rightShiftKey.isPressed));
+                bool slow = kb != null && ((kb.leftCtrlKey != null && kb.leftCtrlKey.isPressed) || (kb.rightCtrlKey != null && kb.rightCtrlKey.isPressed));
+                float stepPerNotch = fast ? 14.0f : (slow ? 0.75f : 3.2f);
+                if (!fast)
+                    stepPerNotch *= ComputeProximityDamping(ft.position, notches > 0f ? ft.forward : -ft.forward);
+                float waterY = s8 != null && s8.sceneData != null ? s8.sceneData.waterLevelY : -1.65f;
+                MoveCameraWithCollision(ft, ft.forward * (notches * stepPerNotch), waterY + 0.35f);
             }
 
-            if (mouse.middleButton.wasPressedThisFrame)
+            // Right mouse drag (after threshold) or middle mouse drag rotates free camera
+            Vector2 mp = mouse.position.ReadValue();
+            if (mouse.rightButton.wasPressedThisFrame)
             {
-                midDragging = true;
-                lastMidPos = mouse.position.ReadValue();
+                rmbHeld = true;
+                rmbDownPos = mp;
+                IsRightDragging = false;
             }
-            else if (mouse.middleButton.wasReleasedThisFrame)
+            if (rmbHeld && mouse.rightButton.isPressed)
             {
-                midDragging = false;
+                if (!IsRightDragging && (mp - rmbDownPos).sqrMagnitude >= RightDragThresholdPx * RightDragThresholdPx)
+                    IsRightDragging = true;
+                if (IsRightDragging)
+                {
+                    Vector2 md = mouse.delta.ReadValue();
+                    yaw += md.x * 0.16f;
+                    pitch = Mathf.Clamp(pitch - md.y * 0.16f, -85f, 85f);
+                    cam.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
+                }
             }
-            else if (midDragging && mouse.middleButton.isPressed)
+            if (mouse.rightButton.wasReleasedThisFrame)
             {
-                Vector2 cur = mouse.position.ReadValue();
-                Vector2 delta = cur - lastMidPos;
-                lastMidPos = cur;
-                yawDeg += delta.x * 0.22f;
+                rmbHeld = false;
+                IsRightDragging = false;
+            }
+
+            if (mouse.middleButton.wasPressedThisFrame) midHeld = true;
+            if (midHeld && mouse.middleButton.isPressed)
+            {
+                Vector2 md = mouse.delta.ReadValue();
+                yaw += md.x * 0.16f;
+                pitch = Mathf.Clamp(pitch - md.y * 0.16f, -85f, 85f);
+                cam.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
+            }
+            if (mouse.middleButton.wasReleasedThisFrame) midHeld = false;
+        }
+
+        Shader.SetGlobalVector("_Stage8ActiveCamPos", cam.transform.position);
+    }
+
+    void JumpToPreset(Stage8Controller s8, int idx)
+    {
+        if (idx < 0 || idx >= s8.presetCameras.Length) return;
+        Camera p = s8.presetCameras[idx];
+        if (p == null) return;
+        Vector3 e = p.transform.eulerAngles;
+        yaw = e.y;
+        pitch = e.x > 180f ? e.x - 360f : e.x;
+        ApplyCameraPose(p.transform.position, p.transform.rotation, p.fieldOfView);
+    }
+
+    static float ComputeProximityDamping(Vector3 pos, Vector3 fwd)
+    {
+        float minD = 3.5f;
+        Vector3[] dirs =
+        {
+            fwd, -fwd, Vector3.right, Vector3.left, Vector3.up, Vector3.down, Vector3.forward, Vector3.back
+        };
+        for (int i = 0; i < dirs.Length; i++)
+        {
+            if (Physics.Raycast(pos, dirs[i], out RaycastHit hit, 3.5f, SolidCollisionMask, QueryTriggerInteraction.Ignore))
+            {
+                if (hit.distance < minD) minD = hit.distance;
+            }
+        }
+        return Mathf.Lerp(0.32f, 1.0f, Mathf.Clamp01((minD - 0.35f) / 3.15f));
+    }
+
+    static void MoveCameraWithCollision(Transform ft, Vector3 delta, float minCamY)
+    {
+        Vector3 pos = ft.position;
+        Vector3 rem = delta;
+        for (int iter = 0; iter < 3 && rem.sqrMagnitude > 1e-8f; iter++)
+        {
+            float dist = rem.magnitude;
+            Vector3 dir = rem / dist;
+            if (Physics.SphereCast(pos, CamCollisionRadius, dir, out RaycastHit hit, dist + CamSkinWidth, SolidCollisionMask, QueryTriggerInteraction.Ignore))
+            {
+                float safeAdvance = Mathf.Max(0f, hit.distance - CamSkinWidth);
+                pos += dir * safeAdvance;
+                Vector3 leftover = rem - dir * safeAdvance;
+                rem = Vector3.ProjectOnPlane(leftover, hit.normal);
+            }
+            else
+            {
+                pos += rem;
+                rem = Vector3.zero;
             }
         }
 
-        ApplyTransform();
+        Vector3[] pushDirs = { Vector3.up, Vector3.down, Vector3.right, Vector3.left, Vector3.forward, Vector3.back };
+        for (int i = 0; i < pushDirs.Length; i++)
+        {
+            if (Physics.Raycast(pos, pushDirs[i], out RaycastHit pHit, CamCollisionRadius, SolidCollisionMask, QueryTriggerInteraction.Ignore))
+            {
+                float pushOut = CamCollisionRadius - pHit.distance + 0.015f;
+                if (pushOut > 0f) pos += pHit.normal * pushOut;
+            }
+        }
+
+        if (Physics.SphereCast(pos + Vector3.up * 0.14f, 0.22f, Vector3.down, out RaycastHit floorHit, 0.52f, SolidCollisionMask, QueryTriggerInteraction.Ignore))
+            pos.y = Mathf.Max(pos.y, floorHit.point.y + 0.32f);
+        pos.y = Mathf.Max(pos.y, minCamY);
+
+        pos.x = Mathf.Clamp(pos.x, -220f, 220f);
+        pos.z = Mathf.Clamp(pos.z, -220f, 220f);
+        ft.position = pos;
     }
 
     public void ToggleFullscreen()
@@ -114,18 +307,5 @@ public class Stage9ACameraController : MonoBehaviour
         {
             Screen.SetResolution(savedW, savedH, FullScreenMode.Windowed);
         }
-    }
-
-    public void ApplyTransform()
-    {
-        if (!cam) return;
-        float t = Mathf.Clamp01((distance - minDistance) / Mathf.Max(1f, maxDistance - minDistance));
-        float pitchDeg = Mathf.Lerp(26f, 52f, t);
-        Quaternion rot = Quaternion.Euler(pitchDeg, yawDeg, 0f);
-        Vector3 pos = focusPoint - rot * Vector3.forward * distance;
-        float minGroundY = Stage9ARtsBootstrap.SampleTerrainY(pos.x, pos.z) + 4f;
-        if (pos.y < minGroundY) pos.y = minGroundY;
-        cam.transform.SetPositionAndRotation(pos, rot);
-        cam.fieldOfView = 45f;
     }
 }

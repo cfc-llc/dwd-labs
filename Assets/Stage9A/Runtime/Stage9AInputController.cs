@@ -13,6 +13,9 @@ public class Stage9AInputController : MonoBehaviour
     bool isDragging;
     Vector2 dragStart;
     Vector2 dragCurrent;
+    bool rmbDown;
+    bool rmbDragged;
+    Vector2 rmbStartPos;
     static Texture2D boxTex;
 
     public bool IsDraggingBox => isDragging;
@@ -42,7 +45,7 @@ public class Stage9AInputController : MonoBehaviour
 
         bool shift = kb != null && ((kb.leftShiftKey != null && kb.leftShiftKey.isPressed) || (kb.rightShiftKey != null && kb.rightShiftKey.isPressed));
 
-        if (kb != null && kb.sKey.wasPressedThisFrame)
+        if (kb != null && kb.spaceKey.wasPressedThisFrame)
         {
             bootstrap.IssueStopCommand();
         }
@@ -77,10 +80,26 @@ public class Stage9AInputController : MonoBehaviour
             }
         }
 
-        // Right mouse: attack enemy or move ground
+        // Right mouse: short click issues Move/Attack; holding + drag rotates camera (handled in Stage9ACameraController)
         if (mouse.rightButton.wasPressedThisFrame)
         {
-            HandleRightClick(mp);
+            rmbDown = true;
+            rmbDragged = false;
+            rmbStartPos = mp;
+        }
+        else if (rmbDown && mouse.rightButton.isPressed)
+        {
+            if ((mp - rmbStartPos).sqrMagnitude >= Stage9ACameraController.RightDragThresholdPx * Stage9ACameraController.RightDragThresholdPx)
+                rmbDragged = true;
+        }
+        else if (rmbDown && mouse.rightButton.wasReleasedThisFrame)
+        {
+            rmbDown = false;
+            if (!rmbDragged)
+            {
+                HandleRightClick(mp);
+            }
+            rmbDragged = false;
         }
     }
 

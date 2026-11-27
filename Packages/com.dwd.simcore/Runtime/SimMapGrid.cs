@@ -104,6 +104,38 @@ namespace Dwd.SimCore
             }
         }
 
+        public void SetDynamicBlockedCircle(FixVec2 worldCenter, Fix32 radius, bool blocked)
+        {
+            int cx0 = Math.Max(0, WorldToCellX(worldCenter.X - radius));
+            int cx1 = Math.Min(Width - 1, WorldToCellX(worldCenter.X + radius));
+            int cz0 = Math.Max(0, WorldToCellZ(worldCenter.Z - radius));
+            int cz1 = Math.Min(Height - 1, WorldToCellZ(worldCenter.Z + radius));
+            long rSq = (long)radius.Raw * radius.Raw;
+            byte val = blocked ? (byte)1 : (byte)0;
+            bool changed = false;
+
+            for (int cz = cz0; cz <= cz1; cz++)
+            {
+                int row = cz * Width;
+                for (int cx = cx0; cx <= cx1; cx++)
+                {
+                    FixVec2 cc = CellCenterWorld(cx, cz);
+                    if (FixVec2.DistSqRaw(cc, worldCenter) <= rSq)
+                    {
+                        int idx = row + cx;
+                        if (DynamicBlocked[idx] != val)
+                        {
+                            DynamicBlocked[idx] = val;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+
+            if (changed)
+                DynamicVersion++;
+        }
+
         public void ClearDynamic()
         {
             for (int i = 0; i < DynamicBlocked.Length; i++)
@@ -180,6 +212,49 @@ namespace Dwd.SimCore
                 {
                     // Check both corner cells to prevent diagonal sight leaks through thin walls
                     if (BlocksSight(x + sx, z) && BlocksSight(x, z + sz)) return false;
+                }
+                if (e2 > -dz)
+                {
+                    err -= dz;
+                    x += sx;
+                }
+                if (e2 < dx)
+                {
+                    err += dx;
+                    z += sz;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Deterministic integer Bresenham walkability check over both static obstacles and dynamic wrecks.
+        /// </summary>
+        public bool HasClearWalkLine(FixVec2 a, FixVec2 b)
+        {
+            int x0 = WorldToCellX(a.X);
+            int z0 = WorldToCellZ(a.Z);
+            int x1 = WorldToCellX(b.X);
+            int z1 = WorldToCellZ(b.Z);
+
+            int dx = Math.Abs(x1 - x0);
+            int dz = Math.Abs(z1 - z0);
+            int sx = x0 < x1 ? 1 : -1;
+            int sz = z0 < z1 ? 1 : -1;
+            int err = dx - dz;
+
+            int x = x0;
+            int z = z0;
+
+            while (true)
+            {
+                if (IsBlocked(x, z)) return false;
+                if (x == x1 && z == z1) break;
+                int e2 = err << 1;
+                if (e2 > -dz && e2 < dx)
+                {
+                    if (IsBlocked(x + sx, z) || IsBlocked(x, z + sz)) return false;
                 }
                 if (e2 > -dz)
                 {

@@ -63,6 +63,9 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[6] 32v32 Red-vs-Blue headless battle to decisive outcome");
             TestRedVsBlueBattle();
+
+            Console.WriteLine("[7] Blue attack-unit formation detours cleanly around diagonal wreck wall");
+            TestWreckWallAttackBypass();
         }
 
         private static void TestFix32Math()
@@ -339,6 +342,71 @@ namespace Dwd.SimCore.Tests
             int blueAlive = world.CountAlive(Team.Blue);
             int redAlive = world.CountAlive(Team.Red);
             Assert(blueAlive == 0 || redAlive == 0, $"Red vs Blue reached elimination (blue={blueAlive}, red={redAlive})");
+        }
+
+        private static void TestWreckWallAttackBypass()
+        {
+            var map = new SimMapGrid(128, 128, Fix32.FromInt(-128), Fix32.FromInt(-128), Fix32.FromInt(2));
+            var world = new SimWorld(map, SimConfig.CreateDefault(), 99887u);
+
+            // 8 Blue tanks behind a 4-wreck diagonal wall facing Red formation ~68m SW
+            var blueIds = new int[8];
+            for (int i = 0; i < 8; i++)
+            {
+                int row = i / 4;
+                int col = i % 4;
+                blueIds[i] = world.SpawnTank(Team.Blue, FixVec2.FromInts(18 + col * 9, 18 + row * 9), Fix32.FromMilli(-2356));
+            }
+
+            // Diagonal wall of 4 wrecks (~9m spacing) blocking direct path toward (-30, -30)
+            for (int w = 0; w < 4; w++)
+            {
+                int wid = world.SpawnTank(Team.Blue, FixVec2.FromInts(-6 + w * 7, 8 - w * 6), Fix32.Zero);
+                world.ConvertTankToWreck(wid, -1);
+            }
+
+            // 4 Red tanks across the desert basin (~56-75m away, outside 50m range at start)
+            var redIds = new int[4];
+            for (int r = 0; r < 4; r++)
+            {
+                redIds[r] = world.SpawnTank(Team.Red, FixVec2.FromInts(-22 + r * 6, -18 - (r % 2) * 6), Fix32.FromMilli(785));
+            }
+
+            world.EnqueueCommand(new SimCommand
+            {
+                ExecuteTick = 2,
+                Type = CommandType.AttackUnit,
+                Team = Team.Blue,
+                TargetPos = FixVec2.Zero,
+                TargetUnitId = redIds[0],
+                UnitIds = blueIds
+            });
+
+            for (int t = 0; t < 600; t++)
+            {
+                world.Step();
+                if (world.CountAlive(Team.Red) == 0)
+                    break;
+            }
+
+            int redRemaining = world.CountAlive(Team.Red);
+            Assert(redRemaining == 0, $"All 4 Red tanks eliminated after bypassing wreck wall (redRemaining={redRemaining})");
+
+            Fix32 minPairDist = Fix32.FromMilli(4600);
+            for (int i = 0; i < blueIds.Length; i++)
+            {
+                ref readonly TankState bt = ref world.Tanks[blueIds[i]];
+                if (bt.Alive == 0) continue;
+                Fix32 startDist = FixVec2.Distance(bt.Pos, FixVec2.FromInts(18 + (i % 4) * 9, 18 + (i / 4) * 9));
+                Assert(startDist > Fix32.FromInt(12), $"Blue tank {i} cleared starting pocket behind wrecks (moved {startDist})");
+                for (int j = i + 1; j < blueIds.Length; j++)
+                {
+                    if (world.Tanks[blueIds[j]].Alive == 0) continue;
+                    Fix32 d = FixVec2.Distance(bt.Pos, world.Tanks[blueIds[j]].Pos);
+                    if (d < minPairDist)
+                        throw new Exception($"Overlap between blue tank {i} and {j}: d={d}");
+                }
+            }
         }
     }
 }

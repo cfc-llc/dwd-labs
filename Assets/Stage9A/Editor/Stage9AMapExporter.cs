@@ -121,6 +121,50 @@ public static class Stage9AMapExporter
             }
         }
 
+        // Stamp SR-71 hero vehicle footprint & 5-ball LookDev rig so 8A-1F scene landmarks remain solid cover/obstacles
+        if (ctrl.sceneData.heroVehicle.enabled)
+        {
+            Vector3 hp = ctrl.sceneData.heroVehicle.position;
+            Quaternion hRot = Quaternion.Euler(0f, ctrl.sceneData.heroVehicle.yawDeg, 0f);
+            Vector3 hFwd = hRot * Vector3.forward;
+            Vector3 hRight = hRot * Vector3.right;
+            const float halfLen = 18f;
+            const float halfWid = 11f;
+            for (int cz = 1; cz < GridHeight - 1; cz++)
+            {
+                float wz = OriginZ + (cz + 0.5f) * CellSize;
+                for (int cx = 1; cx < GridWidth - 1; cx++)
+                {
+                    float wx = OriginX + (cx + 0.5f) * CellSize;
+                    Vector3 d = new Vector3(wx - hp.x, 0f, wz - hp.z);
+                    float localFwd = Mathf.Abs(Vector3.Dot(d, hFwd));
+                    float localRight = Mathf.Abs(Vector3.Dot(d, hRight));
+                    if (localFwd <= halfLen && localRight <= halfWid)
+                    {
+                        grid.SetStaticFlag(cx, cz, SimMapGrid.FlagSolidObstacle);
+                    }
+                }
+            }
+        }
+
+        var lookDevGo = GameObject.Find("Scene_LookDev_5BallRig_Root");
+        if (lookDevGo != null)
+        {
+            Vector3 lp = lookDevGo.transform.position;
+            const float rigR = 5f;
+            for (int cz = 1; cz < GridHeight - 1; cz++)
+            {
+                float wz = OriginZ + (cz + 0.5f) * CellSize;
+                for (int cx = 1; cx < GridWidth - 1; cx++)
+                {
+                    float wx = OriginX + (cx + 0.5f) * CellSize;
+                    float dSq = (wx - lp.x) * (wx - lp.x) + (wz - lp.z) * (wz - lp.z);
+                    if (dSq <= rigR * rigR)
+                        grid.SetStaticFlag(cx, cz, SimMapGrid.FlagSolidObstacle);
+                }
+            }
+        }
+
         // Find spacious Blue (south-west desert plain) and Red (south-east desert plain) formations
         // so both forces face across open basin with Monument Valley mesas & lake in the north background.
         var blueSpawns = FindFormationPositions(grid, -96, -118, -22, -62, 32);

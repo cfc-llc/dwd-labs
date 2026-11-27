@@ -313,7 +313,7 @@ namespace Dwd.SimCore
                         if (t.OrderType == OrderType.Move)
                         {
                             wantsMove = true;
-                            if (distToSlot <= directSwitchDist && Map.HasLineOfSight(t.Pos, t.AssignedGoalPos))
+                            if (distToSlot <= directSwitchDist && Map.HasClearWalkLine(t.Pos, t.AssignedGoalPos))
                             {
                                 moveDir = (t.AssignedGoalPos - t.Pos).Normalized();
                             }
@@ -350,7 +350,7 @@ namespace Dwd.SimCore
                         else
                         {
                             wantsMove = true;
-                            if (dist <= directSwitchDist && Map.HasLineOfSight(t.Pos, targetPos))
+                            if (dist <= directSwitchDist && Map.HasClearWalkLine(t.Pos, targetPos))
                             {
                                 moveDir = (targetPos - t.Pos).Normalized();
                             }
@@ -398,6 +398,7 @@ namespace Dwd.SimCore
                 if (wantsMove && moveDir.LengthSqRaw() > 0)
                 {
                     FixVec2 sepForce = FixVec2.Zero;
+                    Fix32 wreckSep = minSep + Fix32.One;
                     int nCount = Spatial.QueryRadius(t.Pos, sepRadius, Tanks, queryBuffer, queryBuffer.Length);
                     for (int k = 0; k < nCount; k++)
                     {
@@ -405,7 +406,19 @@ namespace Dwd.SimCore
                         if (otherId == i) continue;
                         FixVec2 diff = t.Pos - Tanks[otherId].Pos;
                         Fix32 d = diff.Length();
-                        if (d > Fix32.Epsilon && d < minSep)
+                        if (Tanks[otherId].Alive == 0)
+                        {
+                            if (d > Fix32.Epsilon && d < wreckSep)
+                            {
+                                Fix32 pushWeight = (wreckSep - d) / wreckSep;
+                                FixVec2 away = diff.Normalized();
+                                FixVec2 t1 = new FixVec2(-away.Z, away.X);
+                                FixVec2 t2 = new FixVec2(away.Z, -away.X);
+                                FixVec2 tangent = FixVec2.Dot(t1, moveDir) >= Fix32.Zero ? t1 : t2;
+                                sepForce = sepForce + away * (pushWeight * Fix32.FromMilli(1500)) + tangent * (pushWeight * Fix32.FromMilli(1200));
+                            }
+                        }
+                        else if (d > Fix32.Epsilon && d < minSep)
                         {
                             Fix32 pushWeight = (minSep - d) / minSep;
                             sepForce = sepForce + diff.Normalized() * (pushWeight * Fix32.FromMilli(1400));
@@ -630,6 +643,35 @@ namespace Dwd.SimCore
             }
         }
 
+        public void ConvertTankToWreck(int tankId, int killerId = -1)
+        {
+            if (tankId < 0 || tankId >= TankCount) return;
+            ref TankState victim = ref Tanks[tankId];
+            if (victim.Alive == 0) return;
+
+            victim.Hp = 0;
+            victim.Alive = 0;
+            victim.Vel = FixVec2.Zero;
+            victim.OrderType = OrderType.None;
+            victim.OrderTargetId = -1;
+            victim.LastAttackerId = -1;
+
+            // Stamp wreck C-space obstacle circle so FlowField routes cleanly around wreck walls
+            Fix32 wreckRadius = Config.TankRadius * 2 - Fix32.Half;
+            Map.SetDynamicBlockedCircle(victim.Pos, wreckRadius, true);
+
+            eventBuffer.Add(new SimEvent
+            {
+                Tick = CurrentTick,
+                Type = SimEventType.Destroyed,
+                Team = victim.Team,
+                UnitId = tankId,
+                OtherUnitId = killerId,
+                Pos = victim.Pos,
+                Angle = victim.HullAngle
+            });
+        }
+
         private void UpdateProjectiles()
         {
             Fix32 dt = Config.TickDt;
@@ -721,26 +763,7 @@ namespace Dwd.SimCore
 
                     if (victim.Hp <= 0)
                     {
-                        victim.Hp = 0;
-                        victim.Alive = 0;
-                        victim.Vel = FixVec2.Zero;
-                        victim.OrderType = OrderType.None;
-
-                        // Wreck becomes an obstacle on the walkable grid
-                        int wx = Map.WorldToCellX(victim.Pos.X);
-                        int wz = Map.WorldToCellZ(victim.Pos.Z);
-                        Map.SetDynamicBlocked(wx, wz, true);
-
-                        eventBuffer.Add(new SimEvent
-                        {
-                            Tick = CurrentTick,
-                            Type = SimEventType.Destroyed,
-                            Team = victim.Team,
-                            UnitId = hitUnit,
-                            OtherUnitId = p.OwnerId,
-                            Pos = victim.Pos,
-                            Angle = victim.HullAngle
-                        });
+                        ConvertTankToWreck(hitUnit, p.OwnerId);
                     }
 
                     p.Active = 0;

@@ -115,11 +115,6 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             stage8Controller.SetStressTankCount(0);
             stage8Controller.SelectCamera(-1);
             if (stage8Controller.tankRoot != null) stage8Controller.tankRoot.SetActive(false);
-            if (stage8Controller.HeroSR71 != null) stage8Controller.HeroSR71.SetActive(false);
-            var lookDevRig = GameObject.Find("Scene_LookDev_5BallRig_Root");
-            if (lookDevRig != null) lookDevRig.SetActive(false);
-            var heroOnly = GameObject.Find("Hero_SR71");
-            if (heroOnly != null) heroOnly.SetActive(false);
         }
         if (cameraController != null && cameraController.cam != null)
         {
@@ -570,24 +565,30 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             }
         }
 
-        // Top HUD bar (skip during automated benchmark screenshots if requested? Keep clean HUD visible unless hidden)
-        if (!IsAutomatedMode || (debugOverlay != null && debugOverlay.showHud))
+        // Top & bottom HUD bars (toggleable via [H] like 8A-1F)
+        bool showHud = debugOverlay == null || debugOverlay.showHud;
+        if (!IsAutomatedMode && showHud)
         {
             int blueAlive = World.CountAlive(Team.Blue);
             int redAlive = World.CountAlive(Team.Red);
             float fps = 1f / Mathf.Max(Time.unscaledDeltaTime, 0.0001f);
+            string weatherCn = stage8Controller == null ? "正午" :
+                (stage8Controller.currentState == "aurora" ? "极光夜" :
+                (stage8Controller.currentState == "rain" ? (stage8Controller.freezeRipples ? "雨停(K)" : "暴雨") : "正午"));
+            string qualCn = stage8Controller == null ? "高" :
+                (stage8Controller.qualityIndex >= 2 ? "高" : (stage8Controller.qualityIndex == 1 ? "中" : "低"));
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.78f);
-            GUI.DrawTexture(new Rect(12f, 10f, 760f, 30f), whiteTex);
+            GUI.DrawTexture(new Rect(12f, 10f, 900f, 30f), whiteTex);
             GUI.color = Color.white;
-            GUI.Label(new Rect(22f, 15f, 740f, 24f),
-                $"DWD 9A (Unity 6.7 + Dwd.SimCore 20Hz) | Blue: {blueAlive}/32  Red: {redAlive}/32 | Tick: {World.CurrentTick} | Sim: {LastSimStepMs:0.00}ms | FPS: {fps:0}");
+            GUI.Label(new Rect(22f, 15f, 880f, 24f),
+                $"DWD 9A (Unity 6.7 + Dwd.SimCore 20Hz) | Blue: {blueAlive}/32  Red: {redAlive}/32 | Tick: {World.CurrentTick} | Sim: {LastSimStepMs:0.00}ms | FPS: {fps:0} | 天气:{weatherCn} | 画质:{qualCn}");
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.68f);
-            GUI.DrawTexture(new Rect(12f, Screen.height - 34f, 780f, 24f), whiteTex);
+            GUI.DrawTexture(new Rect(12f, Screen.height - 34f, 1060f, 24f), whiteTex);
             GUI.color = new Color(0.92f, 0.95f, 0.98f, 0.95f);
-            GUI.Label(new Rect(20f, Screen.height - 31f, 764f, 20f),
-                "LMB: Select / Box | Shift: Add | RMB: Move / Attack | S: Stop | WASD/Wheel/QE: Camera | F3: Debug | F11: Fullscreen");
+            GUI.Label(new Rect(20f, Screen.height - 31f, 1044f, 20f),
+                "LMB:Select/Box(+Shift) | RMB Click:Move/Attack | RMB Drag:Rotate | Space:Stop | WASD/QE/Wheel/1-5/Home:Cam | F1-F3/L/K/F/G:Weather | F4:Debug | H:HUD | F11:Fullscreen");
             GUI.color = Color.white;
         }
     }

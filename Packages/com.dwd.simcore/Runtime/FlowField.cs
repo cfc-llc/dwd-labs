@@ -135,7 +135,44 @@ namespace Dwd.SimCore
         {
             int cx = grid.WorldToCellX(worldPos.X);
             int cz = grid.WorldToCellZ(worldPos.Z);
-            return Directions[cz * Width + cx];
+            FixVec2 dir = Directions[cz * Width + cx];
+            if (dir.LengthSqRaw() > 0) return dir;
+            if (cx == GoalX && cz == GoalZ) return FixVec2.Zero;
+
+            int bestCost = int.MaxValue;
+            int bestX = -1;
+            int bestZ = -1;
+            for (int r = 1; r <= 6; r++)
+            {
+                int minZ = Math.Max(0, cz - r);
+                int maxZ = Math.Min(Height - 1, cz + r);
+                int minX = Math.Max(0, cx - r);
+                int maxX = Math.Min(Width - 1, cx + r);
+                for (int nz = minZ; nz <= maxZ; nz++)
+                {
+                    int row = nz * Width;
+                    for (int nx = minX; nx <= maxX; nx++)
+                    {
+                        if (Math.Abs(nx - cx) != r && Math.Abs(nz - cz) != r) continue;
+                        if (grid.IsBlocked(nx, nz)) continue;
+                        int c = IntegrationCost[row + nx];
+                        if (c < bestCost)
+                        {
+                            bestCost = c;
+                            bestX = nx;
+                            bestZ = nz;
+                        }
+                    }
+                }
+                if (bestX >= 0) break;
+            }
+
+            if (bestX >= 0)
+            {
+                FixVec2 toCell = grid.CellCenterWorld(bestX, bestZ) - worldPos;
+                if (toCell.LengthSqRaw() > 0) return toCell.Normalized();
+            }
+            return FixVec2.Zero;
         }
 
         public bool IsReachable(SimMapGrid grid, FixVec2 worldPos)

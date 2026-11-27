@@ -23,7 +23,7 @@ public class Stage9ADebugOverlay : MonoBehaviour
     {
         if (bootstrap == null || !bootstrap.IsInitialized || bootstrap.IsAutomatedMode) return;
         var kb = Keyboard.current;
-        if (kb != null && kb.f3Key.wasPressedThisFrame)
+        if (kb != null && (kb.f4Key.wasPressedThisFrame || kb.backquoteKey.wasPressedThisFrame))
         {
             showOverlay = !showOverlay;
             if (showOverlay) RebuildOverlayMeshes();
@@ -140,7 +140,7 @@ public class Stage9ADebugOverlay : MonoBehaviour
         if (!showOverlay || bootstrap == null || !bootstrap.IsInitialized) return;
         GUI.Box(new Rect(12f, 48f, 360f, 82f), "");
         GUI.Label(new Rect(20f, 54f, 344f, 70f),
-            $"[F3 Debug Overlay]\n" +
+            $"[F4 / ~ Debug Overlay]\n" +
             $"Tick: {bootstrap.World.CurrentTick}  |  Sim Step: {bootstrap.LastSimStepMs:0.000} ms (avg {bootstrap.AvgSimStepMs:0.000} ms)\n" +
             $"StateHash: 0x{bootstrap.World.LastStateHash:X16}\n" +
             $"Red lines: Blocked 2m Grid  |  Cyan arrows: Active FlowField");
