@@ -113,7 +113,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         for (int i = 0; i < args.Length; i++)
         {
             if (string.Equals(args[i], "--verify-replay", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(args[i], "--bench9a", StringComparison.OrdinalIgnoreCase))
+                string.Equals(args[i], "--bench9a", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--tc-sweep", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;

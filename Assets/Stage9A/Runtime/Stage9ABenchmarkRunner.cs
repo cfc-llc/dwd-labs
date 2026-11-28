@@ -33,6 +33,12 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                 StartCoroutine(RunBenchmark9A(outDir, seconds));
                 return;
             }
+            if (string.Equals(args[i], "--tc-sweep", StringComparison.OrdinalIgnoreCase))
+            {
+                string outDir = GetArg(args, "--out", Path.Combine(Environment.CurrentDirectory, "tc_sweep_279"));
+                StartCoroutine(RunTeamColorSweep(outDir));
+                return;
+            }
         }
     }
 
@@ -322,30 +328,9 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
 
     Vector3 ComputeClosestPairView(out float outDist, out float outYawDeg)
     {
-        float bestD2 = float.MaxValue;
-        Vector3 bestPa = ComputeActiveCombatCenter();
-        Vector3 bestPb = bestPa + new Vector3(12f, 0f, 0f);
-        for (int i = 0; i < bootstrap.World.TankCount; i++)
-        {
-            ref readonly TankState a = ref bootstrap.World.Tanks[i];
-            if (a.Alive == 0 || a.Team != Team.Blue) continue;
-            Vector3 pa = Stage9ARtsBootstrap.ToWorldPos(a.Pos, Stage9ARtsBootstrap.SampleTerrainY(Stage9ARtsBootstrap.ToFloat(a.Pos.X), Stage9ARtsBootstrap.ToFloat(a.Pos.Z)));
-            for (int j = 0; j < bootstrap.World.TankCount; j++)
-            {
-                ref readonly TankState b = ref bootstrap.World.Tanks[j];
-                if (b.Alive == 0 || b.Team != Team.Red) continue;
-                Vector3 pb = Stage9ARtsBootstrap.ToWorldPos(b.Pos, Stage9ARtsBootstrap.SampleTerrainY(Stage9ARtsBootstrap.ToFloat(b.Pos.X), Stage9ARtsBootstrap.ToFloat(b.Pos.Z)));
-                float d2 = (pa - pb).sqrMagnitude;
-                if (d2 < bestD2)
-                {
-                    bestD2 = d2;
-                    bestPa = pa;
-                    bestPb = pb;
-                }
-            }
-        }
+        FindClosestPairCenters(out Vector3 bestPa, out Vector3 bestPb);
         Vector3 diff = bestPb - bestPa;
-        float distAB = Mathf.Sqrt(Mathf.Max(1f, bestD2));
+        float distAB = Mathf.Max(1f, diff.magnitude);
         outDist = Mathf.Clamp(distAB * 0.92f, 22f, 38f);
         Vector3 side = new Vector3(-diff.z, 0f, diff.x);
         if (side.z < 0f) side = -side; // +Z is North in Unity; look northward so sun hits tank fronts
@@ -402,5 +387,157 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         tex.Apply();
         File.WriteAllBytes(path, tex.EncodeToPNG());
         DestroyImmediate(tex);
+    }
+
+    void ApplyTeamColorAlpha(float alpha)
+    {
+        if (bootstrap.blueArmorMaterial != null && bootstrap.blueArmorMaterial.HasProperty("_TeamColorAlpha"))
+            bootstrap.blueArmorMaterial.SetFloat("_TeamColorAlpha", alpha);
+        if (bootstrap.redArmorMaterial != null && bootstrap.redArmorMaterial.HasProperty("_TeamColorAlpha"))
+            bootstrap.redArmorMaterial.SetFloat("_TeamColorAlpha", alpha);
+        for (int i = 0; i < bootstrap.TankVisuals.Count; i++)
+        {
+            var tv = bootstrap.TankVisuals[i];
+            if (tv?.ArmorRenderers == null) continue;
+            for (int r = 0; r < tv.ArmorRenderers.Length; r++)
+            {
+                var mr = tv.ArmorRenderers[r];
+                if (mr == null) continue;
+                var mats = mr.sharedMaterials;
+                if (mats == null) continue;
+                for (int m = 0; m < mats.Length; m++)
+                {
+                    if (mats[m] != null && mats[m].HasProperty("_TeamColorAlpha"))
+                        mats[m].SetFloat("_TeamColorAlpha", alpha);
+                }
+            }
+        }
+    }
+
+    IEnumerator RunTeamColorSweep(string outDir)
+    {
+        Directory.CreateDirectory(outDir);
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = -1;
+        Application.runInBackground = true;
+        Screen.SetResolution(1920, 1080, FullScreenMode.Windowed);
+        yield return null;
+        yield return null;
+
+        string gridPath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "stage8f_map_grid.bytes");
+        string tapePath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "canonical_replay_tape.json");
+        var grid = SimMapGrid.LoadFromBytes(File.ReadAllBytes(gridPath));
+        var tape = CommandTape.FromJson(File.ReadAllText(tapePath, Encoding.UTF8));
+        bootstrap.InitializeFromGridAndUnits(grid, tape);
+
+        var camCtrl = bootstrap.cameraController;
+        var vfx = bootstrap.vfxController;
+
+        FixVec2 moveTarget = (tape.Commands != null && tape.Commands.Count > 0)
+            ? tape.Commands[0].TargetPos
+            : FixVec2.FromInts(-20, -40);
+        Vector3 midPoint = Stage9ARtsBootstrap.ToWorldPos(moveTarget, Stage9ARtsBootstrap.SampleTerrainY(Stage9ARtsBootstrap.ToFloat(moveTarget.X), Stage9ARtsBootstrap.ToFloat(moveTarget.Z)));
+
+        var allBlue = new List<int>(32);
+        var allRed = new List<int>(32);
+        for (int i = 0; i < 32; i++) allBlue.Add(i);
+        for (int i = 32; i < 64; i++) allRed.Add(i);
+
+        bootstrap.SetSelection(allBlue, false);
+        bootstrap.IssueMoveCommand(moveTarget);
+        for (int s = 0; s < 40; s++)
+        {
+            bootstrap.StepOnceTimed();
+            if (vfx != null) vfx.StepTransients(0.05f);
+        }
+
+        bootstrap.IssueAttackMoveCommand(moveTarget);
+        bootstrap.World.EnqueueCommand(new SimCommand
+        {
+            ExecuteTick = bootstrap.World.CurrentTick + 2,
+            Type = CommandType.AttackMove,
+            Team = Team.Red,
+            TargetPos = moveTarget,
+            TargetUnitId = -1,
+            UnitIds = allRed.ToArray()
+        });
+
+        for (int s = 0; s < 560; s++)
+        {
+            bootstrap.StepOnceTimed();
+            if (vfx != null) vfx.StepTransients(0.05f);
+            int totalAlive = bootstrap.World.CountAlive(Team.Blue) + bootstrap.World.CountAlive(Team.Red);
+            if (64 - totalAlive >= 2 && s >= 45)
+            {
+                bootstrap.StepOnceTimed();
+                bootstrap.StepOnceTimed();
+                if (vfx != null) vfx.StepTransients(0.02f);
+                break;
+            }
+        }
+
+        bootstrap.SetSelection(new List<int>(), false);
+        bootstrap.SyncVisuals(0.5f, 0.01f);
+
+        FindClosestPairCenters(out Vector3 bestPa, out Vector3 bestPb);
+
+        Vector3 fightPos = ComputeActiveCombatCenter();
+        Vector3 closeMid = ComputeClosestPairView(out float closeDist, out float closeYawDeg);
+
+        float[] alphas = { 0.30f, 0.45f, 0.60f, 0.75f, 0.90f, 1.00f };
+        foreach (float a in alphas)
+        {
+            int pct = Mathf.RoundToInt(a * 100f);
+            ApplyTeamColorAlpha(a);
+
+            camCtrl.FocusPoint(fightPos + new Vector3(0f, 0f, 16f), 78f, 6f);
+            yield return null;
+            yield return new WaitForEndOfFrame();
+            CaptureScreenPng(Path.Combine(outDir, $"combat_a{pct}.png"));
+
+            camCtrl.FocusPoint(closeMid + new Vector3(0f, 0.8f, 0f), closeDist, closeYawDeg);
+            yield return null;
+            yield return new WaitForEndOfFrame();
+            CaptureScreenPng(Path.Combine(outDir, $"pair_a{pct}.png"));
+
+            camCtrl.FocusPoint(bestPa + new Vector3(0f, 1.0f, 0f), 22f, 25f);
+            yield return null;
+            yield return new WaitForEndOfFrame();
+            CaptureScreenPng(Path.Combine(outDir, $"hero_blue_a{pct}.png"));
+
+            camCtrl.FocusPoint(bestPb + new Vector3(0f, 1.0f, 0f), 22f, -25f);
+            yield return null;
+            yield return new WaitForEndOfFrame();
+            CaptureScreenPng(Path.Combine(outDir, $"hero_red_a{pct}.png"));
+        }
+
+        Debug.Log($"[Stage9A] TC Sweep PASS: {outDir}");
+        Application.Quit(0);
+    }
+
+    void FindClosestPairCenters(out Vector3 bestPa, out Vector3 bestPb)
+    {
+        float bestD2 = float.MaxValue;
+        bestPa = ComputeActiveCombatCenter();
+        bestPb = bestPa + new Vector3(12f, 0f, 0f);
+        for (int i = 0; i < bootstrap.World.TankCount; i++)
+        {
+            ref readonly TankState a = ref bootstrap.World.Tanks[i];
+            if (a.Alive == 0 || a.Team != Team.Blue) continue;
+            Vector3 pa = Stage9ARtsBootstrap.ToWorldPos(a.Pos, Stage9ARtsBootstrap.SampleTerrainY(Stage9ARtsBootstrap.ToFloat(a.Pos.X), Stage9ARtsBootstrap.ToFloat(a.Pos.Z)));
+            for (int j = 0; j < bootstrap.World.TankCount; j++)
+            {
+                ref readonly TankState b = ref bootstrap.World.Tanks[j];
+                if (b.Alive == 0 || b.Team != Team.Red) continue;
+                Vector3 pb = Stage9ARtsBootstrap.ToWorldPos(b.Pos, Stage9ARtsBootstrap.SampleTerrainY(Stage9ARtsBootstrap.ToFloat(b.Pos.X), Stage9ARtsBootstrap.ToFloat(b.Pos.Z)));
+                float d2 = (pa - pb).sqrMagnitude;
+                if (d2 < bestD2)
+                {
+                    bestD2 = d2;
+                    bestPa = pa;
+                    bestPb = pb;
+                }
+            }
+        }
     }
 }
