@@ -22,8 +22,17 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public Material darkMetalMaterial;
     public Material tracksMaterial;
     public Material headlightMaterial;
+    public Material opticsMaterial;
+    public Material boreBlackMaterial;
     public Material wreckTracksMaterial;
     public Material unlitFxMaterial;
+    public string[] hullSubmeshRoles;
+    public string[] tracksSubmeshRoles;
+    public string[] turretSubmeshRoles;
+    public string[] barrelSubmeshRoles;
+    public Vector3 turretLocalPos = new Vector3(0f, 1.56f, -0.22f);
+    public Vector3 barrelLocalPos = new Vector3(0f, 0.28f, -1.36f);
+    public Vector3 muzzleLocalOffset = new Vector3(0f, 0f, -5.48f);
 
     [Header("Scene References")]
     public Stage8Controller stage8Controller;
@@ -215,26 +224,26 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         var armorRenderers = new List<MeshRenderer>(3);
 
         // Tracks
-        var tracksGo = CreatePart("Tracks", hullPivot, tracksMesh, new[] { tracksMaterial }, Vector3.zero, Quaternion.identity);
+        var tracksGo = CreatePart("Tracks", hullPivot, tracksMesh, BuildPartMaterials(tracksSubmeshRoles, tracksMaterial, true), Vector3.zero, Quaternion.identity);
         var tracksMr = tracksGo.GetComponent<MeshRenderer>();
 
         // Hull
-        var hullGo = CreatePart("Hull", hullPivot, hullMesh, new[] { armorMat, darkMetalMaterial, headlightMaterial }, Vector3.zero, Quaternion.identity);
+        var hullGo = CreatePart("Hull", hullPivot, hullMesh, BuildPartMaterials(hullSubmeshRoles, armorMat, false), Vector3.zero, Quaternion.identity);
         armorRenderers.Add(hullGo.GetComponent<MeshRenderer>());
 
         // Turret
         var turretPivot = new GameObject("TurretPivot").transform;
         turretPivot.SetParent(hullPivot, false);
-        turretPivot.localPosition = new Vector3(0f, 1.26f, -0.10f);
-        var turretGo = CreatePart("Turret", turretPivot, turretMesh, new[] { armorMat, darkMetalMaterial }, Vector3.zero, Quaternion.identity);
+        turretPivot.localPosition = turretLocalPos;
+        var turretGo = CreatePart("Turret", turretPivot, turretMesh, BuildPartMaterials(turretSubmeshRoles, armorMat, false), Vector3.zero, Quaternion.identity);
         armorRenderers.Add(turretGo.GetComponent<MeshRenderer>());
 
-        // Barrel (local offset matches Scene_Tank_Barrel under Turret, facing -Z)
+        // Barrel (local offset matches GLB Tank_Barrel under Tank_Turret, facing -Z)
         var barrelPivot = new GameObject("BarrelPivot").transform;
         barrelPivot.SetParent(turretPivot, false);
-        barrelPivot.localPosition = new Vector3(0f, 0.45f, -0.96f);
+        barrelPivot.localPosition = barrelLocalPos;
         barrelPivot.localRotation = Quaternion.Euler(1.5f, 0f, 0f);
-        var barrelGo = CreatePart("Barrel", barrelPivot, barrelMesh, new[] { armorMat, darkMetalMaterial }, Vector3.zero, Quaternion.identity);
+        var barrelGo = CreatePart("Barrel", barrelPivot, barrelMesh, BuildPartMaterials(barrelSubmeshRoles, armorMat, false), Vector3.zero, Quaternion.identity);
         armorRenderers.Add(barrelGo.GetComponent<MeshRenderer>());
 
         // Selection ring
@@ -255,14 +264,14 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         for (int s = 0; s < 32; s++)
         {
             float ang = s * Mathf.PI * 2f / 32f;
-            lr.SetPosition(s, new Vector3(Mathf.Cos(ang) * 3.1f, 0.32f, Mathf.Sin(ang) * 3.1f));
+            lr.SetPosition(s, new Vector3(Mathf.Cos(ang) * 3.35f, 0.32f, Mathf.Sin(ang) * 3.35f));
         }
         lr.enabled = false;
 
         // Pick collider
         var box = root.AddComponent<BoxCollider>();
-        box.center = new Vector3(0f, 1.15f, 0f);
-        box.size = new Vector3(3.8f, 2.3f, 6.8f);
+        box.center = new Vector3(0f, 1.35f, 0f);
+        box.size = new Vector3(3.9f, 2.8f, 6.8f);
 
         return new TankVisual
         {
@@ -278,6 +287,31 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             PickCollider = box,
             WasAlive = true
         };
+    }
+
+    Material[] BuildPartMaterials(string[] roles, Material armorMat, bool isTracksPart)
+    {
+        if (roles == null || roles.Length == 0)
+        {
+            return isTracksPart
+                ? new[] { tracksMaterial }
+                : new[] { armorMat, darkMetalMaterial, headlightMaterial };
+        }
+        var mats = new Material[roles.Length];
+        for (int i = 0; i < roles.Length; i++)
+        {
+            mats[i] = roles[i] switch
+            {
+                "Armor" => armorMat,
+                "DarkMetal" => darkMetalMaterial,
+                "Tracks" => tracksMaterial,
+                "Headlight" => headlightMaterial,
+                "Optics" => opticsMaterial != null ? opticsMaterial : darkMetalMaterial,
+                "BoreBlack" => boreBlackMaterial != null ? boreBlackMaterial : darkMetalMaterial,
+                _ => armorMat
+            };
+        }
+        return mats;
     }
 
     static GameObject CreatePart(string name, Transform parent, Mesh mesh, Material[] mats, Vector3 localPos, Quaternion localRot)
@@ -475,7 +509,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                     if (ev.UnitId >= 0 && ev.UnitId < TankVisuals.Count && TankVisuals[ev.UnitId].BarrelPivot != null)
                     {
                         var bp = TankVisuals[ev.UnitId].BarrelPivot;
-                        wp = bp.TransformPoint(new Vector3(0f, 0f, -2.5f));
+                        wp = bp.TransformPoint(muzzleLocalOffset);
                         muzzleY = wp.y;
                     }
                     vfxController.SpawnMuzzleFlash(new Vector3(wp.x, muzzleY, wp.z));
@@ -542,18 +576,37 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             tv.WasAlive = false;
             SelectedUnitIds.Remove(tv.UnitId);
             if (tv.SelectionRing != null) tv.SelectionRing.enabled = false;
+            string[][] partRoleSets = { hullSubmeshRoles, turretSubmeshRoles, barrelSubmeshRoles };
             for (int m = 0; m < tv.ArmorRenderers.Length; m++)
             {
                 var mr = tv.ArmorRenderers[m];
                 var mats = mr.sharedMaterials;
-                if (mats.Length > 0)
+                var roles = m < partRoleSets.Length ? partRoleSets[m] : null;
+                if (roles != null && roles.Length == mats.Length)
+                {
+                    for (int sIdx = 0; sIdx < mats.Length; sIdx++)
+                    {
+                        if (roles[sIdx] == "Armor") mats[sIdx] = wreckArmorMaterial;
+                        else if (roles[sIdx] == "Headlight") mats[sIdx] = darkMetalMaterial;
+                    }
+                    mr.sharedMaterials = mats;
+                }
+                else if (mats.Length > 0)
                 {
                     mats[0] = wreckArmorMaterial;
                     mr.sharedMaterials = mats;
                 }
             }
             if (tv.TracksRenderer != null && wreckTracksMaterial != null)
-                tv.TracksRenderer.sharedMaterial = wreckTracksMaterial;
+            {
+                var tmats = tv.TracksRenderer.sharedMaterials;
+                for (int sIdx = 0; sIdx < tmats.Length; sIdx++)
+                {
+                    if (tracksSubmeshRoles == null || sIdx >= tracksSubmeshRoles.Length || tracksSubmeshRoles[sIdx] == "Tracks")
+                        tmats[sIdx] = wreckTracksMaterial;
+                }
+                tv.TracksRenderer.sharedMaterials = tmats;
+            }
             // Subtle battle-wreck tilt
             tv.TurretPivot.localRotation *= Quaternion.Euler(7f, 18f, -5f);
         }

@@ -7,6 +7,9 @@ Shader "Stage8F/Tank"
         _Roughness ("Roughness", Range(0.05, 1)) = 0.62
         _IsHeadlight ("Is Headlight Lens", Float) = 0.0
         _EmissiveStrength ("Headlight Emissive", Range(0, 20)) = 1.2
+        _PaintMode ("Paint Mode (0=Flat, 1=VoronoiDesert, 2=DigitalCamo)", Float) = 0.0
+        _IgnoreVertexColor ("Ignore Vertex Color Tint", Float) = 0.0
+        _TeamColor ("Team Color", Color) = (0.20, 0.42, 0.78, 1)
         _SandPatinaTex ("Sand Patina", 2D) = "white" {}
     }
     SubShader
@@ -22,7 +25,83 @@ Shader "Stage8F/Tank"
             float _Roughness;
             float _IsHeadlight;
             float _EmissiveStrength;
+            float _PaintMode;
+            float _IgnoreVertexColor;
+            float4 _TeamColor;
         CBUFFER_END
+
+        float3 TankHash33(int3 p)
+        {
+            uint ux = (uint)(p.x + 8192);
+            uint uy = (uint)(p.y + 8192);
+            uint uz = (uint)(p.z + 8192);
+            uint h1 = Stage8HashU(ux * 374761393u + uy * 668265263u + uz * 2147483647u + 19u);
+            uint h2 = Stage8HashU(h1 ^ 0x9e3779b9u);
+            uint h3 = Stage8HashU(h2 ^ 0x85ebca6bu);
+            return float3((float)(h1 & 0x00ffffffu), (float)(h2 & 0x00ffffffu), (float)(h3 & 0x00ffffffu)) / 16777215.0;
+        }
+
+        float3 EvalVoronoiDesertCamo(float3 posOS)
+        {
+            float3 p = posOS * 1.65;
+            int3 ip = (int3)floor(p);
+            float3 fp = frac(p);
+            float bestD2 = 100.0;
+            float bestH = 0.5;
+            [unroll]
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                [unroll]
+                for (int dy = -1; dy <= 1; dy++)
+                {
+                    [unroll]
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        int3 cell = ip + int3(dx, dy, dz);
+                        float3 r3 = TankHash33(cell);
+                        float3 feat = float3(dx, dy, dz) + 0.5 + (r3 - 0.5) * 0.85;
+                        float3 d = feat - fp;
+                        float d2 = dot(d, d);
+                        if (d2 < bestD2)
+                        {
+                            bestD2 = d2;
+                            bestH = TankHash33(cell + int3(37, 91, 13)).x;
+                        }
+                    }
+                }
+            }
+            if (bestH < 0.36) return float3(0.36, 0.25, 0.14);
+            if (bestH < 0.72) return float3(0.58, 0.44, 0.26);
+            return float3(0.21, 0.20, 0.13);
+        }
+
+        float3 EvalDigitalCamo(float3 posOS, float viewDist)
+        {
+            int3 pMid = (int3)floor(posOS * float3(6.2, 6.2, 4.6));
+            float3 hMid = TankHash33(pMid);
+            float3 jitter = (hMid - 0.5) * 0.28;
+            int3 pMacro = (int3)floor((posOS + jitter) * 2.15);
+            float hm = TankHash33(pMacro).x;
+
+            float3 col;
+            if (hm < 0.40) col = float3(0.26, 0.27, 0.26);
+            else if (hm < 0.70) col = float3(0.095, 0.110, 0.095);
+            else if (hm < 0.88) col = float3(0.46, 0.45, 0.42);
+            else col = float3(0.22, 0.16, 0.12);
+
+            float fineFade = 1.0 - smoothstep(45.0, 75.0, viewDist);
+            if (fineFade > 0.01)
+            {
+                int3 pFine = (int3)floor(posOS * float3(10.0, 10.0, 7.2));
+                float hf = TankHash33(pFine).y;
+                if (hf > 0.86)
+                {
+                    float3 microCol = (hf > 0.93) ? float3(0.46, 0.45, 0.42) : float3(0.095, 0.110, 0.095);
+                    col = lerp(col, microCol, fineFade);
+                }
+            }
+            return col;
+        }
 
         TEXTURE2D(_SandPatinaTex); SAMPLER(sampler_SandPatinaTex);
 
@@ -85,12 +164,25 @@ Shader "Stage8F/Tank"
             float4 pat = SAMPLE_TEXTURE2D(_SandPatinaTex, sampler_SandPatinaTex, posWS.xz * 0.45);
             float patS = clamp(dot(pat.rgb, float3(0.35, 0.45, 0.20)) * 1.35, 0.25, 1.15);
             float edgeWear = saturate(length(fwidth(wn)) * 0.35);
-            float3 alb = _BaseColor.rgb * lerp(0.92, 1.06, Stage8Fbm3(posWS.xz * 1.35 + posWS.y)) * lerp(float3(1,1,1), saturate(input.color0.rgb * 1.04), 0.32);
+            float isTeam = (_PaintMode > 0.5) ? step(0.5, input.color0.g) : 0.0;
+            float3 alb;
+            if (_PaintMode > 0.5)
+            {
+                float3 camoCol = (_PaintMode < 1.5) ? EvalVoronoiDesertCamo(input.posOS) : EvalDigitalCamo(input.posOS, viewDist);
+                float3 tcCol = _TeamColor.rgb * lerp(0.92, 1.06, Stage8Fbm3(input.posOS.xz * 2.2 + input.posOS.y * 1.4));
+                alb = lerp(camoCol, tcCol, isTeam) * lerp(0.95, 1.05, Stage8Fbm3(input.posOS.xz * 1.35 + input.posOS.y));
+            }
+            else
+            {
+                float3 vcTint = (_IgnoreVertexColor > 0.5) ? float3(1.0, 1.0, 1.0) : lerp(float3(1,1,1), saturate(input.color0.rgb * 1.04), 0.32);
+                alb = _BaseColor.rgb * lerp(0.92, 1.06, Stage8Fbm3(posWS.xz * 1.35 + posWS.y)) * vcTint;
+            }
             alb = lerp(alb, float3(0.32, 0.33, 0.30), edgeWear * 0.35 * (1.0 - _Metallic));
 
             float tankDustMask, tankDustRough;
             float3 tankDustCol;
             Stage8EvalGroundProximityDust(posWS, wn, _Stage8Wetness, 1.35, 0.52, tankDustMask, tankDustCol, tankDustRough);
+            tankDustMask *= lerp(1.0, 0.22, isTeam);
 
             float metallic = saturate(_Metallic + edgeWear * 0.22 * _Stage8OptSeamBevel * (1.0 - tankDustMask));
             float rough = clamp(_Roughness + (patS - 0.65) * 0.12 - edgeWear * 0.08, 0.22, 0.94);

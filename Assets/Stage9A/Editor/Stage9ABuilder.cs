@@ -13,18 +13,67 @@ public static class Stage9ABuilder
         Stage9AMapExporter.ExportMapAndTape();
 
         EditorSceneManager.OpenScene("Assets/Stage8/Stage8Visual.unity", OpenSceneMode.Single);
+        AssetDatabase.ImportAsset("Assets/Stage8/Shaders/Stage8F_Tank.shader", ImportAssetOptions.ForceUpdate);
         Directory.CreateDirectory("Assets/Stage9A/Materials");
+        Directory.CreateDirectory("Assets/Stage9A/Meshes");
 
-        // Create Blue / Red / Wreck armor materials based on Stage8F/Tank shader
+        // Load Object 279 V3 Scheme B GLB cleanly via Stage8FGlbData (preserves COLOR_0 PaintMask & exact submeshes)
+        string glb279Path = Path.GetFullPath("Assets/Stage9A/Assets/Object279_V3_TC_B.glb");
+        var raw279 = Stage8FGlbData.Load(glb279Path);
+
+        Mesh Build279Part(string nodeName, string assetFileName, out string[] roles, out Stage8FGlbData.NodeData nodeData)
+        {
+            nodeData = raw279.nodes.Find(n => n.name == nodeName);
+            if (nodeData == null || nodeData.meshIndex < 0)
+                throw new System.Exception($"[Stage9A] Missing node {nodeName} in {glb279Path}");
+            var mData = raw279.meshes[nodeData.meshIndex];
+            roles = new string[mData.primitives.Count];
+            for (int i = 0; i < mData.primitives.Count; i++)
+            {
+                string mn = mData.primitives[i].materialName ?? "";
+                if (mn.Contains("Armor")) roles[i] = "Armor";
+                else if (mn.Contains("Tracks")) roles[i] = "Tracks";
+                else if (mn.Contains("Headlight")) roles[i] = "Headlight";
+                else if (mn.Contains("Optics")) roles[i] = "Optics";
+                else if (mn.Contains("BoreBlack")) roles[i] = "BoreBlack";
+                else roles[i] = "DarkMetal";
+            }
+            Mesh rawMesh = Stage8FGeometryTools.BuildRawGlbMesh(mData, Path.GetFileNameWithoutExtension(assetFileName), fixOpenSheetWinding: false, flatFacet: true);
+            return Stage8FGeometryTools.SaveMeshAsset(rawMesh, $"Assets/Stage9A/Meshes/{assetFileName}");
+        }
+
+        Mesh hullMesh = Build279Part("Tank_Hull", "Obj279_Hull_Mesh.asset", out string[] hullRoles, out _);
+        Mesh tracksMesh = Build279Part("Tank_Tracks", "Obj279_Tracks_Mesh.asset", out string[] tracksRoles, out _);
+        Mesh turretMesh = Build279Part("Tank_Turret", "Obj279_Turret_Mesh.asset", out string[] turretRoles, out var turretNode);
+        Mesh barrelMesh = Build279Part("Tank_Barrel", "Obj279_Barrel_Mesh.asset", out string[] barrelRoles, out var barrelNode);
+
+        // Create Blue (Voronoi Desert + Cobalt Scheme B) / Red (Digital Camo + Crimson Scheme B) / Isolated Hardware materials
         Material olive = AssetDatabase.LoadAssetAtPath<Material>("Assets/Stage8F/Generated/Materials/Mat_Tank_ArmorOlive.mat");
-        Material darkMetal = AssetDatabase.LoadAssetAtPath<Material>("Assets/Stage8F/Generated/Materials/Mat_Tank_DarkMetal.mat");
-        Material tracks = AssetDatabase.LoadAssetAtPath<Material>("Assets/Stage8F/Generated/Materials/Mat_Tank_Tracks.mat");
-        Material headlight = AssetDatabase.LoadAssetAtPath<Material>("Assets/Stage8F/Generated/Materials/Mat_Tank_Headlight.mat");
+        Material darkMetalTpl = AssetDatabase.LoadAssetAtPath<Material>("Assets/Stage8F/Generated/Materials/Mat_Tank_DarkMetal.mat");
+        Material tracksTpl = AssetDatabase.LoadAssetAtPath<Material>("Assets/Stage8F/Generated/Materials/Mat_Tank_Tracks.mat");
+        Material headlightTpl = AssetDatabase.LoadAssetAtPath<Material>("Assets/Stage8F/Generated/Materials/Mat_Tank_Headlight.mat");
 
-        Material blueMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Tank_ArmorBlue.mat", olive, new Color(0.14f, 0.34f, 0.62f), 0.14f, 0.56f);
-        Material redMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Tank_ArmorRed.mat", olive, new Color(0.62f, 0.16f, 0.14f), 0.14f, 0.56f);
-        Material wreckMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Tank_Wreck.mat", olive, new Color(0.11f, 0.10f, 0.10f), 0.05f, 0.92f);
-        Material wreckTracksMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Tank_WreckTracks.mat", tracks, new Color(0.08f, 0.08f, 0.08f), 0.05f, 0.95f);
+        Material blueMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Tank_ArmorBlue.mat", olive, new Color(0.65f, 0.56f, 0.42f), 0.08f, 0.60f,
+            paintMode: 1f, ignoreVc: 1f, teamColor: new Color(0.18f, 0.44f, 0.86f));
+        Material redMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Tank_ArmorRed.mat", olive, new Color(0.45f, 0.46f, 0.44f), 0.08f, 0.60f,
+            paintMode: 2f, ignoreVc: 1f, teamColor: new Color(0.76f, 0.17f, 0.20f));
+        Material darkMetal = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Tank_DarkMetal_279.mat", darkMetalTpl, darkMetalTpl.GetColor("_BaseColor"), darkMetalTpl.GetFloat("_Metallic"), darkMetalTpl.GetFloat("_Roughness"),
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black);
+        Material tracks = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Tank_Tracks_279.mat", tracksTpl, tracksTpl.GetColor("_BaseColor"), tracksTpl.GetFloat("_Metallic"), tracksTpl.GetFloat("_Roughness"),
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black);
+        Material headlight = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Tank_Headlight_279.mat", headlightTpl, headlightTpl.GetColor("_BaseColor"), 0.0f, 0.14f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black);
+        headlight.SetFloat("_IsHeadlight", 1f);
+        headlight.SetFloat("_EmissiveStrength", 1.2f);
+        EditorUtility.SetDirty(headlight);
+        Material opticsMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Tank_Optics_279.mat", olive, new Color(0.08f, 0.22f, 0.20f), 0.18f, 0.10f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black);
+        Material boreBlackMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Tank_BoreBlack_279.mat", olive, new Color(0.02f, 0.02f, 0.02f), 0.0f, 0.95f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black);
+        Material wreckMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Tank_Wreck.mat", olive, new Color(0.11f, 0.10f, 0.10f), 0.05f, 0.92f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black);
+        Material wreckTracksMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Tank_WreckTracks.mat", tracksTpl, new Color(0.08f, 0.08f, 0.08f), 0.05f, 0.95f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black);
         Material unlitFxMat = CreateOrUpdateUnlitMat("Assets/Stage9A/Materials/Mat_UnlitFx.mat");
 
         // Configure Stage8Root for 9A (keep noon lighting/terrain/mesas intact, disable 8A viewer/benchmark/hero tank)
@@ -75,10 +124,17 @@ public static class Stage9ABuilder
         var debugOverlay = rtsGo.AddComponent<Stage9ADebugOverlay>();
         var benchRunner = rtsGo.AddComponent<Stage9ABenchmarkRunner>();
 
-        bootstrap.hullMesh = AssetDatabase.LoadAssetAtPath<Mesh>("Assets/Stage8F/Generated/Meshes/Tank_Hull_Mesh.asset");
-        bootstrap.tracksMesh = AssetDatabase.LoadAssetAtPath<Mesh>("Assets/Stage8F/Generated/Meshes/Tank_Tracks_Mesh.asset");
-        bootstrap.turretMesh = AssetDatabase.LoadAssetAtPath<Mesh>("Assets/Stage8F/Generated/Meshes/Tank_Turret_Mesh.asset");
-        bootstrap.barrelMesh = AssetDatabase.LoadAssetAtPath<Mesh>("Assets/Stage8F/Generated/Meshes/Tank_Barrel_Mesh.asset");
+        bootstrap.hullMesh = hullMesh;
+        bootstrap.tracksMesh = tracksMesh;
+        bootstrap.turretMesh = turretMesh;
+        bootstrap.barrelMesh = barrelMesh;
+        bootstrap.hullSubmeshRoles = hullRoles;
+        bootstrap.tracksSubmeshRoles = tracksRoles;
+        bootstrap.turretSubmeshRoles = turretRoles;
+        bootstrap.barrelSubmeshRoles = barrelRoles;
+        bootstrap.turretLocalPos = turretNode.localPosition;
+        bootstrap.barrelLocalPos = barrelNode.localPosition;
+        bootstrap.muzzleLocalOffset = new Vector3(0f, 0f, -5.48f);
         bootstrap.blueArmorMaterial = blueMat;
         bootstrap.redArmorMaterial = redMat;
         bootstrap.wreckArmorMaterial = wreckMat;
@@ -86,6 +142,8 @@ public static class Stage9ABuilder
         bootstrap.darkMetalMaterial = darkMetal;
         bootstrap.tracksMaterial = tracks;
         bootstrap.headlightMaterial = headlight;
+        bootstrap.opticsMaterial = opticsMat;
+        bootstrap.boreBlackMaterial = boreBlackMat;
         bootstrap.unlitFxMaterial = unlitFxMat;
 
         bootstrap.stage8Controller = s8Ctrl;
@@ -107,24 +165,42 @@ public static class Stage9ABuilder
 
         EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene(), ScenePath);
         AssetDatabase.SaveAssets();
+        AssetDatabase.ForceReserializeAssets(new[]
+        {
+            "Assets/Stage9A/Materials/Mat_Tank_ArmorBlue.mat",
+            "Assets/Stage9A/Materials/Mat_Tank_ArmorRed.mat"
+        });
+        string blueYaml = File.ReadAllText("Assets/Stage9A/Materials/Mat_Tank_ArmorBlue.mat");
+        if (!blueYaml.Contains("_PaintMode: 1") || !blueYaml.Contains("_TeamColor:"))
+            throw new System.Exception($"[Stage9A] Mat_Tank_ArmorBlue.mat failed to serialize _PaintMode/_TeamColor!\n{blueYaml}");
         Debug.Log($"[Stage9A] Scene built and saved: {ScenePath}");
     }
 
-    static Material CreateOrUpdateTankMat(string path, Material template, Color color, float metallic, float roughness)
+    static Material CreateOrUpdateTankMat(string path, Material template, Color color, float metallic, float roughness,
+        float paintMode = 0f, float ignoreVc = 1f, Color? teamColor = null)
     {
+        Shader tankShader = Shader.Find("Stage8F/Tank") ?? (template != null ? template.shader : null);
         var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
         if (mat == null)
         {
-            mat = new Material(template);
+            mat = new Material(tankShader);
             AssetDatabase.CreateAsset(mat, path);
         }
-        else
+        else if (tankShader != null && mat.shader != tankShader)
         {
-            mat.CopyPropertiesFromMaterial(template);
+            mat.shader = tankShader;
         }
+        if (template != null && template.HasProperty("_SandPatinaTex"))
+            mat.SetTexture("_SandPatinaTex", template.GetTexture("_SandPatinaTex"));
+        mat.enableInstancing = true;
+        mat.SetFloat("_IsHeadlight", 0f);
+        mat.SetFloat("_EmissiveStrength", 1.1f);
         mat.SetColor("_BaseColor", color);
         mat.SetFloat("_Metallic", metallic);
         mat.SetFloat("_Roughness", roughness);
+        mat.SetFloat("_PaintMode", paintMode);
+        mat.SetFloat("_IgnoreVertexColor", ignoreVc);
+        if (teamColor.HasValue) mat.SetColor("_TeamColor", teamColor.Value);
         EditorUtility.SetDirty(mat);
         return mat;
     }

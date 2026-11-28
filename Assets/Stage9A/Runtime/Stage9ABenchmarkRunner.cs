@@ -166,6 +166,13 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                 yield return new WaitForEndOfFrame();
                 CaptureScreenPng(Path.Combine(outDir, "combat.png"));
                 capturedCombat = true;
+
+                Vector3 closeMid = ComputeClosestPairView(out float closeDist, out float closeYawDeg);
+                camCtrl.FocusPoint(closeMid + new Vector3(0f, 0.8f, 0f), closeDist, closeYawDeg);
+                bootstrap.SyncVisuals(0.5f, 0.01f);
+                yield return null;
+                yield return new WaitForEndOfFrame();
+                CaptureScreenPng(Path.Combine(outDir, "closeup_279.png"));
             }
             if (!capturedWreck && deadCount >= 12)
             {
@@ -311,6 +318,39 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
             cnt++;
         }
         return cnt > 0 ? sum / cnt : Vector3.zero;
+    }
+
+    Vector3 ComputeClosestPairView(out float outDist, out float outYawDeg)
+    {
+        float bestD2 = float.MaxValue;
+        Vector3 bestPa = ComputeActiveCombatCenter();
+        Vector3 bestPb = bestPa + new Vector3(12f, 0f, 0f);
+        for (int i = 0; i < bootstrap.World.TankCount; i++)
+        {
+            ref readonly TankState a = ref bootstrap.World.Tanks[i];
+            if (a.Alive == 0 || a.Team != Team.Blue) continue;
+            Vector3 pa = Stage9ARtsBootstrap.ToWorldPos(a.Pos, Stage9ARtsBootstrap.SampleTerrainY(Stage9ARtsBootstrap.ToFloat(a.Pos.X), Stage9ARtsBootstrap.ToFloat(a.Pos.Z)));
+            for (int j = 0; j < bootstrap.World.TankCount; j++)
+            {
+                ref readonly TankState b = ref bootstrap.World.Tanks[j];
+                if (b.Alive == 0 || b.Team != Team.Red) continue;
+                Vector3 pb = Stage9ARtsBootstrap.ToWorldPos(b.Pos, Stage9ARtsBootstrap.SampleTerrainY(Stage9ARtsBootstrap.ToFloat(b.Pos.X), Stage9ARtsBootstrap.ToFloat(b.Pos.Z)));
+                float d2 = (pa - pb).sqrMagnitude;
+                if (d2 < bestD2)
+                {
+                    bestD2 = d2;
+                    bestPa = pa;
+                    bestPb = pb;
+                }
+            }
+        }
+        Vector3 diff = bestPb - bestPa;
+        float distAB = Mathf.Sqrt(Mathf.Max(1f, bestD2));
+        outDist = Mathf.Clamp(distAB * 0.92f, 22f, 38f);
+        Vector3 side = new Vector3(-diff.z, 0f, diff.x);
+        if (side.z < 0f) side = -side; // +Z is North in Unity; look northward so sun hits tank fronts
+        outYawDeg = Mathf.Atan2(side.x, side.z) * Mathf.Rad2Deg;
+        return (bestPa + bestPb) * 0.5f;
     }
 
     Vector3 ComputeActiveCombatCenter()

@@ -727,43 +727,6 @@ MeshFilter:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 74263721}
   m_Mesh: {fileID: 4300000, guid: 847b07632993a58438a59070f3f841a3, type: 2}
---- !u!84 &76617270
-RenderTexture:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_Name: Stage8F_PlanarRefl
-  m_ImageContentsHash:
-    serializedVersion: 2
-    Hash: 00000000000000000000000000000000
-  m_IsAlphaChannelOptional: 0
-  serializedVersion: 6
-  m_Width: 960
-  m_Height: 540
-  m_AntiAliasing: 1
-  m_MipCount: -1
-  m_DepthStencilFormat: 90
-  m_ColorFormat: 48
-  m_MipMap: 0
-  m_GenerateMips: 1
-  m_SRGB: 0
-  m_UseDynamicScale: 0
-  m_UseDynamicScaleExplicit: 0
-  m_BindMS: 0
-  m_EnableCompatibleFormat: 1
-  m_EnableRandomWrite: 0
-  m_TextureSettings:
-    serializedVersion: 2
-    m_FilterMode: 1
-    m_Aniso: 1
-    m_MipBias: 0
-    m_WrapU: 1
-    m_WrapV: 1
-    m_WrapW: 1
-  m_Dimension: 2
-  m_VolumeDepth: 1
-  m_ShadowSamplingMode: 2
 --- !u!1 &81523928
 GameObject:
   m_ObjectHideFlags: 0
@@ -3317,7 +3280,7 @@ Camera:
     serializedVersion: 2
     m_Bits: 4294967279
   m_RenderingPath: -1
-  m_TargetTexture: {fileID: 76617270}
+  m_TargetTexture: {fileID: 2008418712}
   m_TargetDisplay: 0
   m_TargetEye: 3
   m_HDR: 1
@@ -11085,6 +11048,168 @@ MeshFilter:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 580332909}
   m_Mesh: {fileID: 4300000, guid: bdc9fff85fcb3194facf9d25e60724ec, type: 2}
+--- !u!1 &596939215
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 596939222}
+  - component: {fileID: 596939221}
+  - component: {fileID: 596939220}
+  - component: {fileID: 596939219}
+  - component: {fileID: 596939218}
+  - component: {fileID: 596939217}
+  - component: {fileID: 596939216}
+  m_Layer: 0
+  m_Name: Stage9A_RtsRoot
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &596939216
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 596939215}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ee2538d5a9092de48ad2238cf5443ba6, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Stage9ABenchmarkRunner
+  bootstrap: {fileID: 596939221}
+--- !u!114 &596939217
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 596939215}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 95d9fdfce0342f8439fbd03e01769668, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Stage9ADebugOverlay
+  bootstrap: {fileID: 596939221}
+  unlitTemplateMaterial: {fileID: 2100000, guid: 61806005e5c0b954db6b2a634a6edc52, type: 2}
+  showOverlay: 0
+  showHud: 1
+--- !u!114 &596939218
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 596939215}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7d796ffeb52835143b2b8000a81ced63, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Stage9AVfxController
+  unlitTemplateMaterial: {fileID: 2100000, guid: 61806005e5c0b954db6b2a634a6edc52, type: 2}
+  fireSmokeShader: {fileID: 4800000, guid: dfa4d8b3eb7392141b5d1cf7544ebf6e, type: 3}
+  sr71Shader: {fileID: 4800000, guid: 468f19586f8cb034d85bab08959605bc, type: 3}
+--- !u!114 &596939219
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 596939215}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 18af7d6c5199cd946a15218662c34a9d, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Stage9AInputController
+  bootstrap: {fileID: 596939221}
+  cameraController: {fileID: 596939220}
+  vfx: {fileID: 596939218}
+--- !u!114 &596939220
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 596939215}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 002e0a76dc18f424cbd6b95f2a87af2b, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Stage9ACameraController
+  cam: {fileID: 1072406657}
+  minDistance: 22
+  maxDistance: 165
+  baseMoveSpeed: 14
+--- !u!114 &596939221
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 596939215}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e03bb2af4d8e7ba4bae5cf7e9ad6ba34, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Stage9ARtsBootstrap
+  hullMesh: {fileID: 4300000, guid: 78b77aa24ca644e42815123863e85956, type: 2}
+  tracksMesh: {fileID: 4300000, guid: 5517c0ff720612f4391f3b431e4d5cf9, type: 2}
+  turretMesh: {fileID: 4300000, guid: 34f20c4f6171e844eaf1129f2568e144, type: 2}
+  barrelMesh: {fileID: 4300000, guid: 1dd9bb63ff865f542a9dd32bc5a26fe9, type: 2}
+  blueArmorMaterial: {fileID: 2100000, guid: e650ced37c968fd4a80656b18bcc16b3, type: 2}
+  redArmorMaterial: {fileID: 2100000, guid: bc04c9ba69771df44ab637f2ef6bc35b, type: 2}
+  wreckArmorMaterial: {fileID: 2100000, guid: 8eb92183bf9e57a4fadc2ea62d1f537f, type: 2}
+  darkMetalMaterial: {fileID: 2100000, guid: fc6d46e39be33be428822b05ffcd7359, type: 2}
+  tracksMaterial: {fileID: 2100000, guid: 28c1ea95dd5ca2e46859b3788e0c33f6, type: 2}
+  headlightMaterial: {fileID: 2100000, guid: f56f59927befbaa45a631e7964e2d023, type: 2}
+  opticsMaterial: {fileID: 2100000, guid: 4cfe1ac47eccdb642935785d9c4e742e, type: 2}
+  boreBlackMaterial: {fileID: 2100000, guid: ba00f11c2ea654e45807f80ed769f416, type: 2}
+  wreckTracksMaterial: {fileID: 2100000, guid: 0d2d4298705b2714abe7846effbccc25, type: 2}
+  unlitFxMaterial: {fileID: 2100000, guid: 61806005e5c0b954db6b2a634a6edc52, type: 2}
+  hullSubmeshRoles:
+  - Armor
+  - DarkMetal
+  - Headlight
+  - Optics
+  tracksSubmeshRoles:
+  - Tracks
+  - DarkMetal
+  turretSubmeshRoles:
+  - Armor
+  - DarkMetal
+  - Optics
+  barrelSubmeshRoles:
+  - Armor
+  - DarkMetal
+  - BoreBlack
+  turretLocalPos: {x: 0, y: 1.56, z: -0.22}
+  barrelLocalPos: {x: 0, y: 0.27999997, z: -1.36}
+  muzzleLocalOffset: {x: 0, y: 0, z: -5.48}
+  stage8Controller: {fileID: 840091999}
+  cameraController: {fileID: 596939220}
+  inputController: {fileID: 596939219}
+  vfxController: {fileID: 596939218}
+  debugOverlay: {fileID: 596939217}
+--- !u!4 &596939222
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 596939215}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &615637085
 GameObject:
   m_ObjectHideFlags: 0
@@ -37265,147 +37390,6 @@ MeshFilter:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1861489419}
   m_Mesh: {fileID: 4300000, guid: 847b07632993a58438a59070f3f841a3, type: 2}
---- !u!1 &1869919293
-GameObject:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  serializedVersion: 6
-  m_Component:
-  - component: {fileID: 1869919300}
-  - component: {fileID: 1869919299}
-  - component: {fileID: 1869919298}
-  - component: {fileID: 1869919297}
-  - component: {fileID: 1869919296}
-  - component: {fileID: 1869919295}
-  - component: {fileID: 1869919294}
-  m_Layer: 0
-  m_Name: Stage9A_RtsRoot
-  m_TagString: Untagged
-  m_Icon: {fileID: 0}
-  m_NavMeshLayer: 0
-  m_StaticEditorFlags: 0
-  m_IsActive: 1
---- !u!114 &1869919294
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1869919293}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: ee2538d5a9092de48ad2238cf5443ba6, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::Stage9ABenchmarkRunner
-  bootstrap: {fileID: 1869919299}
---- !u!114 &1869919295
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1869919293}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 95d9fdfce0342f8439fbd03e01769668, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::Stage9ADebugOverlay
-  bootstrap: {fileID: 1869919299}
-  unlitTemplateMaterial: {fileID: 2100000, guid: 61806005e5c0b954db6b2a634a6edc52, type: 2}
-  showOverlay: 0
-  showHud: 1
---- !u!114 &1869919296
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1869919293}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 7d796ffeb52835143b2b8000a81ced63, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::Stage9AVfxController
-  unlitTemplateMaterial: {fileID: 2100000, guid: 61806005e5c0b954db6b2a634a6edc52, type: 2}
-  fireSmokeShader: {fileID: 4800000, guid: dfa4d8b3eb7392141b5d1cf7544ebf6e, type: 3}
-  sr71Shader: {fileID: 4800000, guid: 468f19586f8cb034d85bab08959605bc, type: 3}
---- !u!114 &1869919297
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1869919293}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 18af7d6c5199cd946a15218662c34a9d, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::Stage9AInputController
-  bootstrap: {fileID: 1869919299}
-  cameraController: {fileID: 1869919298}
-  vfx: {fileID: 1869919296}
---- !u!114 &1869919298
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1869919293}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 002e0a76dc18f424cbd6b95f2a87af2b, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::Stage9ACameraController
-  cam: {fileID: 1072406657}
-  minDistance: 22
-  maxDistance: 165
-  baseMoveSpeed: 14
---- !u!114 &1869919299
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1869919293}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: e03bb2af4d8e7ba4bae5cf7e9ad6ba34, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::Stage9ARtsBootstrap
-  hullMesh: {fileID: 4300000, guid: 6313d36bc2544294d91a86470e5758f5, type: 2}
-  tracksMesh: {fileID: 4300000, guid: b909d9bd8217a2143bf6699ddd366838, type: 2}
-  turretMesh: {fileID: 4300000, guid: 0e1a62079fe5c4143bf8bb4dee4daaef, type: 2}
-  barrelMesh: {fileID: 4300000, guid: 875bcf3572f949e41a6a701e06fa6e78, type: 2}
-  blueArmorMaterial: {fileID: 2100000, guid: e650ced37c968fd4a80656b18bcc16b3, type: 2}
-  redArmorMaterial: {fileID: 2100000, guid: bc04c9ba69771df44ab637f2ef6bc35b, type: 2}
-  wreckArmorMaterial: {fileID: 2100000, guid: 8eb92183bf9e57a4fadc2ea62d1f537f, type: 2}
-  darkMetalMaterial: {fileID: 2100000, guid: 56057c396b538c84f9fd653429cce832, type: 2}
-  tracksMaterial: {fileID: 2100000, guid: fa4ea9fa7f040364ab834a1dbb58a806, type: 2}
-  headlightMaterial: {fileID: 2100000, guid: 7c025d77fa1f4ca49927d0c9c6fa8528, type: 2}
-  wreckTracksMaterial: {fileID: 2100000, guid: 0d2d4298705b2714abe7846effbccc25, type: 2}
-  unlitFxMaterial: {fileID: 2100000, guid: 61806005e5c0b954db6b2a634a6edc52, type: 2}
-  stage8Controller: {fileID: 840091999}
-  cameraController: {fileID: 1869919298}
-  inputController: {fileID: 1869919297}
-  vfxController: {fileID: 1869919296}
-  debugOverlay: {fileID: 1869919295}
---- !u!4 &1869919300
-Transform:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1869919293}
-  serializedVersion: 2
-  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: 0, z: 0}
-  m_LocalScale: {x: 1, y: 1, z: 1}
-  m_ConstrainProportionsScale: 0
-  m_Children: []
-  m_Father: {fileID: 0}
-  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &1871589049
 GameObject:
   m_ObjectHideFlags: 0
@@ -39819,6 +39803,43 @@ MeshFilter:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 2001929412}
   m_Mesh: {fileID: 4300000, guid: 10a813631e73e8940bad78edb515d014, type: 2}
+--- !u!84 &2008418712
+RenderTexture:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_Name: Stage8F_PlanarRefl
+  m_ImageContentsHash:
+    serializedVersion: 2
+    Hash: 00000000000000000000000000000000
+  m_IsAlphaChannelOptional: 0
+  serializedVersion: 6
+  m_Width: 960
+  m_Height: 540
+  m_AntiAliasing: 1
+  m_MipCount: -1
+  m_DepthStencilFormat: 90
+  m_ColorFormat: 48
+  m_MipMap: 0
+  m_GenerateMips: 1
+  m_SRGB: 0
+  m_UseDynamicScale: 0
+  m_UseDynamicScaleExplicit: 0
+  m_BindMS: 0
+  m_EnableCompatibleFormat: 1
+  m_EnableRandomWrite: 0
+  m_TextureSettings:
+    serializedVersion: 2
+    m_FilterMode: 1
+    m_Aniso: 1
+    m_MipBias: 0
+    m_WrapU: 1
+    m_WrapV: 1
+    m_WrapW: 1
+  m_Dimension: 2
+  m_VolumeDepth: 1
+  m_ShadowSamplingMode: 2
 --- !u!1 &2021058287
 GameObject:
   m_ObjectHideFlags: 0
@@ -41652,4 +41673,4 @@ SceneRoots:
   m_ObjectHideFlags: 0
   m_Roots:
   - {fileID: 840092000}
-  - {fileID: 1869919300}
+  - {fileID: 596939222}
