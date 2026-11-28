@@ -13,6 +13,7 @@ public class Stage9ADebugOverlay : MonoBehaviour
     GameObject overlayRoot;
     MeshFilter rawGridMeshFilter;
     MeshFilter inflatedGridMeshFilter;
+    MeshFilter forestGridMeshFilter;
     MeshFilter flowMeshFilter;
 
     void Start()
@@ -65,6 +66,13 @@ public class Stage9ADebugOverlay : MonoBehaviour
         iMr.sharedMaterial = new Material(baseMat) { color = new Color(1f, 0.68f, 0.12f, 0.48f) };
         iMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
 
+        var forestGo = new GameObject("ForestGridMesh");
+        forestGo.transform.SetParent(overlayRoot.transform, false);
+        forestGridMeshFilter = forestGo.AddComponent<MeshFilter>();
+        var frMr = forestGo.AddComponent<MeshRenderer>();
+        frMr.sharedMaterial = new Material(baseMat) { color = new Color(0.20f, 0.85f, 0.30f, 0.48f) };
+        frMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
         var flowGo = new GameObject("FlowFieldArrowsMesh");
         flowGo.transform.SetParent(overlayRoot.transform, false);
         flowMeshFilter = flowGo.AddComponent<MeshFilter>();
@@ -83,6 +91,8 @@ public class Stage9ADebugOverlay : MonoBehaviour
         var rawIndices = new List<int>(8192);
         var infVerts = new List<Vector3>(4096);
         var infIndices = new List<int>(8192);
+        var forestVerts = new List<Vector3>(2048);
+        var forestIndices = new List<int>(4096);
 
         float cs = Stage9ARtsBootstrap.ToFloat(map.CellSize);
         for (int cz = 0; cz < map.Height; cz += 2)
@@ -91,16 +101,17 @@ public class Stage9ADebugOverlay : MonoBehaviour
             {
                 bool isRaw = map.IsRawStaticBlocked(cx, cz) || map.DynamicBlocked[map.CellIndex(cx, cz)] != 0;
                 bool isInf = !isRaw && map.IsBlocked(cx, cz);
-                if (!isRaw && !isInf) continue;
+                bool isFor = !isRaw && !isInf && map.IsForest(cx, cz);
+                if (!isRaw && !isInf && !isFor) continue;
 
                 FixVec2 center = map.CellCenterWorld(cx, cz);
                 float wx = Stage9ARtsBootstrap.ToFloat(center.X);
                 float wz = Stage9ARtsBootstrap.ToFloat(center.Z);
-                float wy = Stage9ARtsBootstrap.SampleTerrainY(wx, wz) + (isRaw ? 0.42f : 0.32f);
+                float wy = Stage9ARtsBootstrap.SampleTerrainY(wx, wz) + (isRaw ? 0.42f : (isInf ? 0.32f : 0.28f));
                 float h = cs * 0.44f;
 
-                var vList = isRaw ? rawVerts : infVerts;
-                var iList = isRaw ? rawIndices : infIndices;
+                var vList = isRaw ? rawVerts : (isInf ? infVerts : forestVerts);
+                var iList = isRaw ? rawIndices : (isInf ? infIndices : forestIndices);
                 int baseIdx = vList.Count;
                 vList.Add(new Vector3(wx - h, wy, wz - h));
                 vList.Add(new Vector3(wx + h, wy, wz - h));
@@ -122,6 +133,11 @@ public class Stage9ADebugOverlay : MonoBehaviour
         infMesh.SetVertices(infVerts);
         infMesh.SetIndices(infIndices.ToArray(), MeshTopology.Lines, 0);
         inflatedGridMeshFilter.sharedMesh = infMesh;
+
+        var frMesh = new Mesh();
+        frMesh.SetVertices(forestVerts);
+        frMesh.SetIndices(forestIndices.ToArray(), MeshTopology.Lines, 0);
+        forestGridMeshFilter.sharedMesh = frMesh;
 
         // Draw active FlowField arrows WITH arrowheads
         var verts = new List<Vector3>(4096);
@@ -168,6 +184,6 @@ public class Stage9ADebugOverlay : MonoBehaviour
             $"[F4 / ~ Debug Overlay]\n" +
             $"Tick: {bootstrap.World.CurrentTick}  |  Sim Step: {bootstrap.LastSimStepMs:0.000} ms (avg {bootstrap.AvgSimStepMs:0.000} ms)\n" +
             $"StateHash: 0x{bootstrap.World.LastStateHash:X16}\n" +
-            $"Red: Raw Obstacles | Orange: 3.5m Tank Margin | Cyan Arrows: Active FlowField");
+            $"Red: Raw Obstacles | Orange: 3.5m Tank Margin | Green: Forest (42% Speed) | Cyan: FlowField");
     }
 }

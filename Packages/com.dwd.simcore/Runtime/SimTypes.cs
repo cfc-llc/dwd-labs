@@ -41,6 +41,7 @@ namespace Dwd.SimCore
         public Fix32 TankRadius;
         public Fix32 TankSpeed;
         public Fix32 TankAccel;
+        public Fix32 ForestSpeedMultiplier;
         public Fix32 HullTurnRateRad;
         public Fix32 TurretTurnRateRad;
         public Fix32 FireConeRad;
@@ -56,7 +57,7 @@ namespace Dwd.SimCore
 
         public static SimConfig CreateDefault()
         {
-            // 180 deg/s hull, 240 deg/s turret, ~12 deg fire cone
+            // ~115 deg/s hull, 240 deg/s turret, ~12 deg fire cone, 42% forest speed
             Fix32 pi = Fix32.Pi;
             return new SimConfig
             {
@@ -66,7 +67,8 @@ namespace Dwd.SimCore
                 TankRadius = Fix32.FromMilli(3500),
                 TankSpeed = Fix32.FromInt(9),
                 TankAccel = Fix32.FromInt(18),
-                HullTurnRateRad = pi,                 // pi rad/s (180 deg/s)
+                ForestSpeedMultiplier = Fix32.FromMilli(420),
+                HullTurnRateRad = (pi * 64) / 100,    // ~115 deg/s
                 TurretTurnRateRad = (pi * 4) / 3,     // 240 deg/s
                 FireConeRad = pi / 15,                // 12 deg
                 AttackRange = Fix32.FromInt(50),
@@ -76,7 +78,7 @@ namespace Dwd.SimCore
                 ProjectileDamage = 25,
                 TankMaxHp = 100,
                 AutoRetaliateLeash = Fix32.FromInt(36),
-                GroupSlotSpacing = Fix32.FromMilli(9000),
+                GroupSlotSpacing = Fix32.FromMilli(12500),
                 ArrivalRadius = Fix32.FromMilli(1600)
             };
         }

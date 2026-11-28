@@ -170,6 +170,13 @@ public static class Stage9AVerification
                 if (bs == null || !bs.IsInitialized || bs.MapGrid == null) return;
 
                 SimMapGrid map = bs.MapGrid;
+                int forestCount = 0;
+                for (int cz = 0; cz < map.Height; cz++)
+                    for (int cx = 0; cx < map.Width; cx++)
+                        if (map.IsForest(cx, cz)) forestCount++;
+                if (forestCount <= 100)
+                    throw new Exception($"Forest zones not exported to MapGrid (forestCount={forestCount})");
+
                 int tested = 0;
                 float worstTilt = 0f;
                 float worstUnderground = 0f;
@@ -236,7 +243,7 @@ public static class Stage9AVerification
                     s8.SetState("noon");
                 }
 
-                Debug.Log($"[Stage9A_CARPET] PASS cells={tested} worstTiltDeg={worstTilt:F2} worstCornerBuriedM={worstUnderground:F3} autoExtinguish=OK weather=OK");
+                Debug.Log($"[Stage9A_CARPET] PASS cells={tested} forestCells={forestCount} worstTiltDeg={worstTilt:F2} worstCornerBuriedM={worstUnderground:F3} autoExtinguish=OK weather=OK");
                 SessionState.SetInt("Stage9A_CarpetPhase", 1);
                 EditorApplication.isPlaying = false;
             }

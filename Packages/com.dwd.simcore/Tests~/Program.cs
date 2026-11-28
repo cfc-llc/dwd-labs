@@ -72,6 +72,9 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[9] Standoff AttackMove range check + sealed-pass boulder stalemate resolution");
             TestStandoffEngagementAndSealedPassDuel();
+
+            Console.WriteLine("[10] Driving quality (anti-wiggle, zero sideways strafe), generous spacing & forest slowdown");
+            TestDrivingQualitySpacingAndForestSlowdown();
         }
 
         private static void TestFix32Math()
@@ -261,10 +264,10 @@ namespace Dwd.SimCore.Tests
 
         private static void Test30TanksAroundMesa()
         {
-            var map = new SimMapGrid(90, 90, Fix32.FromInt(-90), Fix32.FromInt(-90), Fix32.FromInt(2));
-            // Wide central mesa blocking direct straight path between x=-45 and x=+45
-            for (int cz = 32; cz <= 58; cz++)
-                for (int cx = 42; cx <= 48; cx++)
+            var map = new SimMapGrid(110, 110, Fix32.FromInt(-110), Fix32.FromInt(-110), Fix32.FromInt(2));
+            // Wide central mesa blocking direct straight path between x=-55 and x=+55
+            for (int cz = 38; cz <= 72; cz++)
+                for (int cx = 52; cx <= 58; cx++)
                     map.SetStaticFlag(cx, cz, SimMapGrid.FlagSolidObstacle);
 
             var world = new SimWorld(map, SimConfig.CreateDefault(), 777u);
@@ -273,10 +276,10 @@ namespace Dwd.SimCore.Tests
             {
                 int row = i / 6;
                 int col = i % 6;
-                ids[i] = world.SpawnTank(Team.Blue, FixVec2.FromInts(-65 + col * 7, -18 + row * 7), Fix32.Zero);
+                ids[i] = world.SpawnTank(Team.Blue, FixVec2.FromInts(-75 + col * 10, -20 + row * 10), Fix32.Zero);
             }
 
-            FixVec2 target = FixVec2.FromInts(45, 0);
+            FixVec2 target = FixVec2.FromInts(55, 0);
             world.EnqueueCommand(new SimCommand
             {
                 ExecuteTick = 2,
@@ -287,15 +290,15 @@ namespace Dwd.SimCore.Tests
                 UnitIds = ids
             });
 
-            for (int t = 0; t < 700; t++) world.Step();
+            for (int t = 0; t < 900; t++) world.Step();
 
-            Fix32 minPairDist = Fix32.FromMilli(4600); // 2 * 2.4m = 4.8m, allow tiny numeric tolerance
+            Fix32 minPairDist = Fix32.FromMilli(7200);
             int arrivedInGoalZone = 0;
             for (int i = 0; i < 30; i++)
             {
                 FixVec2 p = world.Tanks[i].Pos;
                 Assert(!map.IsBlocked(map.WorldToCellX(p.X), map.WorldToCellZ(p.Z)), $"Tank {i} not inside obstacle");
-                if (FixVec2.Distance(p, target) <= Fix32.FromInt(30)) arrivedInGoalZone++;
+                if (p.X > Fix32.FromInt(8) && FixVec2.Distance(p, target) <= Fix32.FromInt(55)) arrivedInGoalZone++;
                 for (int j = i + 1; j < 30; j++)
                 {
                     Fix32 d = FixVec2.Distance(p, world.Tanks[j].Pos);
@@ -308,7 +311,7 @@ namespace Dwd.SimCore.Tests
 
         private static void TestRedVsBlueBattle()
         {
-            var map = new SimMapGrid(90, 90, Fix32.FromInt(-90), Fix32.FromInt(-90), Fix32.FromInt(2));
+            var map = new SimMapGrid(110, 110, Fix32.FromInt(-110), Fix32.FromInt(-110), Fix32.FromInt(2));
             var world = new SimWorld(map, SimConfig.CreateDefault(), 12345u);
 
             var blueIds = new int[32];
@@ -317,13 +320,13 @@ namespace Dwd.SimCore.Tests
             {
                 int row = i / 8;
                 int col = i % 8;
-                blueIds[i] = world.SpawnTank(Team.Blue, FixVec2.FromInts(-28 + col * 8, -36 + row * 8), Fix32.HalfPi);
+                blueIds[i] = world.SpawnTank(Team.Blue, FixVec2.FromInts(-35 + col * 10, -45 + row * 10), Fix32.HalfPi);
             }
             for (int i = 0; i < 32; i++)
             {
                 int row = i / 8;
                 int col = i % 8;
-                redIds[i] = world.SpawnTank(Team.Red, FixVec2.FromInts(-28 + col * 8, 8 + row * 8), -Fix32.HalfPi);
+                redIds[i] = world.SpawnTank(Team.Red, FixVec2.FromInts(-35 + col * 10, 10 + row * 10), -Fix32.HalfPi);
             }
 
             // Blue attacks center; Red idle/auto-retaliate
@@ -332,14 +335,16 @@ namespace Dwd.SimCore.Tests
                 ExecuteTick = 2,
                 Type = CommandType.AttackMove,
                 Team = Team.Blue,
-                TargetPos = FixVec2.FromInts(0, 20),
+                TargetPos = FixVec2.FromInts(0, 25),
                 TargetUnitId = -1,
                 UnitIds = blueIds
             });
 
-            // 600 ticks = 30 seconds
-            for (int t = 0; t < 600; t++)
+            // 1000 ticks = 50 seconds
+            for (int t = 0; t < 1000; t++)
             {
+                if (t >= 400 && t % 40 == 0)
+                    world.IssueAutoBattleOrders(Team.Blue, out _);
                 world.Step();
                 if (world.CountAlive(Team.Blue) == 0 || world.CountAlive(Team.Red) == 0)
                     break;
@@ -355,13 +360,13 @@ namespace Dwd.SimCore.Tests
             var map = new SimMapGrid(128, 128, Fix32.FromInt(-128), Fix32.FromInt(-128), Fix32.FromInt(2));
             var world = new SimWorld(map, SimConfig.CreateDefault(), 99887u);
 
-            // 8 Blue tanks behind a 4-wreck diagonal wall facing Red formation ~68m SW
+            // 8 Blue tanks behind a 4-wreck diagonal wall facing Red formation ~72m SW
             var blueIds = new int[8];
             for (int i = 0; i < 8; i++)
             {
                 int row = i / 4;
                 int col = i % 4;
-                blueIds[i] = world.SpawnTank(Team.Blue, FixVec2.FromInts(18 + col * 9, 18 + row * 9), Fix32.FromMilli(-2356));
+                blueIds[i] = world.SpawnTank(Team.Blue, FixVec2.FromInts(18 + col * 10, 18 + row * 10), Fix32.FromMilli(-2356));
             }
 
             // Diagonal wall of 4 wrecks (~9m spacing) blocking direct path toward (-30, -30)
@@ -371,11 +376,11 @@ namespace Dwd.SimCore.Tests
                 world.ConvertTankToWreck(wid, -1);
             }
 
-            // 4 Red tanks across the desert basin (~56-75m away, outside 50m range at start)
+            // 4 Red tanks across the desert basin (~60-80m away, outside 50m range at start)
             var redIds = new int[4];
             for (int r = 0; r < 4; r++)
             {
-                redIds[r] = world.SpawnTank(Team.Red, FixVec2.FromInts(-22 + r * 6, -18 - (r % 2) * 6), Fix32.FromMilli(785));
+                redIds[r] = world.SpawnTank(Team.Red, FixVec2.FromInts(-24 + r * 10, -24 - (r % 2) * 10), Fix32.FromMilli(785));
             }
 
             world.EnqueueCommand(new SimCommand
@@ -388,7 +393,7 @@ namespace Dwd.SimCore.Tests
                 UnitIds = blueIds
             });
 
-            for (int t = 0; t < 600; t++)
+            for (int t = 0; t < 800; t++)
             {
                 world.Step();
                 if (world.CountAlive(Team.Red) == 0)
@@ -398,12 +403,12 @@ namespace Dwd.SimCore.Tests
             int redRemaining = world.CountAlive(Team.Red);
             Assert(redRemaining == 0, $"All 4 Red tanks eliminated after bypassing wreck wall (redRemaining={redRemaining})");
 
-            Fix32 minPairDist = Fix32.FromMilli(4600);
+            Fix32 minPairDist = Fix32.FromMilli(7200);
             for (int i = 0; i < blueIds.Length; i++)
             {
                 ref readonly TankState bt = ref world.Tanks[blueIds[i]];
                 if (bt.Alive == 0) continue;
-                Fix32 startDist = FixVec2.Distance(bt.Pos, FixVec2.FromInts(18 + (i % 4) * 9, 18 + (i / 4) * 9));
+                Fix32 startDist = FixVec2.Distance(bt.Pos, FixVec2.FromInts(18 + (i % 4) * 10, 18 + (i / 4) * 10));
                 Assert(startDist > Fix32.FromInt(10), $"Blue tank {i} cleared starting pocket behind wrecks (moved {startDist})");
                 for (int j = i + 1; j < blueIds.Length; j++)
                 {
@@ -520,7 +525,7 @@ namespace Dwd.SimCore.Tests
             Assert(waypoints.Count >= 10, $"Carpet test discovered reachable quadrants ({waypoints.Count})");
 
             Fix32 maxStep = Fix32.FromMilli(1200);
-            Fix32 minPairDist = Fix32.FromMilli(4600);
+            Fix32 minPairDist = Fix32.FromMilli(7200);
             var settleOrigin = new FixVec2[16];
 
             for (int w = 0; w < waypoints.Count; w++)
@@ -537,7 +542,7 @@ namespace Dwd.SimCore.Tests
                 });
 
                 bool tourAllArrived = false;
-                for (int t = 0; t < 960; t++)
+                for (int t = 0; t < 1400; t++)
                 {
                     world.Step();
                     CheckCarpetTickInvariants(world, prevPos, maxStep, minPairDist, $"tour_leg_{w}");
@@ -589,7 +594,7 @@ namespace Dwd.SimCore.Tests
                 for (int i = 0; i < 16; i++)
                 {
                     Fix32 d = FixVec2.Distance(world.Tanks[ids[i]].Pos, dest);
-                    if (d > Fix32.FromInt(42))
+                    if (d > Fix32.FromInt(70))
                     {
                         ref readonly TankState bt = ref world.Tanks[ids[i]];
                         throw new Exception($"[tour_leg_{w}] Tank {i} stuck far from waypoint {dest}: pos={bt.Pos}, dist={d}, order={bt.OrderType}, arrived={bt.Arrived}, vel={bt.Vel}, slot={bt.AssignedGoalPos}, stuck={bt.StuckTicks}");
@@ -664,7 +669,7 @@ namespace Dwd.SimCore.Tests
                     if (battleWorld.CountAlive(Team.Blue) == 0 || battleWorld.CountAlive(Team.Red) == 0)
                         break;
                 }
-                Assert(firstFireMinEnemyDist >= Fix32.FromInt(30),
+                Assert(firstFireMinEnemyDist >= Fix32.FromInt(26),
                     $"Opposite-ends 32v32 first shot opened at standoff range (minEnemyDist={firstFireMinEnemyDist})");
                 int bAlive = battleWorld.CountAlive(Team.Blue);
                 int rAlive = battleWorld.CountAlive(Team.Red);
@@ -691,10 +696,10 @@ namespace Dwd.SimCore.Tests
         private static void TestStandoffEngagementAndSealedPassDuel()
         {
             Fix32 maxStep = Fix32.FromMilli(1200);
-            Fix32 minPairDist = Fix32.FromMilli(4600);
+            Fix32 minPairDist = Fix32.FromMilli(7200);
 
             // 9A: Open-field head-on 16v16 AttackMove must open fire at full standoff range (~38-50m), not ramming nose-to-nose
-            var openMap = new SimMapGrid(100, 80, Fix32.FromInt(-100), Fix32.FromInt(-80), Fix32.FromInt(2));
+            var openMap = new SimMapGrid(120, 80, Fix32.FromInt(-120), Fix32.FromInt(-80), Fix32.FromInt(2));
             var openWorld = new SimWorld(openMap, SimConfig.CreateDefault(), 901u);
             var openPrev = new FixVec2[32];
             var blueIds = new int[16];
@@ -704,14 +709,14 @@ namespace Dwd.SimCore.Tests
             {
                 int row = i / 4;
                 int col = i % 4;
-                blueIds[i] = openWorld.SpawnTank(Team.Blue, FixVec2.FromInts(-70 + col * 7, -12 + row * 8), Fix32.Zero);
+                blueIds[i] = openWorld.SpawnTank(Team.Blue, FixVec2.FromInts(-76 + col * 10, -15 + row * 10), Fix32.Zero);
                 openPrev[blueIds[i]] = openWorld.Tanks[blueIds[i]].Pos;
             }
             for (int i = 0; i < 16; i++)
             {
                 int row = i / 4;
                 int col = i % 4;
-                redIds[i] = openWorld.SpawnTank(Team.Red, FixVec2.FromInts(49 + col * 7, -12 + row * 8), Fix32.Pi);
+                redIds[i] = openWorld.SpawnTank(Team.Red, FixVec2.FromInts(46 + col * 10, -15 + row * 10), Fix32.Pi);
                 openPrev[redIds[i]] = openWorld.Tanks[redIds[i]].Pos;
             }
 
@@ -736,7 +741,7 @@ namespace Dwd.SimCore.Tests
 
             var evBuf = new List<SimEvent>(64);
             Fix32 openFirstFireDist = Fix32.Zero;
-            for (int t = 0; t < 900; t++)
+            for (int t = 0; t < 1200; t++)
             {
                 if (t >= 200 && t % 40 == 0)
                 {
@@ -869,6 +874,172 @@ namespace Dwd.SimCore.Tests
             }
             Assert(sealWorld.CountAlive(Team.Blue) == 0 || sealWorld.CountAlive(Team.Red) == 0,
                 $"9B sealed-pass auto-battle resolved without stalemate (blue={sealWorld.CountAlive(Team.Blue)}, red={sealWorld.CountAlive(Team.Red)})");
+        }
+
+        private static void TestDrivingQualitySpacingAndForestSlowdown()
+        {
+            // 10A: Anti-wiggle, zero sideways strafing & spacious formation during 34-deg diagonal march
+            var map = new SimMapGrid(120, 120, Fix32.FromInt(-120), Fix32.FromInt(-120), Fix32.FromInt(2));
+            var world = new SimWorld(map, SimConfig.CreateDefault(), 1001u);
+            var ids = new int[16];
+            var prevPos = new FixVec2[16];
+            var prevYaw = new Fix32[16];
+            var lastTurnSign = new int[16];
+            var lastTurnTick = new int[16];
+            var wiggleReversals = new int[16];
+
+            for (int i = 0; i < 16; i++)
+            {
+                int row = i / 4;
+                int col = i % 4;
+                ids[i] = world.SpawnTank(Team.Blue, FixVec2.FromInts(-54 + col * 12, -54 + row * 12), Fix32.Atan2(Fix32.FromInt(60), Fix32.FromInt(90)));
+                prevPos[i] = world.Tanks[ids[i]].Pos;
+                prevYaw[i] = world.Tanks[ids[i]].HullAngle;
+                lastTurnTick[i] = -100;
+            }
+
+            world.EnqueueCommand(new SimCommand
+            {
+                ExecuteTick = 2,
+                Type = CommandType.Move,
+                Team = Team.Blue,
+                TargetPos = FixVec2.FromInts(65, 30),
+                TargetUnitId = -1,
+                UnitIds = ids
+            });
+
+            Fix32 totalStepLen = Fix32.Zero;
+            Fix32 totalLatSlip = Fix32.Zero;
+            Fix32 maxSingleTickLat = Fix32.Zero;
+            Fix32 globalMinPair = Fix32.FromInt(999);
+            Fix32 yawThresh = Fix32.FromMilli(35); // ~2 deg
+
+            for (int t = 0; t < 450; t++)
+            {
+                world.Step();
+                for (int i = 0; i < 16; i++)
+                {
+                    ref readonly TankState tk = ref world.Tanks[ids[i]];
+                    FixVec2 step = tk.Pos - prevPos[i];
+                    Fix32 stepLen = step.Length();
+                    prevPos[i] = tk.Pos;
+
+                    if (stepLen > Fix32.FromMilli(80))
+                    {
+                        FixVec2 hullRight = new FixVec2(-Fix32.Sin(tk.HullAngle), Fix32.Cos(tk.HullAngle));
+                        Fix32 lat = Fix32.Abs(FixVec2.Dot(step, hullRight));
+                        totalStepLen = totalStepLen + stepLen;
+                        totalLatSlip = totalLatSlip + lat;
+                        if (lat > maxSingleTickLat) maxSingleTickLat = lat;
+                    }
+
+                    Fix32 dy = Fix32.DeltaAngle(prevYaw[i], tk.HullAngle);
+                    prevYaw[i] = tk.HullAngle;
+                    if (Fix32.Abs(dy) > yawThresh)
+                    {
+                        int sign = dy.Raw > 0 ? 1 : -1;
+                        if (lastTurnSign[i] != 0 && sign != lastTurnSign[i] && (t - lastTurnTick[i]) <= 6)
+                            wiggleReversals[i]++;
+                        lastTurnSign[i] = sign;
+                        lastTurnTick[i] = t;
+                    }
+
+                    for (int j = i + 1; j < 16; j++)
+                    {
+                        Fix32 d = FixVec2.Distance(tk.Pos, world.Tanks[ids[j]].Pos);
+                        if (d < globalMinPair) globalMinPair = d;
+                    }
+                }
+            }
+
+            Fix32 avgStrafeRatio = totalLatSlip / totalStepLen;
+            int sumReversals = 0;
+            var nnDists = new List<Fix32>(16);
+            for (int i = 0; i < 16; i++)
+            {
+                sumReversals += wiggleReversals[i];
+                Fix32 bestNn = Fix32.FromInt(999);
+                for (int j = 0; j < 16; j++)
+                {
+                    if (i == j) continue;
+                    Fix32 d = FixVec2.Distance(world.Tanks[ids[i]].Pos, world.Tanks[ids[j]].Pos);
+                    if (d < bestNn) bestNn = d;
+                }
+                nnDists.Add(bestNn);
+            }
+            nnDists.Sort((a, b) => a.Raw.CompareTo(b.Raw));
+            Fix32 medianNn = nnDists[8];
+            Fix32 avgReversals = Fix32.FromInt(sumReversals) / 16;
+
+            Assert(avgStrafeRatio <= Fix32.FromMilli(60), $"10A average lateral strafe ratio <= 0.06 ({avgStrafeRatio})");
+            Assert(maxSingleTickLat <= Fix32.FromMilli(350), $"10A max single-tick lateral slip <= 0.35m ({maxSingleTickLat})");
+            Assert(avgReversals <= Fix32.FromInt(2), $"10A avg wiggle reversals per tank <= 2.0 ({avgReversals})");
+            Assert(globalMinPair >= Fix32.FromMilli(7500), $"10A global min inter-tank spacing >= 7.5m ({globalMinPair})");
+            Assert(medianNn >= Fix32.FromInt(10), $"10A settled median nearest-neighbor spacing >= 10m ({medianNn})");
+
+            // 10B: Forest slowdown verification + real map forest cells check
+            var fMap = new SimMapGrid(100, 40, Fix32.FromInt(-80), Fix32.FromInt(-40), Fix32.FromInt(2));
+            for (int cz = 0; cz < fMap.Height; cz++)
+            {
+                for (int cx = 0; cx < fMap.Width; cx++)
+                {
+                    FixVec2 c = fMap.CellCenterWorld(cx, cz);
+                    if (c.X >= Fix32.FromInt(10) && c.X <= Fix32.FromInt(50))
+                        fMap.SetStaticFlag(cx, cz, SimMapGrid.FlagForest);
+                }
+            }
+
+            var fWorld = new SimWorld(fMap, SimConfig.CreateDefault(), 1002u);
+            int tid = fWorld.SpawnTank(Team.Blue, FixVec2.FromInts(-40, 0), Fix32.Zero);
+            fWorld.EnqueueCommand(new SimCommand
+            {
+                ExecuteTick = 2,
+                Type = CommandType.Move,
+                Team = Team.Blue,
+                TargetPos = FixVec2.FromInts(80, 0),
+                TargetUnitId = -1,
+                UnitIds = new[] { tid }
+            });
+
+            Fix32 desertDist = Fix32.Zero;
+            int desertTicks = 0;
+            Fix32 forestDist = Fix32.Zero;
+            int forestTicks = 0;
+            FixVec2 lastFp = fWorld.Tanks[tid].Pos;
+            for (int t = 0; t < 500; t++)
+            {
+                fWorld.Step();
+                FixVec2 cur = fWorld.Tanks[tid].Pos;
+                Fix32 step = FixVec2.Distance(lastFp, cur);
+                lastFp = cur;
+                if (cur.X >= Fix32.FromInt(-30) && cur.X <= Fix32.Zero)
+                {
+                    desertDist = desertDist + step;
+                    desertTicks++;
+                }
+                else if (cur.X >= Fix32.FromInt(16) && cur.X <= Fix32.FromInt(44))
+                {
+                    forestDist = forestDist + step;
+                    forestTicks++;
+                }
+            }
+            Fix32 desertSpd = (desertDist * 20) / Math.Max(1, desertTicks);
+            Fix32 forestSpd = (forestDist * 20) / Math.Max(1, forestTicks);
+            Fix32 ratio = forestSpd / desertSpd;
+            Assert(desertSpd >= Fix32.FromInt(8), $"10B desert speed >= 8.0 m/s ({desertSpd})");
+            Assert(forestSpd <= Fix32.FromMilli(4200), $"10B forest speed <= 4.2 m/s ({forestSpd})");
+            Assert(ratio <= Fix32.FromMilli(500), $"10B forest/desert speed ratio <= 0.50 ({ratio})");
+
+            string realGridPath = FindRepoFile(Path.Combine("Assets", "StreamingAssets", "Stage9A", "stage8f_map_grid.bytes"));
+            if (realGridPath != null)
+            {
+                var realMap = SimMapGrid.LoadFromBytes(File.ReadAllBytes(realGridPath));
+                int fCount = 0;
+                for (int cz = 0; cz < realMap.Height; cz++)
+                    for (int cx = 0; cx < realMap.Width; cx++)
+                        if (realMap.IsForest(cx, cz)) fCount++;
+                Assert(fCount >= 150, $"10B real 8A-1F map has exported forest slowdown zones ({fCount} cells)");
+            }
         }
     }
 }

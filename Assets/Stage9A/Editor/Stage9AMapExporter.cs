@@ -177,14 +177,51 @@ public static class Stage9AMapExporter
         grid.RemoveIsolatedStaticNoise(2);
         grid.BakeStaticClearance(Fix32.FromMilli(3500));
 
-        // Place Blue (SW end) and Red (NE end) at opposite ends across the lake, SR-71, roads & mesas.
-        var blueSpawns = FindFormationPositions(grid, -130, -130, -45, -45, 32);
-        var redSpawns = FindFormationPositions(grid, 40, 35, 130, 130, 32);
+        // Stamp walkable forest slowdown zones from 8A-1F Tree_* objects
+        int forestCells = 0;
+        var allMrs = UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+        for (int i = 0; i < allMrs.Length; i++)
+        {
+            var mr = allMrs[i];
+            if (mr == null) continue;
+            bool isTree = mr.gameObject.name.StartsWith("Tree_") ||
+                          (mr.transform.parent != null && mr.transform.parent.name.StartsWith("Tree_"));
+            if (!isTree) continue;
+
+            Bounds b = mr.bounds;
+            float r = Mathf.Clamp(Mathf.Max(b.extents.x, b.extents.z) + 1.5f, 3.5f, 7.5f);
+            float rSq = r * r;
+            int minCx = Mathf.Clamp(grid.WorldToCellX(Fix32.FromMilli(Mathf.RoundToInt((b.center.x - r) * 1000f))), 1, GridWidth - 2);
+            int maxCx = Mathf.Clamp(grid.WorldToCellX(Fix32.FromMilli(Mathf.RoundToInt((b.center.x + r) * 1000f))), 1, GridWidth - 2);
+            int minCz = Mathf.Clamp(grid.WorldToCellZ(Fix32.FromMilli(Mathf.RoundToInt((b.center.z - r) * 1000f))), 1, GridHeight - 2);
+            int maxCz = Mathf.Clamp(grid.WorldToCellZ(Fix32.FromMilli(Mathf.RoundToInt((b.center.z + r) * 1000f))), 1, GridHeight - 2);
+
+            for (int cz = minCz; cz <= maxCz; cz++)
+            {
+                float wz = OriginZ + (cz + 0.5f) * CellSize;
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    if (grid.IsBlocked(cx, cz) || grid.IsForest(cx, cz)) continue;
+                    float wx = OriginX + (cx + 0.5f) * CellSize;
+                    float dx = wx - b.center.x;
+                    float dz = wz - b.center.z;
+                    if (dx * dx + dz * dz <= rSq)
+                    {
+                        grid.StaticFlags[cz * GridWidth + cx] |= SimMapGrid.FlagForest;
+                        forestCells++;
+                    }
+                }
+            }
+        }
+
+        // Place Blue (SW end) and Red (NE end) at opposite ends with generous 12m formation spacing.
+        var blueSpawns = FindFormationPositions(grid, -132, -132, -30, -30, 32);
+        var redSpawns = FindFormationPositions(grid, 24, 15, 132, 132, 32);
 
         if (blueSpawns.Count < 32)
-            blueSpawns = FindAnySpaciousSpawns(grid, -132, -132, -25, -25, 32);
+            blueSpawns = FindAnySpaciousSpawns(grid, -132, -132, -18, -18, 32);
         if (redSpawns.Count < 32)
-            redSpawns = FindAnySpaciousSpawns(grid, 40, -10, 132, 132, 32);
+            redSpawns = FindAnySpaciousSpawns(grid, 18, -15, 132, 132, 32);
 
         if (blueSpawns.Count < 32 || redSpawns.Count < 32)
             throw new Exception($"Could not find 32 walkable spawn positions at opposite ends (blue={blueSpawns.Count}, red={redSpawns.Count})");
@@ -301,7 +338,7 @@ public static class Stage9AMapExporter
         File.WriteAllText(Path.Combine(outDir, "canonical_replay_tape.json"), tape.ToJson(), new UTF8Encoding(false));
         AssetDatabase.Refresh();
 
-        Debug.Log($"[Stage9A] Exported {GridWidth}x{GridHeight} map grid: walkable={walkableCount}, water={waterCount}, solid={solidCount}, hash={grid.StaticHash()}, rally={rallyPt}");
+        Debug.Log($"[Stage9A] Exported {GridWidth}x{GridHeight} map grid: walkable={walkableCount}, water={waterCount}, solid={solidCount}, forest={forestCells}, hash={grid.StaticHash()}, rally={rallyPt}");
     }
 
     static float SampleGroundOnlyY(float x, float z)
@@ -328,9 +365,9 @@ public static class Stage9AMapExporter
         int minCz = grid.WorldToCellZ(Fix32.FromInt(minWorldZ));
         int maxCz = grid.WorldToCellZ(Fix32.FromInt(maxWorldZ));
 
-        for (int cz = minCz; cz <= maxCz && list.Count < needed; cz += 4)
+        for (int cz = minCz; cz <= maxCz && list.Count < needed; cz += 6)
         {
-            for (int cx = minCx; cx <= maxCx && list.Count < needed; cx += 4)
+            for (int cx = minCx; cx <= maxCx && list.Count < needed; cx += 6)
             {
                 if (IsClearForTank(grid, cx, cz))
                     list.Add(grid.CellCenterWorld(cx, cz));
@@ -348,16 +385,16 @@ public static class Stage9AMapExporter
         int maxCx = grid.WorldToCellX(Fix32.FromInt(maxWorldX));
         int minCz = grid.WorldToCellZ(Fix32.FromInt(minWorldZ));
         int maxCz = grid.WorldToCellZ(Fix32.FromInt(maxWorldZ));
-        for (int cz = minCz; cz <= maxCz && list.Count < needed; cz += 3)
+        for (int cz = minCz; cz <= maxCz && list.Count < needed; cz += 4)
         {
-            for (int cx = minCx; cx <= maxCx && list.Count < needed; cx += 3)
+            for (int cx = minCx; cx <= maxCx && list.Count < needed; cx += 4)
             {
                 if (grid.IsBlocked(cx, cz)) continue;
                 FixVec2 pos = grid.CellCenterWorld(cx, cz);
                 bool tooClose = false;
                 for (int k = 0; k < list.Count; k++)
                 {
-                    if (FixVec2.Distance(pos, list[k]) < Fix32.FromInt(6))
+                    if (FixVec2.Distance(pos, list[k]) < Fix32.FromInt(10))
                     {
                         tooClose = true;
                         break;

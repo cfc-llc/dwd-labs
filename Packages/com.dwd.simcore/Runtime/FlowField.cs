@@ -91,7 +91,10 @@ namespace Dwd.SimCore
                     }
 
                     int nIdx = nz * Width + nx;
-                    int newCost = curCost + StepCost[d];
+                    int step = StepCost[d];
+                    if (grid.IsForest(nx, nz))
+                        step = d >= 4 ? 25 : 18;
+                    int newCost = curCost + step;
                     if (newCost < IntegrationCost[nIdx])
                     {
                         IntegrationCost[nIdx] = newCost;
@@ -130,6 +133,32 @@ namespace Dwd.SimCore
                         }
                     }
 
+                    bool cardinalsClear =
+                        cx > 0 && cx < Width - 1 && cz > 0 && cz < Height - 1 &&
+                        !IsBlockedCell(grid, cx - 1, cz) && !IsBlockedCell(grid, cx + 1, cz) &&
+                        !IsBlockedCell(grid, cx, cz - 1) && !IsBlockedCell(grid, cx, cz + 1);
+                    if (cardinalsClear)
+                    {
+                        int cL = IntegrationCost[row + cx - 1];
+                        int cR = IntegrationCost[row + cx + 1];
+                        int cD = IntegrationCost[(cz - 1) * Width + cx];
+                        int cU = IntegrationCost[(cz + 1) * Width + cx];
+                        if (cL < int.MaxValue && cR < int.MaxValue && cD < int.MaxValue && cU < int.MaxValue)
+                        {
+                            int gx = cL - cR;
+                            int gz = cD - cU;
+                            if (gx != 0 || gz != 0)
+                            {
+                                FixVec2 grad = new FixVec2(Fix32.FromInt(gx), Fix32.FromInt(gz)).Normalized();
+                                if (bestDir < 0 || FixVec2.Dot(grad, DirVecs[bestDir]) > Fix32.Zero)
+                                {
+                                    Directions[idx] = grad;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+
                     if (bestDir >= 0)
                         Directions[idx] = DirVecs[bestDir];
                 }
@@ -140,9 +169,39 @@ namespace Dwd.SimCore
         {
             int cx = grid.WorldToCellX(worldPos.X);
             int cz = grid.WorldToCellZ(worldPos.Z);
+            if (cx == GoalX && cz == GoalZ) return FixVec2.Zero;
+
+            // Bilinear interpolation across 4 neighboring cell centers eliminates 8-direction zigzagging
+            Fix32 fx = (worldPos.X - grid.OriginX) / grid.CellSize - Fix32.Half;
+            Fix32 fz = (worldPos.Z - grid.OriginZ) / grid.CellSize - Fix32.Half;
+            int x0 = fx.ToIntFloor();
+            int z0 = fz.ToIntFloor();
+            Fix32 tx = Fix32.Clamp(fx - Fix32.FromInt(x0), Fix32.Zero, Fix32.One);
+            Fix32 tz = Fix32.Clamp(fz - Fix32.FromInt(z0), Fix32.Zero, Fix32.One);
+            Fix32 omx = Fix32.One - tx;
+            Fix32 omz = Fix32.One - tz;
+
+            FixVec2 sum = FixVec2.Zero;
+            for (int dz = 0; dz <= 1; dz++)
+            {
+                int nz = z0 + dz;
+                if (nz < 0 || nz >= Height) continue;
+                Fix32 wz = dz == 0 ? omz : tz;
+                int row = nz * Width;
+                for (int dx = 0; dx <= 1; dx++)
+                {
+                    int nx = x0 + dx;
+                    if (nx < 0 || nx >= Width || IsBlockedCell(grid, nx, nz)) continue;
+                    FixVec2 d = Directions[row + nx];
+                    if (d.LengthSqRaw() == 0) continue;
+                    Fix32 w = (dx == 0 ? omx : tx) * wz;
+                    sum = sum + d * w;
+                }
+            }
+            if (sum.LengthSqRaw() > 0) return sum.Normalized();
+
             FixVec2 dir = Directions[cz * Width + cx];
             if (dir.LengthSqRaw() > 0) return dir;
-            if (cx == GoalX && cz == GoalZ) return FixVec2.Zero;
 
             int bestCost = int.MaxValue;
             int bestX = -1;

@@ -14,6 +14,7 @@ namespace Dwd.SimCore
         public const byte FlagBlockSight = 2;
         public const byte FlagSolidObstacle = FlagBlockMove | FlagBlockSight;
         public const byte FlagInflatedMove = 4;
+        public const byte FlagForest = 8;
 
         public readonly int Width;
         public readonly int Height;
@@ -93,6 +94,12 @@ namespace Dwd.SimCore
             return (StaticFlags[idx] & (FlagBlockMove | FlagInflatedMove)) != 0 || DynamicBlocked[idx] != 0;
         }
 
+        public bool IsForest(int cx, int cz) =>
+            InBounds(cx, cz) && (StaticFlags[cz * Width + cx] & FlagForest) != 0;
+
+        public bool IsForestWorld(FixVec2 pos) =>
+            IsForest(WorldToCellX(pos.X), WorldToCellZ(pos.Z));
+
         public void SetStaticFlag(int cx, int cz, byte flag)
         {
             if (!InBounds(cx, cz)) return;
@@ -118,7 +125,7 @@ namespace Dwd.SimCore
                         }
                     }
                     if (n < minNeighbors)
-                        StaticFlags[row + cx] = FlagWalkable;
+                        StaticFlags[row + cx] = (byte)(StaticFlags[row + cx] & ~(FlagBlockMove | FlagBlockSight));
                 }
             }
         }
@@ -327,7 +334,7 @@ namespace Dwd.SimCore
         /// <summary>
         /// Deterministic integer Bresenham walkability check over both static obstacles and dynamic wrecks.
         /// </summary>
-        public bool HasClearWalkLine(FixVec2 a, FixVec2 b)
+        public bool HasClearWalkLine(FixVec2 a, FixVec2 b, bool avoidForest = false)
         {
             int x0 = WorldToCellX(a.X);
             int z0 = WorldToCellZ(a.Z);
@@ -345,12 +352,13 @@ namespace Dwd.SimCore
 
             while (true)
             {
-                if (IsBlocked(x, z)) return false;
+                if (IsBlocked(x, z) || (avoidForest && IsForest(x, z))) return false;
                 if (x == x1 && z == z1) break;
                 int e2 = err << 1;
                 if (e2 > -dz && e2 < dx)
                 {
-                    if (IsBlocked(x + sx, z) || IsBlocked(x, z + sz)) return false;
+                    if (IsBlocked(x + sx, z) || IsBlocked(x, z + sz) ||
+                        (avoidForest && (IsForest(x + sx, z) || IsForest(x, z + sz)))) return false;
                 }
                 if (e2 > -dz)
                 {
