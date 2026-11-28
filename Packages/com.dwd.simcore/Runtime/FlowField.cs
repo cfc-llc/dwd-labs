@@ -491,5 +491,207 @@ namespace Dwd.SimCore
                 outMatched[i] = rawSlots[bestSlot];
             }
         }
+
+        private static readonly int[] InnerRingDegOffsets = { 0, 26, -26, 52, -52, 78, -78, 104, -104, 130, -130 };
+        private static readonly int[] OuterRingDegOffsets = { 42, -42, 68, -68, 92, -92, 116, -116, 140, -140, 165, -165, 18, -18 };
+        private static readonly int[] FallbackRingDegOffsets = { 0, 20, -20, 40, -40, 60, -60, 80, -80, 100, -100, 120, -120, 140, -140, 160, -160, 180 };
+
+        /// <summary>
+        /// Assigns curved concave crescent &amp; flanking encirclement firing slots around enemyAnchor.
+        /// Returns false if no unit in unitIds has a reachable path to enemyAnchor (caller should fall back).
+        /// </summary>
+        public bool AssignEncirclementSlots(
+            FixVec2 enemyAnchor,
+            TankState[] tanks,
+            int[] unitIds,
+            int count,
+            Fix32 innerRadius,
+            Fix32 outerRadius,
+            Fix32 minSlotSpacing,
+            int currentTick,
+            FixVec2[] outSlots,
+            byte[] outRoles,
+            out FixVec2 leftWingGoal,
+            out FixVec2 rightWingGoal)
+        {
+            leftWingGoal = enemyAnchor;
+            rightWingGoal = enemyAnchor;
+            if (count <= 0) return false;
+
+            int ex = grid.WorldToCellX(enemyAnchor.X);
+            int ez = grid.WorldToCellZ(enemyAnchor.Z);
+            if (!grid.InBounds(ex, ez) || grid.IsBlocked(ex, ez))
+                grid.FindNearestWalkableCell(ex, ez, 30, out ex, out ez);
+
+            FlowField ff = GetOrCompute(ex, ez, currentTick);
+            bool anyReachable = false;
+            Fix32 sumX = Fix32.Zero;
+            Fix32 sumZ = Fix32.Zero;
+            for (int i = 0; i < count; i++)
+            {
+                FixVec2 p = tanks[unitIds[i]].Pos;
+                sumX = sumX + p.X;
+                sumZ = sumZ + p.Z;
+                if (!anyReachable && ff.IsReachable(grid, p))
+                    anyReachable = true;
+            }
+
+            if (!anyReachable)
+            {
+                for (int i = 0; i < count; i++) outRoles[i] = 0;
+                return false;
+            }
+
+            FixVec2 friendlyCentroid = new FixVec2(sumX / count, sumZ / count);
+            FixVec2 approach = friendlyCentroid - enemyAnchor;
+            if (approach.LengthSqRaw() == 0) approach = new FixVec2(Fix32.One, Fix32.Zero);
+            Fix32 baseAngle = Fix32.Atan2(approach.Z, approach.X);
+            Fix32 degToRad = Fix32.Pi / 180;
+
+            var ringSpecs = new (Fix32 radius, int[] offsets)[]
+            {
+                (innerRadius, InnerRingDegOffsets),
+                (outerRadius, OuterRingDegOffsets),
+                (outerRadius + Fix32.FromInt(8), FallbackRingDegOffsets)
+            };
+
+            var accepted = new System.Collections.Generic.List<(FixVec2 pos, Fix32 relAngle, int ring)>(count);
+            Fix32 fallbackSpacing = Fix32.FromMilli(8500);
+
+            for (int pass = 0; pass < 2 && accepted.Count < count; pass++)
+            {
+                bool requireLoS = pass == 0;
+                Fix32 minSep = pass == 0 ? minSlotSpacing : fallbackSpacing;
+                long minSepSq = (long)minSep.Raw * minSep.Raw;
+
+                for (int r = 0; r < ringSpecs.Length && accepted.Count < count; r++)
+                {
+                    Fix32 rad = ringSpecs[r].radius;
+                    int[] offsets = ringSpecs[r].offsets;
+                    for (int o = 0; o < offsets.Length && accepted.Count < count; o++)
+                    {
+                        Fix32 relRad = degToRad * offsets[o];
+                        Fix32 worldAng = Fix32.NormalizeAngle(baseAngle + relRad);
+                        FixVec2 rawPos = enemyAnchor + FixVec2.FromDirAngle(worldAng) * rad;
+                        int cx = grid.WorldToCellX(rawPos.X);
+                        int cz = grid.WorldToCellZ(rawPos.Z);
+                        if (!grid.InBounds(cx, cz) || grid.IsBlocked(cx, cz))
+                        {
+                            if (!grid.FindNearestWalkableCell(cx, cz, 4, out cx, out cz))
+                                continue;
+                        }
+                        if (!grid.InBounds(cx, cz) || grid.IsBlocked(cx, cz)) continue;
+                        if (ff.IntegrationCost[cz * grid.Width + cx] == int.MaxValue) continue;
+
+                        FixVec2 slotPos = grid.CellCenterWorld(cx, cz);
+                        if (requireLoS && !grid.HasLineOfSight(slotPos, enemyAnchor)) continue;
+
+                        bool tooClose = false;
+                        for (int k = 0; k < accepted.Count; k++)
+                        {
+                            if (FixVec2.DistSqRaw(slotPos, accepted[k].pos) < minSepSq)
+                            {
+                                tooClose = true;
+                                break;
+                            }
+                        }
+                        if (tooClose) continue;
+
+                        FixVec2 fromAnchor = slotPos - enemyAnchor;
+                        Fix32 actualRel = fromAnchor.LengthSqRaw() > 0
+                            ? Fix32.DeltaAngle(baseAngle, Fix32.Atan2(fromAnchor.Z, fromAnchor.X))
+                            : relRad;
+                        accepted.Add((slotPos, actualRel, r));
+                    }
+                }
+            }
+
+            if (accepted.Count < count)
+            {
+                var padSlots = new FixVec2[count];
+                AssignGroupSlots(grid.CellCenterWorld(ex, ez), count, fallbackSpacing, currentTick, padSlots);
+                for (int p = 0; p < count && accepted.Count < count; p++)
+                {
+                    FixVec2 fromAnchor = padSlots[p] - enemyAnchor;
+                    Fix32 actualRel = fromAnchor.LengthSqRaw() > 0
+                        ? Fix32.DeltaAngle(baseAngle, Fix32.Atan2(fromAnchor.Z, fromAnchor.X))
+                        : Fix32.Zero;
+                    accepted.Add((padSlots[p], actualRel, 3));
+                }
+            }
+
+            // Sort both units and arc slots deterministically by signed angle relative to approach axis to avoid path crossings
+            var unitOrder = new System.Collections.Generic.List<(Fix32 relAngle, int uid, int idx)>(count);
+            for (int i = 0; i < count; i++)
+            {
+                FixVec2 toUnit = tanks[unitIds[i]].Pos - enemyAnchor;
+                Fix32 rel = toUnit.LengthSqRaw() > 0
+                    ? Fix32.DeltaAngle(baseAngle, Fix32.Atan2(toUnit.Z, toUnit.X))
+                    : Fix32.Zero;
+                unitOrder.Add((rel, unitIds[i], i));
+            }
+            unitOrder.Sort((a, b) =>
+            {
+                int cmp = a.relAngle.Raw.CompareTo(b.relAngle.Raw);
+                return cmp != 0 ? cmp : a.uid.CompareTo(b.uid);
+            });
+
+            accepted.Sort((a, b) =>
+            {
+                int cmp = a.relAngle.Raw.CompareTo(b.relAngle.Raw);
+                if (cmp != 0) return cmp;
+                cmp = a.ring.CompareTo(b.ring);
+                if (cmp != 0) return cmp;
+                cmp = a.pos.X.Raw.CompareTo(b.pos.X.Raw);
+                return cmp != 0 ? cmp : a.pos.Z.Raw.CompareTo(b.pos.Z.Raw);
+            });
+
+            Fix32 flankThresh = Fix32.FromMilli(420); // ~24 deg
+            Fix32 leftSumX = Fix32.Zero, leftSumZ = Fix32.Zero;
+            int leftCount = 0;
+            Fix32 rightSumX = Fix32.Zero, rightSumZ = Fix32.Zero;
+            int rightCount = 0;
+
+            for (int k = 0; k < count; k++)
+            {
+                int origIdx = unitOrder[k].idx;
+                var slot = accepted[k];
+                outSlots[origIdx] = slot.pos;
+                if (slot.relAngle > flankThresh)
+                {
+                    outRoles[origIdx] = 1; // LeftFlank
+                    leftSumX = leftSumX + slot.pos.X;
+                    leftSumZ = leftSumZ + slot.pos.Z;
+                    leftCount++;
+                }
+                else if (slot.relAngle < -flankThresh)
+                {
+                    outRoles[origIdx] = 2; // RightFlank
+                    rightSumX = rightSumX + slot.pos.X;
+                    rightSumZ = rightSumZ + slot.pos.Z;
+                    rightCount++;
+                }
+                else
+                {
+                    outRoles[origIdx] = 0; // Center
+                }
+            }
+
+            if (leftCount > 0)
+            {
+                int lx = grid.WorldToCellX(leftSumX / leftCount);
+                int lz = grid.WorldToCellZ(leftSumZ / leftCount);
+                if (grid.FindNearestWalkableCell(lx, lz, 10, out int wx, out int wz))
+                    leftWingGoal = grid.CellCenterWorld(wx, wz);
+            }
+            if (rightCount > 0)
+            {
+                int rx = grid.WorldToCellX(rightSumX / rightCount);
+                int rz = grid.WorldToCellZ(rightSumZ / rightCount);
+                if (grid.FindNearestWalkableCell(rx, rz, 10, out int wx, out int wz))
+                    rightWingGoal = grid.CellCenterWorld(wx, wz);
+            }
+            return true;
+        }
     }
 }

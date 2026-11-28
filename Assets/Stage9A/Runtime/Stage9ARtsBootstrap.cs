@@ -71,6 +71,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         public bool WasAlive = true;
         public Vector3 GroundPos;
         public Quaternion GroundTilt = Quaternion.identity;
+        public float PitchDeg;
+        public float PitchVel;
         public float LastTrackDist;
         public float DustCooldown;
     }
@@ -515,12 +517,26 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         tv.Root.transform.position = new Vector3(x, gy, z);
         tv.GroundPos = tv.Root.transform.position;
 
+        bool alive = curr.Alive != 0;
+        if (alive)
+        {
+            float prevSpd = ToFloat(prev.ForwardSpeed);
+            float currSpd = ToFloat(curr.ForwardSpeed);
+            float accel = Mathf.Clamp((currSpd - prevSpd) / FixedSimDt, -9f, 9f);
+            // LowPoly_Tank faces -Z locally: +X rot pitches nose up (squat on accel), -X dips nose down (braking)
+            float targetPitch = accel >= 0f ? Mathf.Clamp(accel * 0.50f, 0f, 2.5f) : Mathf.Clamp(accel * 0.55f, -4.0f, 0f);
+            tv.PitchDeg = frameDt > 0f ? Mathf.SmoothDamp(tv.PitchDeg, targetPitch, ref tv.PitchVel, 0.14f, 45f, frameDt) : targetPitch;
+        }
+        else
+        {
+            tv.PitchDeg = frameDt > 0f ? Mathf.SmoothDamp(tv.PitchDeg, 0f, ref tv.PitchVel, 0.18f, 30f, frameDt) : 0f;
+        }
+
         Quaternion tilt = Quaternion.FromToRotation(Vector3.up, gNormal);
         tv.GroundTilt = Quaternion.Slerp(tv.GroundTilt, tilt, frameDt > 0f ? Mathf.Clamp01(frameDt * 12f) : 1f);
-        tv.HullPivot.rotation = tv.GroundTilt * Quaternion.Euler(0f, hullYaw, 0f);
+        tv.HullPivot.rotation = tv.GroundTilt * Quaternion.Euler(0f, hullYaw, 0f) * Quaternion.Euler(tv.PitchDeg, 0f, 0f);
         tv.TurretPivot.localRotation = Quaternion.Euler(0f, Mathf.DeltaAngle(hullYaw, turretYaw), 0f);
 
-        bool alive = curr.Alive != 0;
         if (tv.WasAlive && !alive)
         {
             tv.WasAlive = false;

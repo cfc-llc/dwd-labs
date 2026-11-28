@@ -34,6 +34,7 @@ namespace Dwd.SimCore
         private readonly int[] queryBuffer = new int[256];
         private readonly FixVec2[] rawSlotBuffer = new FixVec2[128];
         private readonly FixVec2[] slotBuffer = new FixVec2[128];
+        private readonly byte[] roleBuffer = new byte[128];
         private readonly FixVec2[] preStepPos;
         private int nextCommandSeq = 1;
 
@@ -81,6 +82,7 @@ namespace Dwd.SimCore
                 Pos = pos,
                 Vel = FixVec2.Zero,
                 HullAngle = normAng,
+                HullAngVel = Fix32.Zero,
                 TurretAngle = normAng,
                 Hp = Config.TankMaxHp,
                 MaxHp = Config.TankMaxHp,
@@ -88,6 +90,10 @@ namespace Dwd.SimCore
                 OrderType = OrderType.None,
                 OrderTargetPos = pos,
                 AssignedGoalPos = pos,
+                FlowGoalPos = pos,
+                TacticalAnchor = pos,
+                HasTacticalAnchor = 0,
+                TacticalRole = 0,
                 HomePos = pos,
                 OrderTargetId = -1,
                 LastAttackerId = -1,
@@ -212,13 +218,31 @@ namespace Dwd.SimCore
                         Config.GroupSlotSpacing * (Fix32.Sqrt(Fix32.FromInt(validCount)) * Fix32.FromMilli(750) + Fix32.One));
 
                     OrderType assignedOrder = cmd.Type == CommandType.AttackMove ? OrderType.AttackMove : OrderType.Move;
-                    FlowFields.AssignGroupSlotsMatched(cmd.TargetPos, Tanks, queryBuffer, validCount, Config.GroupSlotSpacing, CurrentTick, rawSlotBuffer, slotBuffer);
+                    bool usedEncirclement = false;
+                    FixVec2 enemyAnchor = cmd.TargetPos;
+                    FixVec2 leftGoal = cmd.TargetPos;
+                    FixVec2 rightGoal = cmd.TargetPos;
+
+                    if (assignedOrder == OrderType.AttackMove && validCount >= 2 &&
+                        TryFindEnemyClusterNear(cmd.Team, cmd.TargetPos, Fix32.FromInt(65), out enemyAnchor))
+                    {
+                        usedEncirclement = FlowFields.AssignEncirclementSlots(
+                            enemyAnchor, Tanks, queryBuffer, validCount,
+                            Fix32.FromInt(36), Fix32.FromInt(43), Fix32.FromMilli(10500),
+                            CurrentTick, slotBuffer, roleBuffer, out leftGoal, out rightGoal);
+                    }
+
+                    if (!usedEncirclement)
+                    {
+                        FlowFields.AssignGroupSlotsMatched(cmd.TargetPos, Tanks, queryBuffer, validCount, Config.GroupSlotSpacing, CurrentTick, rawSlotBuffer, slotBuffer);
+                    }
+
                     for (int i = 0; i < validCount; i++)
                     {
                         int uid = queryBuffer[i];
                         ref TankState t = ref Tanks[uid];
                         t.OrderType = assignedOrder;
-                        t.OrderTargetPos = cmd.TargetPos;
+                        t.OrderTargetPos = usedEncirclement ? enemyAnchor : cmd.TargetPos;
                         t.AssignedGoalPos = slotBuffer[i];
                         t.HomePos = slotBuffer[i];
                         t.GroupSettleRadius = groupSettle;
@@ -229,23 +253,82 @@ namespace Dwd.SimCore
                         t.ProgressCheckTicks = 0;
                         t.LastProgressPos = t.Pos;
                         t.BestSlotDist = FixVec2.Distance(t.Pos, slotBuffer[i]);
+                        if (usedEncirclement)
+                        {
+                            byte role = roleBuffer[i];
+                            t.TacticalRole = role;
+                            t.TacticalAnchor = enemyAnchor;
+                            t.HasTacticalAnchor = 1;
+                            t.FlowGoalPos = enemyAnchor;
+                        }
+                        else
+                        {
+                            t.TacticalRole = 0;
+                            t.TacticalAnchor = cmd.TargetPos;
+                            t.HasTacticalAnchor = 0;
+                            t.FlowGoalPos = cmd.TargetPos;
+                        }
                     }
                 }
                 else if (cmd.Type == CommandType.AttackUnit)
                 {
                     int targetId = cmd.TargetUnitId;
                     if (targetId < 0 || targetId >= TankCount || Tanks[targetId].Alive == 0) continue;
+                    int validCount = 0;
                     for (int i = 0; i < cmd.UnitIds.Length; i++)
                     {
                         int uid = cmd.UnitIds[i];
-                        if (uid < 0 || uid >= TankCount || Tanks[uid].Alive == 0 || Tanks[uid].Team != cmd.Team) continue;
-                        if (Tanks[targetId].Team == cmd.Team) continue;
+                        if (uid >= 0 && uid < TankCount && Tanks[uid].Alive != 0 && Tanks[uid].Team == cmd.Team && Tanks[targetId].Team != cmd.Team)
+                        {
+                            if (validCount < slotBuffer.Length)
+                                queryBuffer[validCount++] = uid;
+                        }
+                    }
+                    if (validCount == 0) continue;
+
+                    FixVec2 targetPos = Tanks[targetId].Pos;
+                    FixVec2 enemyAnchor = targetPos;
+                    FixVec2 leftGoal = targetPos;
+                    FixVec2 rightGoal = targetPos;
+                    bool usedEncirclement = validCount >= 2 &&
+                        TryFindEnemyClusterNear(cmd.Team, targetPos, Fix32.FromInt(40), out enemyAnchor) &&
+                        FlowFields.AssignEncirclementSlots(
+                            enemyAnchor, Tanks, queryBuffer, validCount,
+                            Fix32.FromInt(36), Fix32.FromInt(43), Fix32.FromMilli(10500),
+                            CurrentTick, slotBuffer, roleBuffer, out leftGoal, out rightGoal);
+
+                    for (int i = 0; i < validCount; i++)
+                    {
+                        int uid = queryBuffer[i];
                         ref TankState t = ref Tanks[uid];
                         t.OrderType = OrderType.AttackUnit;
                         t.OrderTargetId = targetId;
                         t.LastAttackerId = -1;
                         t.Arrived = 0;
                         t.StuckTicks = 0;
+                        t.ProgressCheckTicks = 0;
+                        t.LastProgressPos = t.Pos;
+                        if (usedEncirclement)
+                        {
+                            byte role = roleBuffer[i];
+                            t.OrderTargetPos = enemyAnchor;
+                            t.AssignedGoalPos = slotBuffer[i];
+                            t.TacticalRole = role;
+                            t.TacticalAnchor = enemyAnchor;
+                            t.HasTacticalAnchor = 1;
+                            t.FlowGoalPos = enemyAnchor;
+                            t.BestSlotDist = FixVec2.Distance(t.Pos, slotBuffer[i]);
+                        }
+                        else
+                        {
+                            t.OrderTargetPos = targetPos;
+                            t.AssignedGoalPos = targetPos;
+                            t.FlowGoalPos = targetPos;
+                            t.TacticalAnchor = targetPos;
+                            t.HasTacticalAnchor = 0;
+                            t.TacticalRole = 0;
+                            t.BestSlotDist = FixVec2.Distance(t.Pos, targetPos);
+                        }
                     }
                 }
                 else if (cmd.Type == CommandType.Stop)
@@ -258,6 +341,10 @@ namespace Dwd.SimCore
                         t.OrderType = OrderType.None;
                         t.OrderTargetPos = t.Pos;
                         t.AssignedGoalPos = t.Pos;
+                        t.FlowGoalPos = t.Pos;
+                        t.TacticalAnchor = t.Pos;
+                        t.HasTacticalAnchor = 0;
+                        t.TacticalRole = 0;
                         t.HomePos = t.Pos;
                         t.OrderTargetId = -1;
                         t.LastAttackerId = -1;
@@ -270,15 +357,9 @@ namespace Dwd.SimCore
         private void UpdateTanks()
         {
             Fix32 dt = Config.TickDt;
-            Fix32 hullMaxTurn = Config.HullTurnRateRad * dt;
             Fix32 turretMaxTurn = Config.TurretTurnRateRad * dt;
             Fix32 directSwitchDist = Fix32.FromInt(14);
-            Fix32 aliveMinDist = Fix32.FromMilli(8800);
-            Fix32 comfortDist = Fix32.FromMilli(12500);
-            Fix32 sepRadius = Fix32.FromMilli(13500);
-            Fix32 wreckSep = Fix32.FromMilli(7200);
             Fix32 forestTurnScale = Fix32.FromMilli(800);
-            Fix32 yawDeadband = Fix32.FromMilli(52); // ~3 deg
 
             for (int i = 0; i < TankCount; i++)
             {
@@ -286,6 +367,7 @@ namespace Dwd.SimCore
                 if (t.Alive == 0)
                 {
                     t.Vel = FixVec2.Zero;
+                    t.HullAngVel = Fix32.Zero;
                     continue;
                 }
 
@@ -297,7 +379,7 @@ namespace Dwd.SimCore
 
                 if (t.OrderType == OrderType.Move)
                 {
-                    StepMoveOrderPathing(i, ref t, directSwitchDist, out wantsMove, out moveDir);
+                    StepMoveOrderPathing(i, ref t, directSwitchDist, out wantsMove, out moveDir, allowOrderCompletion: true);
                     fireTargetId = FindNearestVisibleEnemy(i, t.Pos, t.Team, Config.AttackRange);
                 }
                 else if (t.OrderType == OrderType.AttackMove)
@@ -306,10 +388,26 @@ namespace Dwd.SimCore
                     if (visibleEnemy >= 0)
                     {
                         fireTargetId = visibleEnemy;
+                        FixVec2 enemyPos = Tanks[visibleEnemy].Pos;
+                        Fix32 enemyDist = FixVec2.Distance(t.Pos, enemyPos);
+                        Fix32 distToSlot = FixVec2.Distance(t.Pos, t.AssignedGoalPos);
+                        bool crowded = IsAllyTooClose(i, t.Pos, t.Team, Fix32.FromMilli(10500)) ||
+                                       IsQueuedBehindAlly(i, t.Pos, enemyPos, t.Team);
+
+                        if (t.HasTacticalAnchor != 0 && distToSlot > Fix32.FromInt(6) && t.StuckTicks < 40 &&
+                            (crowded || t.TacticalRole != 0 || distToSlot > Fix32.FromInt(12)))
+                        {
+                            StepMoveOrderPathing(i, ref t, directSwitchDist, out wantsMove, out moveDir, allowOrderCompletion: false);
+                            EnforceStandoffFloor(i, enemyPos, enemyDist, t.TacticalRole, ref wantsMove, ref moveDir);
+                        }
+                        else if (crowded && enemyDist > Fix32.FromInt(31) && t.StuckTicks < 40)
+                        {
+                            ComputeUnqueuedFlankDir(i, t.Pos, enemyPos, t.Team, t.TacticalRole, out wantsMove, out moveDir);
+                        }
                     }
                     else
                     {
-                        StepMoveOrderPathing(i, ref t, directSwitchDist, out wantsMove, out moveDir);
+                        StepMoveOrderPathing(i, ref t, directSwitchDist, out wantsMove, out moveDir, allowOrderCompletion: true);
                     }
                 }
                 else if (t.OrderType == OrderType.AttackUnit)
@@ -319,6 +417,8 @@ namespace Dwd.SimCore
                     {
                         t.OrderType = OrderType.None;
                         t.OrderTargetId = -1;
+                        t.HasTacticalAnchor = 0;
+                        t.TacticalRole = 0;
                         t.HomePos = t.Pos;
                     }
                     else
@@ -329,6 +429,15 @@ namespace Dwd.SimCore
                         if (hasLoS)
                         {
                             fireTargetId = tid;
+                            Fix32 distToSlot = FixVec2.Distance(t.Pos, t.AssignedGoalPos);
+                            bool crowded = IsAllyTooClose(i, t.Pos, t.Team, Fix32.FromMilli(10500)) ||
+                                           IsQueuedBehindAlly(i, t.Pos, targetPos, t.Team);
+                            if (t.HasTacticalAnchor != 0 && dist > Fix32.FromInt(32) && distToSlot > Fix32.FromInt(8) &&
+                                t.StuckTicks < 40 && (crowded || t.TacticalRole != 0))
+                            {
+                                StepMoveOrderPathing(i, ref t, directSwitchDist, out wantsMove, out moveDir, allowOrderCompletion: false);
+                                EnforceStandoffFloor(i, targetPos, dist, t.TacticalRole, ref wantsMove, ref moveDir);
+                            }
                         }
                         else
                         {
@@ -348,19 +457,26 @@ namespace Dwd.SimCore
 
                             if (shouldMove)
                             {
-                                wantsMove = true;
-                                if (dist <= directSwitchDist && Map.HasClearWalkLine(t.Pos, targetPos))
+                                if (t.HasTacticalAnchor != 0 && primaryReachable)
                                 {
-                                    moveDir = (targetPos - t.Pos).Normalized();
+                                    StepMoveOrderPathing(i, ref t, directSwitchDist, out wantsMove, out moveDir, allowOrderCompletion: false);
                                 }
                                 else
                                 {
-                                    moveDir = ff.SampleDirection(Map, t.Pos);
-                                    if (moveDir.LengthSqRaw() == 0 && !(Map.WorldToCellX(t.Pos.X) == ff.GoalX && Map.WorldToCellZ(t.Pos.Z) == ff.GoalZ))
-                                        moveDir = FlowFields.GetOrComputeStaticOnly(gx, gz, CurrentTick).SampleDirection(Map, t.Pos);
+                                    wantsMove = true;
+                                    if (dist <= directSwitchDist && Map.HasClearWalkLine(t.Pos, targetPos))
+                                    {
+                                        moveDir = (targetPos - t.Pos).Normalized();
+                                    }
+                                    else
+                                    {
+                                        moveDir = ff.SampleDirection(Map, t.Pos);
+                                        if (moveDir.LengthSqRaw() == 0 && !(Map.WorldToCellX(t.Pos.X) == ff.GoalX && Map.WorldToCellZ(t.Pos.Z) == ff.GoalZ))
+                                            moveDir = FlowFields.GetOrComputeStaticOnly(gx, gz, CurrentTick).SampleDirection(Map, t.Pos);
+                                    }
+                                    if (moveDir.LengthSqRaw() == 0)
+                                        moveDir = (targetPos - t.Pos).Normalized();
                                 }
-                                if (moveDir.LengthSqRaw() == 0)
-                                    moveDir = (targetPos - t.Pos).Normalized();
                             }
                         }
                     }
@@ -393,123 +509,7 @@ namespace Dwd.SimCore
                     }
                 }
 
-                bool inForest = Map.IsForestWorld(t.Pos);
-                Fix32 terrainSpeedScale = inForest ? Config.ForestSpeedMultiplier : Fix32.One;
-                Fix32 effTurnMax = inForest ? (hullMaxTurn * forestTurnScale) : hullMaxTurn;
-                Fix32 maxAllowedSpeed = Config.TankSpeed * terrainSpeedScale;
-
-                // Steering + local separation while moving (non-holonomic track drive)
-                if (wantsMove && moveDir.LengthSqRaw() > 0)
-                {
-                    FixVec2 hullFwd = FixVec2.FromDirAngle(t.HullAngle);
-                    FixVec2 sepForce = FixVec2.Zero;
-                    Fix32 yieldSpeedCap = maxAllowedSpeed;
-                    int nCount = Spatial.QueryRadius(t.Pos, sepRadius, Tanks, queryBuffer, queryBuffer.Length);
-                    for (int k = 0; k < nCount; k++)
-                    {
-                        int otherId = queryBuffer[k];
-                        if (otherId == i) continue;
-                        FixVec2 diff = t.Pos - Tanks[otherId].Pos;
-                        Fix32 d = diff.Length();
-                        if (Tanks[otherId].Alive == 0)
-                        {
-                            if (d > Fix32.Epsilon && d < wreckSep)
-                            {
-                                Fix32 w = (wreckSep - d) / wreckSep;
-                                Fix32 w2 = w * w;
-                                FixVec2 away = diff.Normalized();
-                                FixVec2 t1 = new FixVec2(-away.Z, away.X);
-                                FixVec2 t2 = new FixVec2(away.Z, -away.X);
-                                FixVec2 tangent = FixVec2.Dot(t1, moveDir) >= Fix32.Zero ? t1 : t2;
-                                sepForce = sepForce + away * (w2 * Fix32.FromMilli(1600)) + tangent * (w * Fix32.FromMilli(900));
-                            }
-                        }
-                        else if (d > Fix32.Epsilon && d < comfortDist)
-                        {
-                            FixVec2 away = diff.Normalized();
-                            FixVec2 toOther = -away;
-                            Fix32 aheadDot = FixVec2.Dot(hullFwd, toOther);
-                            FixVec2 otherFwd = FixVec2.FromDirAngle(Tanks[otherId].HullAngle);
-                            Fix32 headingDot = FixVec2.Dot(hullFwd, otherFwd);
-                            bool otherMoving = Tanks[otherId].Vel.LengthSqRaw() > 0;
-                            bool sameDirAlly = Tanks[otherId].Team == t.Team && headingDot > Fix32.FromMilli(450) && otherMoving;
-
-                            Fix32 yieldRange = Fix32.FromMilli(11200);
-                            if (aheadDot > Fix32.FromMilli(780))
-                            {
-                                Fix32 gapFrac = Fix32.Clamp((d - aliveMinDist) / (comfortDist - aliveMinDist), Fix32.Zero, Fix32.One);
-                                if (sameDirAlly && d < yieldRange)
-                                {
-                                    Fix32 otherSpd = Tanks[otherId].Vel.Length();
-                                    Fix32 matchSpd = d <= aliveMinDist ? (otherSpd * Fix32.FromMilli(850)) : otherSpd;
-                                    Fix32 cap = matchSpd + (maxAllowedSpeed - matchSpd) * gapFrac;
-                                    if (cap < yieldSpeedCap) yieldSpeedCap = Fix32.Max(Fix32.Zero, cap);
-                                }
-                                else if (!sameDirAlly && d < Fix32.FromMilli(10200))
-                                {
-                                    Fix32 cap = maxAllowedSpeed * (Fix32.FromMilli(650) + gapFrac * Fix32.FromMilli(350));
-                                    if (cap < yieldSpeedCap) yieldSpeedCap = cap;
-                                }
-                            }
-
-                            Fix32 w = (comfortDist - d) / comfortDist;
-                            Fix32 w2 = w * w;
-                            if (sameDirAlly && aheadDot > Fix32.FromMilli(780))
-                            {
-                                sepForce = sepForce + away * (w2 * Fix32.FromMilli(450));
-                            }
-                            else
-                            {
-                                sepForce = sepForce + away * (w2 * Fix32.FromMilli(1450));
-                            }
-
-                            if (headingDot < -Fix32.FromMilli(250) && aheadDot > Fix32.Zero)
-                            {
-                                FixVec2 passRight = new FixVec2(away.Z, -away.X);
-                                sepForce = sepForce + passRight * (w * Fix32.FromMilli(750));
-                            }
-                            else if (!sameDirAlly && !otherMoving && aheadDot > Fix32.FromMilli(650))
-                            {
-                                Fix32 cross = hullFwd.X * toOther.Z - hullFwd.Z * toOther.X;
-                                FixVec2 sideDir = cross >= Fix32.Zero
-                                    ? new FixVec2(hullFwd.Z, -hullFwd.X)
-                                    : new FixVec2(-hullFwd.Z, hullFwd.X);
-                                sepForce = sepForce + sideDir * (w * Fix32.FromMilli(850));
-                            }
-                        }
-                    }
-
-                    Fix32 maxSepMag = Fix32.FromMilli(1150);
-                    if (sepForce.LengthSqRaw() > (long)maxSepMag.Raw * maxSepMag.Raw)
-                        sepForce = sepForce.Normalized() * maxSepMag;
-
-                    FixVec2 combined = moveDir + sepForce;
-                    FixVec2 steerDir = combined.LengthSqRaw() > 0 ? combined.Normalized() : moveDir;
-                    Fix32 targetYaw = Fix32.Atan2(steerDir.Z, steerDir.X);
-                    if (Fix32.Abs(Fix32.DeltaAngle(t.HullAngle, targetYaw)) > yawDeadband)
-                        t.HullAngle = Fix32.MoveTowardsAngle(t.HullAngle, targetYaw, effTurnMax);
-
-                    hullFwd = FixVec2.FromDirAngle(t.HullAngle);
-                    Fix32 align = FixVec2.Dot(hullFwd, steerDir);
-                    Fix32 speedScale = align >= Fix32.FromMilli(500)
-                        ? align
-                        : (align >= Fix32.FromMilli(300) ? (align - Fix32.FromMilli(300)) * 2 : Fix32.Zero);
-                    Fix32 desiredSpeed = Fix32.Min(yieldSpeedCap, maxAllowedSpeed * speedScale);
-                    Fix32 curFwdSpeed = Fix32.Max(Fix32.Zero, FixVec2.Dot(t.Vel, hullFwd));
-                    Fix32 nextSpeed = MoveTowardsFix(curFwdSpeed, desiredSpeed, Config.TankAccel * dt);
-                    t.Vel = hullFwd * nextSpeed;
-                }
-                else
-                {
-                    FixVec2 hullFwd = FixVec2.FromDirAngle(t.HullAngle);
-                    Fix32 curFwdSpeed = Fix32.Max(Fix32.Zero, FixVec2.Dot(t.Vel, hullFwd));
-                    Fix32 nextSpeed = MoveTowardsFix(curFwdSpeed, Fix32.Zero, Config.TankAccel * 2 * dt);
-                    t.Vel = hullFwd * nextSpeed;
-                }
-
-                FixVec2 stepMove = t.Vel * dt;
-                t.Pos = t.Pos + stepMove;
-                t.TrackDist = t.TrackDist + stepMove.Length();
+                ApplyHullSteeringAndDrive(i, ref t, wantsMove, moveDir, fireTargetId, dt, forestTurnScale);
 
                 // Turret tracking & firing
                 if (fireTargetId >= 0)
@@ -532,7 +532,193 @@ namespace Dwd.SimCore
             }
         }
 
-        private void StepMoveOrderPathing(int selfId, ref TankState t, Fix32 directSwitchDist, out bool wantsMove, out FixVec2 moveDir)
+        private void ApplyHullSteeringAndDrive(int selfId, ref TankState t, bool wantsMove, FixVec2 moveDir, int fireTargetId, Fix32 dt, Fix32 forestTurnScale)
+        {
+            Fix32 comfortDist = Fix32.FromMilli(14500);
+            Fix32 sepRadius = Fix32.FromMilli(15500);
+            Fix32 wreckSep = Fix32.FromMilli(5800);
+            Fix32 yawDeadband = Fix32.FromMilli(35); // ~2 deg
+
+            bool inForest = Map.IsForestWorld(t.Pos);
+            Fix32 terrainSpeedScale = inForest ? Config.ForestSpeedMultiplier : Fix32.One;
+            Fix32 effTurnRate = inForest ? (Config.HullTurnRateRad * forestTurnScale) : Config.HullTurnRateRad;
+            Fix32 effTurnAccel = inForest ? (Config.HullTurnAccelRad * forestTurnScale) : Config.HullTurnAccelRad;
+            Fix32 maxAllowedSpeed = Config.TankSpeed * terrainSpeedScale;
+
+            if (wantsMove && moveDir.LengthSqRaw() > 0)
+            {
+                FixVec2 hullFwd = FixVec2.FromDirAngle(t.HullAngle);
+                FixVec2 refDir = moveDir.Normalized();
+                FixVec2 sepForce = FixVec2.Zero;
+                Fix32 yieldSpeedCap = maxAllowedSpeed;
+                int nCount = Spatial.QueryRadius(t.Pos, sepRadius, Tanks, queryBuffer, queryBuffer.Length);
+                for (int k = 0; k < nCount; k++)
+                {
+                    int otherId = queryBuffer[k];
+                    if (otherId == selfId) continue;
+                    FixVec2 diff = t.Pos - Tanks[otherId].Pos;
+                    Fix32 d = diff.Length();
+                    if (Tanks[otherId].Alive == 0)
+                    {
+                        if (d > Fix32.Epsilon && d < wreckSep)
+                        {
+                            Fix32 w = (wreckSep - d) / wreckSep;
+                            Fix32 w2 = w * w;
+                            FixVec2 away = diff.Normalized();
+                            FixVec2 t1 = new FixVec2(-away.Z, away.X);
+                            FixVec2 t2 = new FixVec2(away.Z, -away.X);
+                            FixVec2 tangent = FixVec2.Dot(t1, refDir) >= Fix32.Zero ? t1 : t2;
+                            sepForce = sepForce + away * (w2 * Fix32.FromMilli(900)) + tangent * (w * Fix32.FromMilli(1100));
+                        }
+                    }
+                    else if (d > Fix32.Epsilon && d < comfortDist)
+                    {
+                        FixVec2 away = diff.Normalized();
+                        FixVec2 toOther = -away;
+                        Fix32 aheadDot = FixVec2.Dot(refDir, toOther);
+                        FixVec2 otherFwd = FixVec2.FromDirAngle(Tanks[otherId].HullAngle);
+                        Fix32 headingDot = FixVec2.Dot(refDir, otherFwd);
+                        Fix32 otherSpd = Tanks[otherId].Vel.Length();
+                        bool otherMoving = otherSpd > Fix32.FromMilli(500);
+                        bool sameDirAlly = Tanks[otherId].Team == t.Team && headingDot > Fix32.FromMilli(450) && otherMoving;
+
+                        Fix32 noseAheadDot = FixVec2.Dot(hullFwd, toOther);
+                        if (noseAheadDot > Fix32.FromMilli(850) && d < Fix32.FromMilli(8800))
+                        {
+                            if (sameDirAlly)
+                            {
+                                Fix32 matchSpd = d <= Fix32.FromMilli(6200) ? (otherSpd * Fix32.FromMilli(800)) : otherSpd;
+                                Fix32 gapFrac = Fix32.Clamp((d - Fix32.FromMilli(6200)) / Fix32.FromMilli(2600), Fix32.Zero, Fix32.One);
+                                Fix32 cap = matchSpd + (maxAllowedSpeed - matchSpd) * gapFrac;
+                                if (cap < yieldSpeedCap) yieldSpeedCap = Fix32.Max(Fix32.Zero, cap);
+                            }
+                            else if (d < Fix32.FromMilli(8200))
+                            {
+                                Fix32 gapFrac = Fix32.Clamp((d - Fix32.FromMilli(5800)) / Fix32.FromMilli(2400), Fix32.Zero, Fix32.One);
+                                Fix32 cap = Fix32.FromMilli(1400) + (maxAllowedSpeed - Fix32.FromMilli(1400)) * gapFrac;
+                                if (cap < yieldSpeedCap) yieldSpeedCap = cap;
+                            }
+                        }
+
+                        Fix32 w = (comfortDist - d) / comfortDist;
+                        Fix32 w2 = w * w;
+                        if (sameDirAlly && aheadDot > Fix32.FromMilli(680))
+                        {
+                            sepForce = sepForce + away * (w2 * Fix32.FromMilli(850));
+                        }
+                        else
+                        {
+                            sepForce = sepForce + away * (w2 * Fix32.FromMilli(1650));
+                        }
+
+                        if (headingDot < -Fix32.FromMilli(250) && aheadDot > Fix32.Zero)
+                        {
+                            FixVec2 passRight = new FixVec2(away.Z, -away.X);
+                            sepForce = sepForce + passRight * (w * Fix32.FromMilli(850));
+                        }
+                        else if (aheadDot > Fix32.FromMilli(550) && d < Fix32.FromMilli(13500) &&
+                                 (!otherMoving || (Tanks[otherId].Team == t.Team && otherSpd < (maxAllowedSpeed * Fix32.FromMilli(850)))))
+                        {
+                            // Compute overtake side relative to goal refDir (not rotating hullFwd!) to eliminate steering feedback oscillation
+                            FixVec2 sideDir;
+                            if (t.TacticalRole == 1)
+                                sideDir = new FixVec2(refDir.Z, -refDir.X);
+                            else if (t.TacticalRole == 2)
+                                sideDir = new FixVec2(-refDir.Z, refDir.X);
+                            else
+                            {
+                                Fix32 cross = refDir.X * toOther.Z - refDir.Z * toOther.X;
+                                if (Fix32.Abs(cross) < Fix32.FromMilli(80))
+                                    sideDir = (otherId < selfId) ? new FixVec2(refDir.Z, -refDir.X) : new FixVec2(-refDir.Z, refDir.X);
+                                else
+                                    sideDir = cross >= Fix32.Zero
+                                        ? new FixVec2(refDir.Z, -refDir.X)
+                                        : new FixVec2(-refDir.Z, refDir.X);
+                            }
+                            sepForce = sepForce + sideDir * (w * Fix32.FromMilli(1050));
+                        }
+                    }
+                }
+
+                // Wall lookahead steer so hulls turn smoothly clear of cliff corners rather than scraping sideways
+                Fix32 probeDist = Fix32.FromMilli(4800);
+                Fix32 probeAngle = Fix32.FromMilli(524); // ~30 deg
+                FixVec2 leftProbe = t.Pos + FixVec2.FromDirAngle(t.HullAngle + probeAngle) * probeDist;
+                FixVec2 rightProbe = t.Pos + FixVec2.FromDirAngle(t.HullAngle - probeAngle) * probeDist;
+                bool leftWall = Map.IsRawStaticBlocked(Map.WorldToCellX(leftProbe.X), Map.WorldToCellZ(leftProbe.Z));
+                bool rightWall = Map.IsRawStaticBlocked(Map.WorldToCellX(rightProbe.X), Map.WorldToCellZ(rightProbe.Z));
+                if (leftWall != rightWall)
+                {
+                    FixVec2 hullRight = new FixVec2(hullFwd.Z, -hullFwd.X);
+                    sepForce = sepForce + (leftWall ? hullRight : -hullRight) * Fix32.FromMilli(650);
+                }
+
+                Fix32 backComp = FixVec2.Dot(sepForce, refDir);
+                Fix32 maxBack = -Fix32.FromMilli(550);
+                if (backComp < maxBack)
+                {
+                    sepForce = sepForce - refDir * (backComp - maxBack);
+                }
+
+                Fix32 maxSepMag = Fix32.FromMilli(1200);
+                if (sepForce.LengthSqRaw() > (long)maxSepMag.Raw * maxSepMag.Raw)
+                    sepForce = sepForce.Normalized() * maxSepMag;
+
+                FixVec2 combined = moveDir + sepForce;
+                FixVec2 steerDir = combined.LengthSqRaw() > 0 ? combined.Normalized() : moveDir;
+                Fix32 targetYaw = Fix32.Atan2(steerDir.Z, steerDir.X);
+                Fix32 angErr = Fix32.DeltaAngle(t.HullAngle, targetYaw);
+                Fix32 desiredAngVel = Fix32.Zero;
+                Fix32 absAngErr = Fix32.Abs(angErr);
+                if (absAngErr > yawDeadband)
+                {
+                    Fix32 brakeAngVel = Fix32.Sqrt(effTurnAccel * 2 * absAngErr);
+                    Fix32 mag = Fix32.Min(effTurnRate, brakeAngVel);
+                    desiredAngVel = angErr.Raw >= 0 ? mag : -mag;
+                }
+                t.HullAngVel = MoveTowardsFix(t.HullAngVel, desiredAngVel, effTurnAccel * dt);
+                t.HullAngle = Fix32.NormalizeAngle(t.HullAngle + t.HullAngVel * dt);
+
+                hullFwd = FixVec2.FromDirAngle(t.HullAngle);
+                Fix32 align = FixVec2.Dot(hullFwd, steerDir);
+                Fix32 speedScale = align >= Fix32.FromMilli(500)
+                    ? align
+                    : (align >= Fix32.FromMilli(250) ? (align - Fix32.FromMilli(250)) * 2 : Fix32.Zero);
+                Fix32 desiredSpeed = Fix32.Min(yieldSpeedCap, maxAllowedSpeed * speedScale);
+
+                if (t.OrderType == OrderType.Move || (t.OrderType == OrderType.AttackMove && fireTargetId < 0))
+                {
+                    Fix32 distToSlot = FixVec2.Distance(t.Pos, t.AssignedGoalPos);
+                    if (distToSlot < Fix32.FromInt(10))
+                    {
+                        Fix32 brakeDist = Fix32.Max(Fix32.Zero, distToSlot - Fix32.FromMilli(400));
+                        Fix32 arrivalCap = Fix32.Sqrt(Config.TankDecel * 2 * brakeDist);
+                        Fix32 minCreep = Fix32.FromMilli(1200);
+                        desiredSpeed = Fix32.Min(desiredSpeed, Fix32.Max(minCreep, arrivalCap));
+                    }
+                }
+
+                Fix32 curFwdSpeed = Fix32.Max(Fix32.Zero, FixVec2.Dot(t.Vel, hullFwd));
+                Fix32 rate = desiredSpeed > curFwdSpeed ? Config.TankAccel : Config.TankDecel;
+                Fix32 nextSpeed = MoveTowardsFix(curFwdSpeed, desiredSpeed, rate * dt);
+                t.Vel = hullFwd * nextSpeed;
+            }
+            else
+            {
+                t.HullAngVel = MoveTowardsFix(t.HullAngVel, Fix32.Zero, (effTurnAccel * 3) / 2 * dt);
+                t.HullAngle = Fix32.NormalizeAngle(t.HullAngle + t.HullAngVel * dt);
+                FixVec2 hullFwd = FixVec2.FromDirAngle(t.HullAngle);
+                Fix32 curFwdSpeed = Fix32.Max(Fix32.Zero, FixVec2.Dot(t.Vel, hullFwd));
+                Fix32 nextSpeed = MoveTowardsFix(curFwdSpeed, Fix32.Zero, Config.TankDecel * dt);
+                t.Vel = hullFwd * nextSpeed;
+            }
+
+            FixVec2 stepMove = t.Vel * dt;
+            t.Pos = t.Pos + stepMove;
+            t.TrackDist = t.TrackDist + stepMove.Length();
+        }
+
+        private void StepMoveOrderPathing(int selfId, ref TankState t, Fix32 directSwitchDist, out bool wantsMove, out FixVec2 moveDir, bool allowOrderCompletion = true)
         {
             wantsMove = false;
             moveDir = FixVec2.Zero;
@@ -541,12 +727,16 @@ namespace Dwd.SimCore
             Fix32 settleRad = t.GroupSettleRadius.Raw > 0 ? t.GroupSettleRadius : Fix32.FromInt(20);
             if (distToSlot <= Config.ArrivalRadius)
             {
-                t.OrderType = OrderType.None;
-                t.HomePos = t.Pos;
-                t.Arrived = 1;
+                if (allowOrderCompletion)
+                {
+                    t.OrderType = OrderType.None;
+                    t.HomePos = t.Pos;
+                    t.Arrived = 1;
+                }
                 return;
             }
-            if (distToSlot <= Fix32.FromMilli(9600) && IsBlockedBySettledAlly(selfId, t.Pos, t.AssignedGoalPos, distToSlot))
+            if (allowOrderCompletion && t.OrderType == OrderType.Move && distToSlot <= Fix32.FromMilli(9600) &&
+                IsBlockedBySettledAlly(selfId, t.Pos, t.AssignedGoalPos, distToSlot))
             {
                 t.OrderType = OrderType.None;
                 t.HomePos = t.Pos;
@@ -568,14 +758,15 @@ namespace Dwd.SimCore
                 t.ProgressCheckTicks = 0;
 
                 Fix32 distToOrder = FixVec2.Distance(t.Pos, t.OrderTargetPos);
+                Fix32 outerLimit = Fix32.Min(settleRad + Fix32.FromInt(12), Fix32.FromInt(58));
                 bool coreNear = distToSlot <= Fix32.FromInt(24) || distToOrder <= Fix32.FromInt(24);
                 bool midNear = !coreNear && distToOrder <= settleRad && HasSettledAllyNear(selfId, t.Pos, Fix32.FromInt(18));
-                bool outerQueue = !coreNear && !midNear && distToOrder <= settleRad + Fix32.FromInt(20) && HasSettledAllyNear(selfId, t.Pos, Fix32.FromInt(18));
+                bool outerQueue = !coreNear && !midNear && distToOrder <= outerLimit && HasSettledAllyNear(selfId, t.Pos, Fix32.FromInt(18));
                 if ((!improvedBest || moved < Fix32.Half) && (coreNear || midNear || outerQueue))
                 {
                     t.StuckTicks += 20;
-                    int stuckLimit = coreNear ? 40 : (midNear ? 60 : 100);
-                    if (t.StuckTicks >= stuckLimit)
+                    int stuckLimit = coreNear ? 60 : (midNear ? 80 : 120);
+                    if (allowOrderCompletion && t.StuckTicks >= stuckLimit)
                     {
                         t.OrderType = OrderType.None;
                         t.HomePos = t.Pos;
@@ -590,7 +781,7 @@ namespace Dwd.SimCore
             }
 
             wantsMove = true;
-            Fix32 slotDirectDist = Fix32.FromInt(45);
+            Fix32 slotDirectDist = Fix32.FromInt(65);
             if ((distToSlot <= slotDirectDist && Map.HasClearWalkLine(t.Pos, t.AssignedGoalPos)) ||
                 Map.HasClearWalkLine(t.Pos, t.AssignedGoalPos, avoidForest: true))
             {
@@ -598,15 +789,164 @@ namespace Dwd.SimCore
             }
             else
             {
-                int gx = Map.WorldToCellX(t.OrderTargetPos.X);
-                int gz = Map.WorldToCellZ(t.OrderTargetPos.Z);
+                FixVec2 flowGoal = t.FlowGoalPos.LengthSqRaw() > 0 ? t.FlowGoalPos : t.OrderTargetPos;
+                int gx = Map.WorldToCellX(flowGoal.X);
+                int gz = Map.WorldToCellZ(flowGoal.Z);
                 FlowField ff = FlowFields.GetOrCompute(gx, gz, CurrentTick);
                 moveDir = ff.SampleDirection(Map, t.Pos);
                 if (moveDir.LengthSqRaw() == 0 && !(Map.WorldToCellX(t.Pos.X) == ff.GoalX && Map.WorldToCellZ(t.Pos.Z) == ff.GoalZ))
                     moveDir = FlowFields.GetOrComputeStaticOnly(gx, gz, CurrentTick).SampleDirection(Map, t.Pos);
+                if (t.HasTacticalAnchor != 0 && t.TacticalRole != 0 && moveDir.LengthSqRaw() > 0)
+                {
+                    FixVec2 flankSide = t.TacticalRole == 1
+                        ? new FixVec2(moveDir.Z, -moveDir.X)
+                        : new FixVec2(-moveDir.Z, moveDir.X);
+                    FixVec2 biased = (moveDir + flankSide * Fix32.FromMilli(480)).Normalized();
+                    FixVec2 probe = t.Pos + biased * Fix32.FromInt(6);
+                    if (!Map.IsBlocked(Map.WorldToCellX(probe.X), Map.WorldToCellZ(probe.Z)))
+                        moveDir = biased;
+                }
                 if (moveDir.LengthSqRaw() == 0)
                     moveDir = (t.AssignedGoalPos - t.Pos).Normalized();
             }
+        }
+
+        private void EnforceStandoffFloor(int selfId, FixVec2 enemyPos, Fix32 enemyDist, byte tacticalRole, ref bool wantsMove, ref FixVec2 moveDir)
+        {
+            if (!wantsMove || enemyDist > Fix32.FromInt(32)) return;
+            FixVec2 toEnemy = enemyPos - Tanks[selfId].Pos;
+            FixVec2 toEnemyDir = toEnemy.LengthSqRaw() > 0 ? toEnemy.Normalized() : FixVec2.Zero;
+            Fix32 inward = FixVec2.Dot(moveDir, toEnemyDir);
+            if (inward <= Fix32.FromMilli(150)) return;
+
+            if (enemyDist <= Fix32.FromInt(29))
+            {
+                wantsMove = false;
+                return;
+            }
+
+            FixVec2 tangent = ComputeTangentialDir(toEnemyDir, tacticalRole, selfId);
+            moveDir = tangent;
+        }
+
+        private void ComputeUnqueuedFlankDir(int selfId, FixVec2 pos, FixVec2 enemyPos, Team team, byte tacticalRole, out bool wantsMove, out FixVec2 moveDir)
+        {
+            FixVec2 toEnemy = enemyPos - pos;
+            FixVec2 toEnemyDir = toEnemy.LengthSqRaw() > 0 ? toEnemy.Normalized() : new FixVec2(Fix32.One, Fix32.Zero);
+            FixVec2 ccw = new FixVec2(-toEnemyDir.Z, toEnemyDir.X);
+            FixVec2 cw = new FixVec2(toEnemyDir.Z, -toEnemyDir.X);
+
+            FixVec2 chosen;
+            if (tacticalRole == 1)
+                chosen = cw;
+            else if (tacticalRole == 2)
+                chosen = ccw;
+            else
+            {
+                // Pick the tangential flank direction leading away from the nearest crowding teammate
+                FixVec2 crowdOffset = FixVec2.Zero;
+                int count = Spatial.QueryRadius(pos, Fix32.FromInt(12), Tanks, queryBuffer, queryBuffer.Length);
+                for (int k = 0; k < count; k++)
+                {
+                    int otherId = queryBuffer[k];
+                    if (otherId == selfId || Tanks[otherId].Alive == 0 || Tanks[otherId].Team != team) continue;
+                    crowdOffset = crowdOffset + (Tanks[otherId].Pos - pos);
+                }
+                if (crowdOffset.LengthSqRaw() > 0)
+                    chosen = FixVec2.Dot(crowdOffset, ccw) <= Fix32.Zero ? ccw : cw;
+                else
+                    chosen = (selfId % 2 == 0) ? ccw : cw;
+            }
+
+            FixVec2 probeFwd = pos + chosen * Fix32.FromInt(5);
+            FixVec2 probeBack = pos - chosen * Fix32.FromInt(5);
+            if (!Map.IsBlocked(Map.WorldToCellX(probeFwd.X), Map.WorldToCellZ(probeFwd.Z)))
+            {
+                wantsMove = true;
+                moveDir = chosen;
+            }
+            else if (!Map.IsBlocked(Map.WorldToCellX(probeBack.X), Map.WorldToCellZ(probeBack.Z)))
+            {
+                wantsMove = true;
+                moveDir = -chosen;
+            }
+            else
+            {
+                wantsMove = false;
+                moveDir = FixVec2.Zero;
+            }
+        }
+
+        private static FixVec2 ComputeTangentialDir(FixVec2 toEnemyDir, byte tacticalRole, int selfId)
+        {
+            FixVec2 ccw = new FixVec2(-toEnemyDir.Z, toEnemyDir.X);
+            FixVec2 cw = new FixVec2(toEnemyDir.Z, -toEnemyDir.X);
+            if (tacticalRole == 1) return cw;
+            if (tacticalRole == 2) return ccw;
+            return (selfId % 2 == 0) ? ccw : cw;
+        }
+
+        private bool TryFindEnemyClusterNear(Team friendlyTeam, FixVec2 center, Fix32 radius, out FixVec2 anchor)
+        {
+            long rSq = (long)radius.Raw * radius.Raw;
+            Fix32 sumX = Fix32.Zero;
+            Fix32 sumZ = Fix32.Zero;
+            int count = 0;
+            for (int j = 0; j < TankCount; j++)
+            {
+                if (Tanks[j].Alive == 0 || Tanks[j].Team == friendlyTeam) continue;
+                if (FixVec2.DistSqRaw(Tanks[j].Pos, center) <= rSq)
+                {
+                    sumX = sumX + Tanks[j].Pos.X;
+                    sumZ = sumZ + Tanks[j].Pos.Z;
+                    count++;
+                }
+            }
+            if (count == 0)
+            {
+                anchor = center;
+                return false;
+            }
+            anchor = new FixVec2(sumX / count, sumZ / count);
+            return true;
+        }
+
+        private bool IsAllyTooClose(int selfId, FixVec2 pos, Team team, Fix32 radius)
+        {
+            int count = Spatial.QueryRadius(pos, radius, Tanks, queryBuffer, queryBuffer.Length);
+            for (int k = 0; k < count; k++)
+            {
+                int otherId = queryBuffer[k];
+                if (otherId == selfId) continue;
+                ref readonly TankState other = ref Tanks[otherId];
+                if (other.Alive != 0 && other.Team == team)
+                    return true;
+            }
+            return false;
+        }
+
+        private bool IsQueuedBehindAlly(int selfId, FixVec2 pos, FixVec2 enemyPos, Team team)
+        {
+            FixVec2 toEnemy = enemyPos - pos;
+            Fix32 enemyDist = toEnemy.Length();
+            if (enemyDist <= Fix32.FromInt(4)) return false;
+            FixVec2 toEnemyDir = toEnemy / enemyDist;
+            Fix32 checkR = Fix32.FromInt(16);
+            Fix32 coneDot = Fix32.FromMilli(720);
+            int count = Spatial.QueryRadius(pos, checkR, Tanks, queryBuffer, queryBuffer.Length);
+            for (int k = 0; k < count; k++)
+            {
+                int otherId = queryBuffer[k];
+                if (otherId == selfId) continue;
+                ref readonly TankState other = ref Tanks[otherId];
+                if (other.Alive == 0 || other.Team != team) continue;
+                FixVec2 toAlly = other.Pos - pos;
+                Fix32 dAlly = toAlly.Length();
+                if (dAlly <= Fix32.Epsilon || dAlly >= enemyDist - Fix32.FromInt(2)) continue;
+                if (FixVec2.Dot(toAlly / dAlly, toEnemyDir) > coneDot)
+                    return true;
+            }
+            return false;
         }
 
         public bool IssueAutoBattleOrders(Team team, out FixVec2 primaryTargetPos)
@@ -620,9 +960,40 @@ namespace Dwd.SimCore
             }
             if (enemies.Count == 0) return false;
 
-            var groups = new SortedDictionary<int, List<int>>();
-            var candidates = new List<(long distSq, int id)>(enemies.Count);
+            // Spatial clustering of enemies (merge within 48m) so armies assign coordinated encirclement arcs
+            Fix32 clusterRadSq = Fix32.FromInt(48);
+            long mergeSq = (long)clusterRadSq.Raw * clusterRadSq.Raw;
+            var clusterCentroids = new List<FixVec2>(8);
+            var clusterReachable = new List<FlowField>(8);
+            var assigned = new bool[enemies.Count];
 
+            for (int a = 0; a < enemies.Count; a++)
+            {
+                if (assigned[a]) continue;
+                assigned[a] = true;
+                FixVec2 seed = Tanks[enemies[a]].Pos;
+                Fix32 sx = seed.X;
+                Fix32 sz = seed.Z;
+                int cnt = 1;
+                for (int b = a + 1; b < enemies.Count; b++)
+                {
+                    if (assigned[b]) continue;
+                    if (FixVec2.DistSqRaw(seed, Tanks[enemies[b]].Pos) <= mergeSq)
+                    {
+                        assigned[b] = true;
+                        sx = sx + Tanks[enemies[b]].Pos.X;
+                        sz = sz + Tanks[enemies[b]].Pos.Z;
+                        cnt++;
+                    }
+                }
+                FixVec2 cent = new FixVec2(sx / cnt, sz / cnt);
+                clusterCentroids.Add(cent);
+                int cx = Map.WorldToCellX(cent.X);
+                int cz = Map.WorldToCellZ(cent.Z);
+                clusterReachable.Add(FlowFields.GetOrCompute(cx, cz, CurrentTick));
+            }
+
+            var groups = new SortedDictionary<int, List<int>>();
             for (int i = 0; i < TankCount; i++)
             {
                 ref readonly TankState t = ref Tanks[i];
@@ -634,45 +1005,41 @@ namespace Dwd.SimCore
                     continue;
                 }
 
-                candidates.Clear();
-                for (int k = 0; k < enemies.Count; k++)
-                {
-                    int eid = enemies[k];
-                    long dSq = FixVec2.DistSqRaw(t.Pos, Tanks[eid].Pos);
-                    candidates.Add((dSq, eid));
-                }
-                candidates.Sort((a, b) =>
-                {
-                    int cmp = a.distSq.CompareTo(b.distSq);
-                    return cmp != 0 ? cmp : a.id.CompareTo(b.id);
-                });
+                int chosenCluster = 0;
+                long bestAnySq = long.MaxValue;
+                int bestReachCluster = -1;
+                long bestReachSq = long.MaxValue;
 
-                int chosenEnemy = candidates[0].id;
-                for (int c = 0; c < candidates.Count; c++)
+                for (int c = 0; c < clusterCentroids.Count; c++)
                 {
-                    int eid = candidates[c].id;
-                    FixVec2 ePos = Tanks[eid].Pos;
-                    int ex = Map.WorldToCellX(ePos.X);
-                    int ez = Map.WorldToCellZ(ePos.Z);
-                    FlowField ff = FlowFields.GetOrCompute(ex, ez, CurrentTick);
-                    if (ff.IsReachable(Map, t.Pos))
+                    long dSq = FixVec2.DistSqRaw(t.Pos, clusterCentroids[c]);
+                    if (dSq < bestAnySq)
                     {
-                        chosenEnemy = eid;
-                        break;
+                        bestAnySq = dSq;
+                        chosenCluster = c;
+                    }
+                    if (clusterReachable[c].IsReachable(Map, t.Pos) && dSq < bestReachSq)
+                    {
+                        bestReachSq = dSq;
+                        bestReachCluster = c;
                     }
                 }
+                if (bestReachCluster >= 0)
+                    chosenCluster = bestReachCluster;
 
+                FixVec2 targetCenter = clusterCentroids[chosenCluster];
                 if (t.OrderType == OrderType.AttackMove &&
-                    FixVec2.Distance(t.OrderTargetPos, Tanks[chosenEnemy].Pos) <= Fix32.FromInt(8) &&
+                    t.HasTacticalAnchor != 0 &&
+                    FixVec2.Distance(t.TacticalAnchor, targetCenter) <= Fix32.FromInt(12) &&
                     t.StuckTicks == 0)
                 {
                     continue;
                 }
 
-                if (!groups.TryGetValue(chosenEnemy, out var list))
+                if (!groups.TryGetValue(chosenCluster, out var list))
                 {
                     list = new List<int>(16);
-                    groups[chosenEnemy] = list;
+                    groups[chosenCluster] = list;
                 }
                 list.Add(i);
             }
@@ -682,7 +1049,7 @@ namespace Dwd.SimCore
             bool first = true;
             foreach (var kv in groups)
             {
-                FixVec2 targetPos = Tanks[kv.Key].Pos;
+                FixVec2 targetPos = clusterCentroids[kv.Key];
                 if (first)
                 {
                     primaryTargetPos = targetPos;
@@ -822,16 +1189,14 @@ namespace Dwd.SimCore
 
         private void ResolveCollisions()
         {
-            Fix32 minDist = Fix32.FromMilli(8800);
+            Fix32 minDist = Fix32.FromMilli(5850);
             long minDistSq = (long)minDist.Raw * minDist.Raw;
-            Fix32 wreckMinDist = Fix32.FromMilli(5400);
+            Fix32 deepDist = Fix32.FromMilli(5350);
+            Fix32 wreckMinDist = Fix32.FromMilli(3800);
             long wreckMinDistSq = (long)wreckMinDist.Raw * wreckMinDist.Raw;
             Fix32 queryR = minDist + Fix32.One;
-            Fix32 maxPairPush = Fix32.FromMilli(220);
-            Fix32 hardPairPush = Fix32.FromMilli(600);
-            Fix32 hardGuardDist = Fix32.FromMilli(8100);
 
-            for (int iter = 0; iter < 5; iter++)
+            for (int iter = 0; iter < 3; iter++)
             {
                 Spatial.Rebuild(Tanks, TankCount);
 
@@ -858,7 +1223,6 @@ namespace Dwd.SimCore
                         Fix32 dist;
                         if (dSq == 0)
                         {
-                            // Deterministic tie-breaker push
                             normal = new FixVec2(Fix32.One, Fix32.Zero);
                             dist = Fix32.Zero;
                         }
@@ -869,33 +1233,29 @@ namespace Dwd.SimCore
                         }
 
                         Fix32 overlap = pairMinDist - dist;
-                        Fix32 effMaxPush = (!isWreck && dist < hardGuardDist) ? hardPairPush : maxPairPush;
+                        bool isDeepOverlap = dist < deepDist;
                         bool iStopped = Tanks[i].OrderType == OrderType.None && Tanks[i].Vel.LengthSqRaw() == 0;
                         bool jStopped = isWreck || (Tanks[j].OrderType == OrderType.None && Tanks[j].Vel.LengthSqRaw() == 0);
-                        if (iStopped && jStopped && overlap <= Fix32.FromMilli(120))
+                        if (iStopped && jStopped && overlap <= Fix32.FromMilli(150))
                             continue;
 
                         if (isWreck)
                         {
-                            // Wrecks are immovable obstacles
-                            Fix32 push = Fix32.Min(overlap, effMaxPush * 2);
-                            Tanks[i].Pos = Tanks[i].Pos + normal * push;
+                            ApplyTrackConstrainedPush(ref Tanks[i], normal * overlap, iStopped, isDeepOverlap, wreckContact: true);
                         }
                         else if (iStopped && !jStopped)
                         {
-                            Fix32 totalPush = Fix32.Min(overlap, effMaxPush * 2);
-                            Tanks[j].Pos = Tanks[j].Pos - normal * totalPush;
+                            ApplyTrackConstrainedPush(ref Tanks[j], -normal * overlap, false, isDeepOverlap, wreckContact: false);
                         }
                         else if (!iStopped && jStopped)
                         {
-                            Fix32 totalPush = Fix32.Min(overlap, effMaxPush * 2);
-                            Tanks[i].Pos = Tanks[i].Pos + normal * totalPush;
+                            ApplyTrackConstrainedPush(ref Tanks[i], normal * overlap, false, isDeepOverlap, wreckContact: false);
                         }
                         else
                         {
-                            Fix32 half = Fix32.Min(overlap / 2, effMaxPush);
-                            Tanks[i].Pos = Tanks[i].Pos + normal * half;
-                            Tanks[j].Pos = Tanks[j].Pos - normal * half;
+                            FixVec2 halfPush = normal * (overlap / 2);
+                            ApplyTrackConstrainedPush(ref Tanks[i], halfPush, iStopped, isDeepOverlap, wreckContact: false);
+                            ApplyTrackConstrainedPush(ref Tanks[j], -halfPush, jStopped, isDeepOverlap, wreckContact: false);
                         }
                     }
                 }
@@ -906,6 +1266,39 @@ namespace Dwd.SimCore
                     bool selfStopped = Tanks[i].OrderType == OrderType.None && Tanks[i].Vel.LengthSqRaw() == 0;
                     ResolveMapObstaclePush(ref Tanks[i].Pos, Config.TankRadius, selfStopped);
                 }
+            }
+        }
+
+        private static void ApplyTrackConstrainedPush(ref TankState tk, FixVec2 rawPush, bool isStopped, bool isDeepOverlap, bool wreckContact)
+        {
+            FixVec2 fwd = FixVec2.FromDirAngle(tk.HullAngle);
+            FixVec2 right = new FixVec2(-fwd.Z, fwd.X);
+            Fix32 fwdComp = FixVec2.Dot(rawPush, fwd);
+            Fix32 latComp = FixVec2.Dot(rawPush, right);
+
+            Fix32 maxFwd = isStopped ? Fix32.FromMilli(120) : Fix32.FromMilli(300);
+            fwdComp = Fix32.Clamp(fwdComp, -maxFwd, maxFwd);
+
+            Fix32 resolvedLat = Fix32.Zero;
+            if (isDeepOverlap)
+            {
+                Fix32 maxLat = isStopped ? Fix32.FromMilli(12) : (wreckContact ? Fix32.FromMilli(32) : Fix32.FromMilli(32));
+                resolvedLat = Fix32.Clamp(latComp, -maxLat, maxLat);
+            }
+
+            if (!isStopped && Fix32.Abs(latComp) > Fix32.FromMilli(20))
+            {
+                // Tiny heading nudge away from grazing/overlap normal so treads steer apart next tick instead of shoving sideways
+                Fix32 yawNudge = latComp.Raw > 0 ? Fix32.FromMilli(10) : -Fix32.FromMilli(10);
+                tk.HullAngle = Fix32.NormalizeAngle(tk.HullAngle + yawNudge);
+            }
+
+            tk.Pos = tk.Pos + fwd * fwdComp + right * resolvedLat;
+            if (fwdComp < -Fix32.FromMilli(10))
+            {
+                Fix32 curFwd = FixVec2.Dot(tk.Vel, fwd);
+                if (curFwd > Fix32.Zero)
+                    tk.Vel = fwd * (curFwd * Fix32.FromMilli(820));
             }
         }
 
@@ -1026,7 +1419,7 @@ namespace Dwd.SimCore
             victim.LastAttackerId = -1;
 
             // Stamp wreck C-space obstacle circle so FlowField routes cleanly around wreck walls
-            Fix32 wreckRadius = Fix32.FromMilli(4800);
+            Fix32 wreckRadius = Fix32.FromMilli(3800);
             Map.SetDynamicBlockedCircle(victim.Pos, wreckRadius, true);
 
             eventBuffer.Add(new SimEvent
@@ -1205,6 +1598,7 @@ namespace Dwd.SimCore
             s.Pos = t.Pos;
             s.HullAngle = t.HullAngle;
             s.TurretAngle = t.TurretAngle;
+            s.ForwardSpeed = FixVec2.Dot(t.Vel, FixVec2.FromDirAngle(t.HullAngle));
             s.Hp = t.Hp;
             s.MaxHp = t.MaxHp;
             s.TrackDist = t.TrackDist;
@@ -1240,6 +1634,7 @@ namespace Dwd.SimCore
                 h = Fnv(h, (uint)t.Vel.X.Raw);
                 h = Fnv(h, (uint)t.Vel.Z.Raw);
                 h = Fnv(h, (uint)t.HullAngle.Raw);
+                h = Fnv(h, (uint)t.HullAngVel.Raw);
                 h = Fnv(h, (uint)t.TurretAngle.Raw);
                 h = Fnv(h, (uint)t.Hp);
                 h = Fnv(h, (uint)t.ReloadTicks);
@@ -1248,6 +1643,12 @@ namespace Dwd.SimCore
                 h = Fnv(h, (uint)t.OrderTargetPos.Z.Raw);
                 h = Fnv(h, (uint)t.AssignedGoalPos.X.Raw);
                 h = Fnv(h, (uint)t.AssignedGoalPos.Z.Raw);
+                h = Fnv(h, (uint)t.FlowGoalPos.X.Raw);
+                h = Fnv(h, (uint)t.FlowGoalPos.Z.Raw);
+                h = Fnv(h, (uint)t.TacticalAnchor.X.Raw);
+                h = Fnv(h, (uint)t.TacticalAnchor.Z.Raw);
+                h = Fnv(h, t.HasTacticalAnchor);
+                h = Fnv(h, t.TacticalRole);
                 h = Fnv(h, (uint)t.OrderTargetId);
                 h = Fnv(h, (uint)t.LastAttackerId);
                 h = Fnv(h, t.Arrived);

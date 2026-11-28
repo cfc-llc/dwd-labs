@@ -41,8 +41,10 @@ namespace Dwd.SimCore
         public Fix32 TankRadius;
         public Fix32 TankSpeed;
         public Fix32 TankAccel;
+        public Fix32 TankDecel;
         public Fix32 ForestSpeedMultiplier;
         public Fix32 HullTurnRateRad;
+        public Fix32 HullTurnAccelRad;
         public Fix32 TurretTurnRateRad;
         public Fix32 FireConeRad;
         public Fix32 AttackRange;
@@ -57,7 +59,7 @@ namespace Dwd.SimCore
 
         public static SimConfig CreateDefault()
         {
-            // ~115 deg/s hull, 240 deg/s turret, ~12 deg fire cone, 42% forest speed
+            // ~94.5 deg/s heavy hull turn with angular accel, 240 deg/s turret, 42% forest speed
             Fix32 pi = Fix32.Pi;
             return new SimConfig
             {
@@ -66,9 +68,11 @@ namespace Dwd.SimCore
                 CommandDelayTicks = 2,
                 TankRadius = Fix32.FromMilli(3500),
                 TankSpeed = Fix32.FromInt(9),
-                TankAccel = Fix32.FromInt(18),
+                TankAccel = Fix32.FromMilli(4500),
+                TankDecel = Fix32.FromMilli(7500),
                 ForestSpeedMultiplier = Fix32.FromMilli(420),
-                HullTurnRateRad = (pi * 64) / 100,    // ~115 deg/s
+                HullTurnRateRad = Fix32.FromMilli(1650),
+                HullTurnAccelRad = Fix32.FromMilli(3800),
                 TurretTurnRateRad = (pi * 4) / 3,     // 240 deg/s
                 FireConeRad = pi / 15,                // 12 deg
                 AttackRange = Fix32.FromInt(50),
@@ -78,7 +82,7 @@ namespace Dwd.SimCore
                 ProjectileDamage = 25,
                 TankMaxHp = 100,
                 AutoRetaliateLeash = Fix32.FromInt(36),
-                GroupSlotSpacing = Fix32.FromMilli(12500),
+                GroupSlotSpacing = Fix32.FromMilli(13500),
                 ArrivalRadius = Fix32.FromMilli(1600)
             };
         }
@@ -92,6 +96,7 @@ namespace Dwd.SimCore
         public FixVec2 Pos;
         public FixVec2 Vel;
         public Fix32 HullAngle;
+        public Fix32 HullAngVel;
         public Fix32 TurretAngle;
         public int Hp;
         public int MaxHp;
@@ -100,6 +105,10 @@ namespace Dwd.SimCore
         public OrderType OrderType;
         public FixVec2 OrderTargetPos;
         public FixVec2 AssignedGoalPos;
+        public FixVec2 FlowGoalPos;
+        public FixVec2 TacticalAnchor;
+        public byte HasTacticalAnchor;
+        public byte TacticalRole;
         public FixVec2 HomePos;
         public int OrderTargetId;
         public int LastAttackerId;
@@ -155,6 +164,7 @@ namespace Dwd.SimCore
         public FixVec2 Pos;
         public Fix32 HullAngle;
         public Fix32 TurretAngle;
+        public Fix32 ForwardSpeed;
         public int Hp;
         public int MaxHp;
         public Fix32 TrackDist;
