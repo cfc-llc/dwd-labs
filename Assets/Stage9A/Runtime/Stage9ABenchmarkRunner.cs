@@ -535,53 +535,179 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         string tapePath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "canonical_replay_tape.json");
         var grid = SimMapGrid.LoadFromBytes(File.ReadAllBytes(gridPath));
         var tape = CommandTape.FromJson(File.ReadAllText(tapePath, Encoding.UTF8));
-        bootstrap.InitializeFromGridAndUnits(grid, tape);
+        bootstrap.InitializeFromGridAndUnits(grid, tape, includeInfantry: true);
         bootstrap.SetSelection(new List<int>(), false);
 
-        // Position 1 Blue Tank (#0) facing East (+X) and 1 Red Tank (#32) facing West (-X) flanking skirmish sector
-        if (bootstrap.TankVisuals.Count >= 33)
+        bootstrap.StepOnceTimed();
+        bootstrap.StepOnceTimed();
+        bootstrap.SyncVisuals(1f, 0.05f);
+
+        var world = bootstrap.World;
+        int startBlueAlive = world.CountAlive(Team.Blue);
+        int startRedAlive = world.CountAlive(Team.Red);
+        var blueInfIds = new List<int>();
+        var redInfIds = new List<int>();
+        var blueSniperIds = new List<int>();
+        int startBlueInfIdle = 0;
+        for (int i = 0; i < world.TankCount; i++)
         {
-            PlaceTankShowcasePose(bootstrap.TankVisuals[0], -40.0f, -46.5f, 0f);
-            PlaceTankShowcasePose(bootstrap.TankVisuals[32], -13.0f, -46.5f, 180f);
+            TankState t = world.Tanks[i];
+            if (t.Kind == UnitKind.Tank) continue;
+            if (t.Team == Team.Blue)
+            {
+                blueInfIds.Add(i);
+                if (t.OrderType == OrderType.None && t.Vel.LengthSqRaw() == 0 && t.IsFiring == 0)
+                    startBlueInfIdle++;
+                if (t.Kind == UnitKind.Sniper) blueSniperIds.Add(i);
+            }
+            else
+            {
+                redInfIds.Add(i);
+            }
         }
 
-        var inf = bootstrap.infantrySquads;
-        if (inf != null) inf.ForceEvaluateAnimations();
         yield return null;
         yield return new WaitForEndOfFrame();
 
         var camCtrl = bootstrap.cameraController;
-        Vector3 midBasin = new Vector3(-26.5f, Stage9ARtsBootstrap.SampleTerrainY(-26.5f, -46.8f), -46.8f);
+        var vfx = bootstrap.vfxController;
 
-        // 1) 65m-style RTS overview showing Object 279 tanks + Infantry V3 + Snipers V4 at 1.15x
-        camCtrl.FocusPoint(midBasin + new Vector3(0f, 0.8f, 0f), 56f, 12f);
+        // 1) Staging overview: Blue Infantry V3 & Snipers V4 peacefully in Idle beside Blue Object 279 tanks
+        Vector3 stageFocus = new Vector3(-52f, Stage9ARtsBootstrap.SampleTerrainY(-52f, -78f), -78f);
+        camCtrl.FocusPoint(stageFocus + new Vector3(0f, 0.8f, 0f), 46f, 22f);
         yield return null;
         yield return new WaitForEndOfFrame();
         CaptureScreenPng(Path.Combine(outDir, "unity_combined_overview.png"));
 
-        // 2) Mid-range tactical skirmish (Blue & Red squads + boulders + OpenProne vs RockKneel)
-        camCtrl.FocusPoint(midBasin + new Vector3(0f, 0.9f, -0.4f), 24f, 14f);
-        yield return null;
-        yield return new WaitForEndOfFrame();
-        CaptureScreenPng(Path.Combine(outDir, "unity_tactical_skirmish.png"));
+        // 2) Box-select Blue infantry + snipers & execute real Move order -> running mid-stride with green rings
+        var startPositions = new Dictionary<int, FixVec2>();
+        foreach (int id in blueInfIds) startPositions[id] = world.Tanks[id].Pos;
+        bootstrap.SetSelection(blueInfIds, false);
+        bootstrap.IssueMoveCommand(new FixVec2(Fix32.FromInt(-32), Fix32.FromInt(-46)));
 
-        // 3) Front-3/4 close-up on Blue Riflemen V3 (W2 + ADS Fire + Blue Object 279 behind)
+        for (int s = 0; s < 48; s++)
+        {
+            bootstrap.StepOnceTimed();
+            bootstrap.SyncVisuals(0.5f, 0.05f);
+            vfx?.StepTransients(0.05f);
+        }
+
+        int movedSoldiersCount = 0;
+        Vector3 runSum = Vector3.zero;
+        int runCnt = 0;
+        foreach (int id in blueInfIds)
+        {
+            if (FixVec2.Distance(world.Tanks[id].Pos, startPositions[id]) > Fix32.FromInt(4))
+                movedSoldiersCount++;
+            if (world.Tanks[id].Kind == UnitKind.Rifleman && world.Tanks[id].Alive != 0)
+            {
+                runSum += bootstrap.TankVisuals[id].GroundPos;
+                runCnt++;
+            }
+        }
+        Vector3 runCenter = runCnt > 0 ? runSum / runCnt : new Vector3(-40f, 0f, -62f);
         if (camCtrl.cam != null)
         {
-            Vector3 infTarget = new Vector3(-33.0f, Stage9ARtsBootstrap.SampleTerrainY(-33.0f, -45.8f) + 1.05f, -45.8f);
-            Vector3 infCamPos = new Vector3(-26.8f, Stage9ARtsBootstrap.SampleTerrainY(-26.8f, -43.0f) + 2.35f, -43.0f);
-            camCtrl.cam.transform.SetPositionAndRotation(infCamPos, Quaternion.LookRotation((infTarget - infCamPos).normalized, Vector3.up));
-            Shader.SetGlobalVector("_Stage8ActiveCamPos", infCamPos);
+            Vector3 target = runCenter + Vector3.up * 1.15f;
+            Vector3 camPos = runCenter + new Vector3(6.8f, 3.1f, 6.8f);
+            camCtrl.cam.transform.SetPositionAndRotation(camPos, Quaternion.LookRotation((target - camPos).normalized, Vector3.up));
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", camPos);
         }
         yield return null;
         yield return new WaitForEndOfFrame();
-        CaptureScreenPng(Path.Combine(outDir, "unity_infantry_closeup.png"));
+        CaptureScreenPng(Path.Combine(outDir, "unity_infantry_run_select.png"));
 
-        // 4) Close-up on BOTH Blue Ghillie Snipers V4 (Open=Fire_Prone vs Boulder=Fire_Kneel side by side)
+        // 3) Advance BOTH squads onto sunlit central road until within 26m, then clash via AttackMove -> visible bullets & muzzle flashes
+        world.EnqueueCommand(new SimCommand { ExecuteTick = world.CurrentTick + 2, Type = CommandType.Move, Team = Team.Blue, TargetPos = new FixVec2(Fix32.FromInt(-34), Fix32.FromInt(-47)), UnitIds = blueInfIds.ToArray() });
+        world.EnqueueCommand(new SimCommand { ExecuteTick = world.CurrentTick + 2, Type = CommandType.Move, Team = Team.Red,  TargetPos = new FixVec2(Fix32.FromInt(-18), Fix32.FromInt(-47)), UnitIds = redInfIds.ToArray() });
+
+        Vector3 TeamCentroid(List<int> ids)
+        {
+            Vector3 sum = Vector3.zero;
+            int cnt = 0;
+            foreach (int id in ids)
+            {
+                if (world.Tanks[id].Alive != 0)
+                {
+                    sum += bootstrap.TankVisuals[id].GroundPos;
+                    cnt++;
+                }
+            }
+            return cnt > 0 ? sum / cnt : Vector3.zero;
+        }
+
+        for (int s = 0; s < 260; s++)
+        {
+            bootstrap.StepOnceTimed();
+            bootstrap.SyncVisuals(1f, 0.05f);
+            vfx?.StepTransients(0.05f);
+            if (s >= 20 && Vector3.Distance(TeamCentroid(blueInfIds), TeamCentroid(redInfIds)) <= 26f)
+                break;
+        }
+
+        world.EnqueueCommand(new SimCommand { ExecuteTick = world.CurrentTick + 2, Type = CommandType.AttackMove, Team = Team.Blue, TargetPos = new FixVec2(Fix32.FromInt(-18), Fix32.FromInt(-47)), UnitIds = blueInfIds.ToArray() });
+        world.EnqueueCommand(new SimCommand { ExecuteTick = world.CurrentTick + 2, Type = CommandType.AttackMove, Team = Team.Red,  TargetPos = new FixVec2(Fix32.FromInt(-34), Fix32.FromInt(-47)), UnitIds = redInfIds.ToArray() });
+
+        int infShots = 0, snpShots = 0;
+        for (int s = 0; s < 160; s++)
+        {
+            bootstrap.StepOnceTimed();
+            for (int u = 0; u < world.TankCount; u++)
+            {
+                if (world.Tanks[u].Alive == 0) continue;
+                if (world.Tanks[u].Kind == UnitKind.Rifleman && world.Tanks[u].ReloadTicks == 10) infShots++;
+                if (world.Tanks[u].Kind == UnitKind.Sniper && world.Tanks[u].ReloadTicks == 44) snpShots++;
+            }
+            bootstrap.SyncVisuals(0.55f, 0.05f);
+            vfx?.StepTransients(0.05f);
+
+            int activeBullets = 0;
+            for (int p = 0; p < world.MaxProjectiles; p++)
+                if (world.CurrProjectileSnapshots[p].Active != 0 && world.CurrProjectileSnapshots[p].Kind != ProjectileKind.TankShell)
+                    activeBullets++;
+
+            if ((infShots >= 6 && snpShots >= 2 && activeBullets >= 3) || (s >= 110 && activeBullets >= 2))
+                break;
+        }
+
+        Vector3 combatMid = (TeamCentroid(blueInfIds) + TeamCentroid(redInfIds)) * 0.5f;
+        camCtrl.FocusPoint(new Vector3(combatMid.x, Stage9ARtsBootstrap.SampleTerrainY(combatMid.x, combatMid.z) + 0.9f, combatMid.z), 32f, 12f);
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "unity_live_combat_tracers.png"));
+
+        ulong combatHash = world.LastStateHash;
+
+        // 4) Clean dedicated live sniper auto-stance verification (Open=Fire_Prone vs Boulder=Fire_Kneel on clear road)
+        int sOpenId = -1, sCoverId = -1, rTankId = -1;
+        bootstrap.InitializeCustomMatch(grid, tape.Seed, w =>
+        {
+            w.SpawnUnit(UnitKind.Tank, Team.Blue, new FixVec2(Fix32.FromInt(-40), Fix32.FromMilli(-46500)), Fix32.FromMilli(2400));
+            sOpenId = w.SpawnUnit(UnitKind.Sniper, Team.Blue, new FixVec2(Fix32.FromMilli(-32200), Fix32.FromMilli(-49200)), Fix32.Zero);
+            sCoverId = w.SpawnUnit(UnitKind.Sniper, Team.Blue, new FixVec2(Fix32.FromMilli(-32000), Fix32.FromMilli(-46800)), Fix32.Zero);
+            rTankId = w.SpawnUnit(UnitKind.Tank, Team.Red, new FixVec2(Fix32.FromMilli(-23200), Fix32.FromMilli(-46800)), Fix32.Zero);
+        });
+        world = bootstrap.World;
+        bootstrap.SetSelection(new[] { sOpenId, sCoverId }, false);
+        bootstrap.SyncVisuals(1f, 0.05f);
+
+        world.EnqueueCommand(new SimCommand { ExecuteTick = world.CurrentTick + 1, Type = CommandType.AttackUnit, Team = Team.Blue, TargetUnitId = rTankId, UnitIds = new[] { sOpenId, sCoverId } });
+        int openFired = 0, coverFired = 0;
+        for (int s = 0; s < 55; s++)
+        {
+            bootstrap.StepOnceTimed();
+            if (world.Tanks[sOpenId].ReloadTicks == 44) { openFired++; snpShots++; }
+            if (world.Tanks[sCoverId].ReloadTicks == 44) { coverFired++; snpShots++; }
+            bootstrap.SyncVisuals(0.35f, 0.05f);
+            vfx?.StepTransients(0.05f);
+            if (s >= 2 && openFired >= 1 && coverFired >= 1)
+                break;
+        }
+
         if (camCtrl.cam != null)
         {
-            Vector3 snpTarget = new Vector3(-31.8f, Stage9ARtsBootstrap.SampleTerrainY(-31.8f, -48.0f) + 0.65f, -48.0f);
-            Vector3 snpCamPos = new Vector3(-26.2f, Stage9ARtsBootstrap.SampleTerrainY(-26.2f, -51.4f) + 2.25f, -51.4f);
+            Vector3 snpTarget = new Vector3(-31.5f, Stage9ARtsBootstrap.SampleTerrainY(-31.5f, -47.8f) + 0.65f, -47.8f);
+            Vector3 snpCamPos = new Vector3(-25.8f, Stage9ARtsBootstrap.SampleTerrainY(-25.8f, -51.4f) + 2.25f, -51.4f);
             camCtrl.cam.transform.SetPositionAndRotation(snpCamPos, Quaternion.LookRotation((snpTarget - snpCamPos).normalized, Vector3.up));
             Shader.SetGlobalVector("_Stage8ActiveCamPos", snpCamPos);
         }
@@ -589,24 +715,43 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         yield return new WaitForEndOfFrame();
         CaptureScreenPng(Path.Combine(outDir, "unity_sniper_autostance.png"));
 
+        var inf = bootstrap.infantrySquads;
+        int proneCnt = 0, kneelCnt = 0;
         var sb = new StringBuilder();
         sb.AppendLine("{");
         sb.AppendLine("  \"engine\": \"unity_6000.7.0b10\",");
         sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "  \"infantry_scale\": {0:0.00},", inf != null ? inf.infantryScale : 1.15f));
+        sb.AppendLine($"  \"start_blue_alive\": {startBlueAlive},");
+        sb.AppendLine($"  \"start_red_alive\": {startRedAlive},");
+        sb.AppendLine($"  \"start_blue_infantry_idle\": {startBlueInfIdle},");
+        sb.AppendLine($"  \"moved_soldiers_count\": {movedSoldiersCount},");
+        sb.AppendLine($"  \"infantry_shots_fired\": {infShots},");
+        sb.AppendLine($"  \"sniper_shots_fired\": {snpShots},");
         sb.AppendLine("  \"sniper_autostance\": [");
-        if (inf != null)
+        var sniperList = new List<Stage9AInfantrySquads.SoldierVisual>();
+        foreach (int id in new[] { sOpenId, sCoverId })
         {
-            for (int r = 0; r < inf.LastStanceReports.Count; r++)
+            var sv = bootstrap.TankVisuals[id].Soldier;
+            if (sv != null && sv.WasFiring)
             {
-                var rep = inf.LastStanceReports[r];
-                string comma = r + 1 < inf.LastStanceReports.Count ? "," : "";
-                sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                    "    {{\"name\":\"{0}\",\"team\":\"{1}\",\"stance\":\"{2}\",\"reason\":\"{3}\",\"slope_deg\":{4:0.00},\"prone_los\":{5},\"kneel_los\":{6}}}{7}",
-                    rep.name, rep.team, rep.stance, rep.reason.Replace("\"", "'"), rep.slopeDeg,
-                    rep.proneLosClear ? "true" : "false", rep.kneelLosClear ? "true" : "false", comma));
+                if (sv.ChosenStance == "Fire_Prone") proneCnt++;
+                else kneelCnt++;
+                sniperList.Add(sv);
             }
         }
-        sb.AppendLine("  ]");
+        for (int r = 0; r < sniperList.Count; r++)
+        {
+            var sv = sniperList[r];
+            string comma = r + 1 < sniperList.Count ? "," : "";
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "    {{\"name\":\"{0}\",\"team\":\"{1}\",\"stance\":\"{2}\",\"reason\":\"{3}\",\"slope_deg\":{4:0.00},\"prone_los\":{5},\"kneel_los\":{6}}}{7}",
+                sv.Root.name, sv.Team, sv.ChosenStance, sv.LastEvalReason.Replace("\"", "'"), sv.LastSlopeDeg,
+                sv.LastProneLos ? "true" : "false", sv.LastKneelLos ? "true" : "false", comma));
+        }
+        sb.AppendLine("  ],");
+        sb.AppendLine($"  \"sniper_prone_count\": {proneCnt},");
+        sb.AppendLine($"  \"sniper_kneel_count\": {kneelCnt},");
+        sb.AppendLine($"  \"combined_sim_hash\": \"{combatHash:X16}\"");
         sb.AppendLine("}");
         File.WriteAllText(Path.Combine(outDir, "infantry_showcase_unity.json"), sb.ToString(), new UTF8Encoding(false));
         Debug.Log($"[Stage9A] Infantry Showcase PASS: {outDir}");

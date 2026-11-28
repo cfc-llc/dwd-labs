@@ -161,16 +161,16 @@ public static class Stage9ABuilder
 
         Material blueInfMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Blue.mat", olive, new Color(0.65f, 0.56f, 0.42f), 0.06f, 0.68f,
             paintMode: 1f, ignoreVc: 1f, teamColor: new Color(0.18f, 0.44f, 0.86f), teamColorAlpha: 0.75f,
-            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.18f, edgeWearStrength: 0f);
+            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.08f, edgeWearStrength: 0f, useRestPosUv: 1f);
         Material redInfMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Red.mat", olive, new Color(0.45f, 0.46f, 0.44f), 0.06f, 0.68f,
             paintMode: 2f, ignoreVc: 1f, teamColor: new Color(0.76f, 0.17f, 0.20f), teamColorAlpha: 0.75f,
-            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.18f, edgeWearStrength: 0f);
+            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.08f, edgeWearStrength: 0f, useRestPosUv: 1f);
         Material blueSnpMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Sniper_Blue.mat", olive, new Color(0.48f, 0.39f, 0.22f), 0.03f, 0.84f,
             paintMode: 1f, ignoreVc: 1f, teamColor: new Color(0.18f, 0.44f, 0.86f), teamColorAlpha: 0.75f,
-            ghillieMode: 1f, camoScale: 3.6f, dustStrength: 0.18f, edgeWearStrength: 0f);
+            ghillieMode: 1f, camoScale: 3.6f, dustStrength: 0.08f, edgeWearStrength: 0f, useRestPosUv: 1f);
         Material redSnpMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Sniper_Red.mat", olive, new Color(0.48f, 0.39f, 0.22f), 0.03f, 0.84f,
             paintMode: 2f, ignoreVc: 1f, teamColor: new Color(0.76f, 0.17f, 0.20f), teamColorAlpha: 0.75f,
-            ghillieMode: 1f, camoScale: 3.6f, dustStrength: 0.18f, edgeWearStrength: 0f);
+            ghillieMode: 1f, camoScale: 3.6f, dustStrength: 0.08f, edgeWearStrength: 0f, useRestPosUv: 1f);
 
         Material skinMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Skin.mat", olive, new Color(0.68f, 0.50f, 0.38f), 0.0f, 0.74f,
             paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.05f, edgeWearStrength: 0f);
@@ -201,6 +201,7 @@ public static class Stage9ABuilder
         infSquads.gunMetalMat = gunMetalMat;
         infSquads.opticsMat = infOpticsMat;
         infSquads.coverRockMat = rockMat;
+        infSquads.unlitFxMaterial = unlitFxMat;
 
         var infClips = LoadClips("Assets/Stage9A/Assets/Infantry_V3.fbx");
         infSquads.infIdleClip = FindClip(infClips, "Idle");
@@ -243,7 +244,7 @@ public static class Stage9ABuilder
 
     static Material CreateOrUpdateTankMat(string path, Material template, Color color, float metallic, float roughness,
         float paintMode = 0f, float ignoreVc = 1f, Color? teamColor = null, float teamColorAlpha = 0.75f,
-        float ghillieMode = 0f, float camoScale = 1f, float dustStrength = 1f, float edgeWearStrength = 1f)
+        float ghillieMode = 0f, float camoScale = 1f, float dustStrength = 1f, float edgeWearStrength = 1f, float useRestPosUv = 0f)
     {
         Shader tankShader = Shader.Find("Stage8F/Tank") ?? (template != null ? template.shader : null);
         var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
@@ -270,6 +271,7 @@ public static class Stage9ABuilder
         mat.SetFloat("_TeamColorAlpha", teamColorAlpha);
         mat.SetFloat("_GhillieMode", ghillieMode);
         mat.SetFloat("_CamoScale", camoScale);
+        mat.SetFloat("_UseRestPosUV", useRestPosUv);
         mat.SetFloat("_DustStrength", dustStrength);
         mat.SetFloat("_EdgeWearStrength", edgeWearStrength);
         EditorUtility.SetDirty(mat);

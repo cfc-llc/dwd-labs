@@ -3,17 +3,18 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Animations;
 using UnityEngine.Playables;
+using Dwd.SimCore;
 
 /// <summary>
-/// Spawns and animates combined-arms Rifleman Infantry V3 (W2) and Ghillie Sniper V4
-/// squads alongside Stage 9A Object 279 tanks, with live terrain + cover-boulder
-/// raycast auto-stance selection (Fire_Prone vs Fire_Kneel) and LOD0/LOD1 switching.
-/// Visual-only battlefield integration: preserves Dwd.SimCore 64-tank determinism 100%.
+/// Manages real Dwd.SimCore combined-arms Infantry V3 (W2 + ADS) and Ghillie Sniper V4
+/// visuals alongside Stage 9A Object 279 tanks:
+/// - Bind-pose rest-position UV0/UV1 injection (zero camo swimming on animated limbs)
+/// - CapsuleCollider + SelectionRing + LOD0/LOD1 PlayableGraph mixer (Idle/Run/Fire/Fire_Kneel/Fire_Prone/Death)
+/// - Live terrain + cover-boulder raycast auto-stance (Fire_Prone on flat open, Fire_Kneel behind cover)
+/// - Recoil animation synced 1:1 with SimEventType.Fired projectiles
 /// </summary>
 public class Stage9AInfantrySquads : MonoBehaviour
 {
-    public enum SoldierKind { Rifleman, Sniper }
-
     [Header("Scale & Assets")]
     public float infantryScale = 1.15f;
     public float modelYawOffsetDeg = 180f;
@@ -34,6 +35,7 @@ public class Stage9AInfantrySquads : MonoBehaviour
     public Material gunMetalMat;
     public Material opticsMat;
     public Material coverRockMat;
+    public Material unlitFxMaterial;
 
     [Header("Animation Clips")]
     public AnimationClip infIdleClip;
@@ -60,91 +62,92 @@ public class Stage9AInfantrySquads : MonoBehaviour
         public Vector3 worldPos;
     }
 
-    sealed class AnimatedSoldier
+    internal sealed class LodMixer
     {
-        public GameObject Root;
         public PlayableGraph Graph;
-        public AnimationClipPlayable ClipPlayable;
-        public AnimationClip Clip;
-        public float PhaseOffset;
-        public bool Loop;
+        public AnimationMixerPlayable Mixer;
+        public AnimationClip[] Clips;
+        public string[] Names;
+        public AnimationClipPlayable[] Playables;
+        public int ActiveIdx = -1;
     }
 
-    public readonly List<SniperStanceReport> LastStanceReports = new List<SniperStanceReport>();
-    readonly List<AnimatedSoldier> soldiers = new List<AnimatedSoldier>();
-    readonly List<GameObject> coverBoulders = new List<GameObject>();
-    Transform squadsContainer;
+    public sealed class SoldierVisual
+    {
+        public int UnitId;
+        public UnitKind Kind;
+        public Team Team;
+        public GameObject Root;
+        public LineRenderer SelectionRing;
+        public Collider PickCollider;
+        public Vector3 GroundPos;
+        public Vector3 AimWorldPos;
+        public bool WasAlive = true;
+        public bool WasFiring;
+        public bool ShotPlaying;
+        public float ShotTime;
+        public float LoopTime;
+        public float DeathTime;
+        public bool DeathDone;
+        public string CurrentAnim = "";
+        public string ChosenStance = "Fire_Prone";
+        public Vector3 ProneNormal = Vector3.up;
+        public float LastEvalAimYaw = 9999f;
+        public float LastEvalTime = -10f;
+        public string LastEvalReason = "";
+        public float LastSlopeDeg;
+        public bool LastProneLos;
+        public bool LastKneelLos;
+        internal LodMixer Lod0;
+        internal LodMixer Lod1;
+    }
 
-    static readonly Vector2 BlueVanguardAimSim = new Vector2(-20.5f, -46.8f);
-    static readonly Vector2 RedVanguardAimSim = new Vector2(-32.5f, -46.8f);
+    readonly List<SoldierVisual> soldiers = new List<SoldierVisual>();
+    readonly List<GameObject> coverBoulders = new List<GameObject>();
+    readonly Dictionary<Mesh, Mesh> restPosMeshCache = new Dictionary<Mesh, Mesh>();
+    Transform bouldersContainer;
 
     public void Clear()
     {
         for (int i = 0; i < soldiers.Count; i++)
         {
-            if (soldiers[i].Graph.IsValid())
-                soldiers[i].Graph.Destroy();
-            if (soldiers[i].Root != null)
-                Destroy(soldiers[i].Root);
+            var sv = soldiers[i];
+            if (sv.Lod0 != null && sv.Lod0.Graph.IsValid()) sv.Lod0.Graph.Destroy();
+            if (sv.Lod1 != null && sv.Lod1.Graph.IsValid()) sv.Lod1.Graph.Destroy();
         }
         soldiers.Clear();
 
         for (int i = 0; i < coverBoulders.Count; i++)
         {
-            if (coverBoulders[i] != null)
-                Destroy(coverBoulders[i]);
+            if (coverBoulders[i] != null) Destroy(coverBoulders[i]);
         }
         coverBoulders.Clear();
-        LastStanceReports.Clear();
 
-        if (squadsContainer != null)
+        if (bouldersContainer != null)
         {
-            Destroy(squadsContainer.gameObject);
-            squadsContainer = null;
+            Destroy(bouldersContainer.gameObject);
+            bouldersContainer = null;
         }
     }
 
-    public void BuildSquads()
+    public void BuildCoverBoulders()
     {
-        Clear();
-        if (infantryLod0Prefab == null || sniperLod0Prefab == null)
-        {
-            Debug.LogWarning("[Stage9AInfantrySquads] Prefabs not wired; skipping infantry squad spawn.");
-            return;
-        }
+        for (int i = 0; i < coverBoulders.Count; i++)
+            if (coverBoulders[i] != null) Destroy(coverBoulders[i]);
+        coverBoulders.Clear();
+        if (bouldersContainer != null)
+            Destroy(bouldersContainer.gameObject);
 
-        var go = new GameObject("Stage9A_InfantrySquads");
-        squadsContainer = go.transform;
-        squadsContainer.SetParent(transform, false);
+        var go = new GameObject("Stage9A_CoverBoulders");
+        bouldersContainer = go.transform;
+        bouldersContainer.SetParent(transform, false);
 
-        // 1) Spawn low terracotta desert cover boulders firmly embedded (-0.14m) in front of cover snipers (net height ~0.91m)
-        SpawnCoverBoulder("Blue_SniperCoverBoulder", new Vector2(-30.45f, -46.8f), new Vector3(1.30f, 1.05f, 1.05f), 14f);
-        SpawnCoverBoulder("Red_SniperCoverBoulder",  new Vector2(-22.55f, -46.8f), new Vector3(1.30f, 1.05f, 1.05f), -18f);
+        // Low terracotta desert cover boulders near central road & flank positions (~0.91m net height: blocks 0.59m prone LoS, clears 1.35m kneel LoS)
+        SpawnCoverBoulder("Blue_SniperCoverBoulder", new Vector2(-30.40f, -46.8f), new Vector3(1.40f, 1.35f, 1.30f), 14f);
+        SpawnCoverBoulder("Red_SniperCoverBoulder",  new Vector2(-22.50f, -46.8f), new Vector3(1.40f, 1.35f, 1.30f), -18f);
+        SpawnCoverBoulder("Blue_FlankCoverBoulder",  new Vector2(-22.20f, -68.2f), new Vector3(1.40f, 1.35f, 1.30f), 32f);
+        SpawnCoverBoulder("Red_FlankCoverBoulder",   new Vector2(12.20f,   7.2f),  new Vector3(1.40f, 1.35f, 1.30f), -35f);
         Physics.SyncTransforms();
-
-        // 2) Blue Vanguard Riflemen V3 (W2) on dry sunlit road & flat sand apron (clustered north of sniper firing lanes)
-        SpawnSoldier("Blue_Inf_01_Idle", SoldierKind.Rifleman, Dwd.SimCore.Team.Blue, new Vector2(-34.6f, -45.6f), BlueVanguardAimSim, infIdleClip, true, 0.1f);
-        SpawnSoldier("Blue_Inf_02_Run",  SoldierKind.Rifleman, Dwd.SimCore.Team.Blue, new Vector2(-33.4f, -44.1f), BlueVanguardAimSim, infRunClip,  true, 0.35f);
-        SpawnSoldier("Blue_Inf_03_Fire", SoldierKind.Rifleman, Dwd.SimCore.Team.Blue, new Vector2(-31.4f, -44.7f), BlueVanguardAimSim, infFireClip, true, 0.0f);
-        SpawnSoldier("Blue_Inf_04_Fire", SoldierKind.Rifleman, Dwd.SimCore.Team.Blue, new Vector2(-29.8f, -43.8f), BlueVanguardAimSim, infFireClip, true, 0.25f);
-
-        // 3) Red Vanguard Riflemen V3 (W2)
-        SpawnSoldier("Red_Inf_01_Idle", SoldierKind.Rifleman, Dwd.SimCore.Team.Red, new Vector2(-18.4f, -45.6f), RedVanguardAimSim, infIdleClip, true, 0.2f);
-        SpawnSoldier("Red_Inf_02_Run",  SoldierKind.Rifleman, Dwd.SimCore.Team.Red, new Vector2(-19.6f, -44.1f), RedVanguardAimSim, infRunClip,  true, 0.55f);
-        SpawnSoldier("Red_Inf_03_Fire", SoldierKind.Rifleman, Dwd.SimCore.Team.Red, new Vector2(-21.6f, -44.7f), RedVanguardAimSim, infFireClip, true, 0.1f);
-        SpawnSoldier("Red_Inf_04_Fire", SoldierKind.Rifleman, Dwd.SimCore.Team.Red, new Vector2(-23.2f, -43.8f), RedVanguardAimSim, infFireClip, true, 0.4f);
-
-        // 4) Snipers V4 with real-time terrain + boulder raycast auto-stance (Open=Fire_Prone on flat road/sand, Cover=Fire_Kneel behind boulder)
-        SpawnAutoStanceSniper("Blue_Sniper_Open",  Dwd.SimCore.Team.Blue, new Vector2(-32.2f, -49.2f), new Vector2(-20.8f, -49.2f));
-        SpawnAutoStanceSniper("Blue_Sniper_Cover", Dwd.SimCore.Team.Blue, new Vector2(-32.0f, -46.8f), new Vector2(-21.0f, -46.8f));
-        SpawnAutoStanceSniper("Red_Sniper_Open",   Dwd.SimCore.Team.Red,  new Vector2(-20.8f, -49.2f), new Vector2(-32.2f, -49.2f));
-        SpawnAutoStanceSniper("Red_Sniper_Cover",  Dwd.SimCore.Team.Red,  new Vector2(-21.0f, -46.8f), new Vector2(-32.0f, -46.8f));
-
-        // 5) Flanking escort fireteams near armor staging areas
-        SpawnSoldier("Blue_Escort_01", SoldierKind.Rifleman, Dwd.SimCore.Team.Blue, new Vector2(-50.0f, -68.0f), BlueVanguardAimSim, infIdleClip, true, 0.0f);
-        SpawnSoldier("Blue_Escort_02", SoldierKind.Rifleman, Dwd.SimCore.Team.Blue, new Vector2(-47.5f, -66.5f), BlueVanguardAimSim, infRunClip,  true, 0.2f);
-        SpawnSoldier("Red_Escort_01",  SoldierKind.Rifleman, Dwd.SimCore.Team.Red,  new Vector2(22.0f,  16.0f),  RedVanguardAimSim,  infIdleClip, true, 0.1f);
-        SpawnSoldier("Red_Escort_02",  SoldierKind.Rifleman, Dwd.SimCore.Team.Red,  new Vector2(20.0f,  13.5f),  RedVanguardAimSim,  infRunClip,  true, 0.4f);
     }
 
     void SpawnCoverBoulder(string name, Vector2 simXZ, Vector3 sizeXYZ, float yawDeg)
@@ -152,7 +155,7 @@ public class Stage9AInfantrySquads : MonoBehaviour
         float gy = Stage9ARtsBootstrap.SampleTerrainY(simXZ.x, simXZ.y);
         Mesh mesh = BuildFacetedCoverRockMesh(name + "_Mesh", sizeXYZ);
         var go = new GameObject(name);
-        go.transform.SetParent(squadsContainer, false);
+        go.transform.SetParent(bouldersContainer, false);
         go.transform.position = new Vector3(simXZ.x, gy - 0.14f, simXZ.y);
         go.transform.rotation = Quaternion.Euler(0f, yawDeg, 0f);
         go.layer = Stage8Layers.Solid;
@@ -181,7 +184,6 @@ public class Stage9AInfantrySquads : MonoBehaviour
 
     static Mesh BuildFacetedCoverRockMesh(string name, Vector3 sizeXYZ)
     {
-        // Stylized Monument-Valley low-poly faceted boulder matching Blender 8A-1F cover boulders
         float phi = (1f + Mathf.Sqrt(5f)) * 0.5f;
         Vector3[] baseVerts =
         {
@@ -197,53 +199,349 @@ public class Stage9AInfantrySquads : MonoBehaviour
             4,9,5, 2,4,11, 6,2,10, 8,6,7, 9,8,1,
         };
 
-        var pos = new Vector3[tris.Length];
-        var cols = new Color[tris.Length];
+        var verts = new Vector3[tris.Length];
         var indices = new int[tris.Length];
+        var cols = new Color32[tris.Length];
         for (int i = 0; i < tris.Length; i++)
         {
             Vector3 v = baseVerts[tris[i]].normalized * 0.5f;
             v.x *= sizeXYZ.x * (1f + 0.14f * Mathf.Sin(v.z * 5f));
             v.z *= sizeXYZ.z * (1f + 0.12f * Mathf.Cos(v.x * 5f));
             v.y = Mathf.Max(0f, (v.y + 0.35f) * sizeXYZ.y);
-            pos[i] = v;
-            cols[i] = new Color(0.56f, 0.24f, 0.12f, 1f);
+            verts[i] = v;
             indices[i] = i;
+            cols[i] = new Color32(142, 62, 32, 255);
         }
-        var m = new Mesh { name = name };
-        m.vertices = pos;
-        m.colors = cols;
-        m.triangles = indices;
-        m.RecalculateNormals();
-        m.RecalculateBounds();
-        return m;
+
+        var mesh = new Mesh { name = name };
+        mesh.vertices = verts;
+        mesh.triangles = indices;
+        mesh.colors32 = cols;
+        mesh.RecalculateNormals();
+        mesh.RecalculateBounds();
+        return mesh;
     }
 
-    void SpawnAutoStanceSniper(string name, Dwd.SimCore.Team team, Vector2 posSim, Vector2 aimSim)
+    public SoldierVisual CreateSoldierVisual(int unitId, UnitKind kind, Team team, Transform parent)
     {
-        var report = EvaluateSniperAutoStance(name, team, posSim, aimSim);
-        LastStanceReports.Add(report);
+        bool isRifle = kind == UnitKind.Rifleman;
+        GameObject lod0Prefab = isRifle ? infantryLod0Prefab : sniperLod0Prefab;
+        GameObject lod1Prefab = isRifle ? infantryLod1Prefab : sniperLod1Prefab;
+        if (lod0Prefab == null) return null;
 
-        AnimationClip clip = report.stance == "Fire_Prone" ? snpFireProneClip : snpFireKneelClip;
-        var s = SpawnSoldier(name, SoldierKind.Sniper, team, posSim, aimSim, clip, true, 0.0f);
-        if (s != null && report.stance == "Fire_Prone")
+        var root = new GameObject($"Soldier_{team}_{kind}_{unitId:D2}");
+        root.transform.SetParent(parent, false);
+        root.transform.localScale = Vector3.one * infantryScale;
+        root.layer = Stage8Layers.Solid;
+
+        // Pick collider (capsule covering standing silhouette)
+        var cap = root.AddComponent<CapsuleCollider>();
+        cap.center = new Vector3(0f, 0.95f, 0f);
+        cap.radius = 0.58f;
+        cap.height = 1.95f;
+
+        // Selection ring (1.05m radius unscaled-ish world feel -> ~0.92 local * 1.15 = 1.06m)
+        var ringGo = new GameObject("SelectionRing");
+        ringGo.transform.SetParent(root.transform, false);
+        var lr = ringGo.AddComponent<LineRenderer>();
+        lr.useWorldSpace = false;
+        lr.loop = true;
+        lr.widthMultiplier = 0.14f;
+        lr.positionCount = 24;
+        lr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        lr.receiveShadows = false;
+        var ringMat = unlitFxMaterial != null
+            ? new Material(unlitFxMaterial)
+            : new Material(Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default"));
+        ringMat.color = new Color(0.22f, 1f, 0.38f, 0.95f);
+        lr.material = ringMat;
+        for (int s = 0; s < 24; s++)
         {
-            // Align prone body flush to local ground normal while facing aimSim
-            Vector3 fwd = new Vector3(aimSim.x - posSim.x, 0f, aimSim.y - posSim.y).normalized;
-            if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
-            SampleFootprintPlane(posSim, fwd, out _, out Vector3 normal, out _, out _);
-            Vector3 fwdProj = Vector3.ProjectOnPlane(fwd, normal).normalized;
-            if (fwdProj.sqrMagnitude < 1e-4f) fwdProj = fwd;
-            s.Root.transform.rotation = Quaternion.LookRotation(fwdProj, normal) * Quaternion.Euler(0f, modelYawOffsetDeg, 0f);
+            float ang = s * Mathf.PI * 2f / 24f;
+            lr.SetPosition(s, new Vector3(Mathf.Cos(ang) * 0.92f, 0.16f, Mathf.Sin(ang) * 0.92f));
         }
+        lr.enabled = false;
+
+        GameObject lod0 = Instantiate(lod0Prefab, root.transform, false);
+        lod0.name = "LOD0";
+        ApplySoldierMaterials(lod0, kind, team);
+        LodMixer m0 = CreateMixerGraph(lod0, isRifle);
+
+        LodMixer m1 = null;
+        var lodGroup = root.AddComponent<LODGroup>();
+        var r0 = lod0.GetComponentsInChildren<Renderer>(true);
+        if (lod1Prefab != null)
+        {
+            GameObject lod1 = Instantiate(lod1Prefab, root.transform, false);
+            lod1.name = "LOD1";
+            ApplySoldierMaterials(lod1, kind, team);
+            m1 = CreateMixerGraph(lod1, isRifle);
+            var r1 = lod1.GetComponentsInChildren<Renderer>(true);
+            lodGroup.SetLODs(new[]
+            {
+                new LOD(0.06f, r0),
+                new LOD(0.004f, r1),
+            });
+        }
+        else
+        {
+            lodGroup.SetLODs(new[] { new LOD(0.004f, r0) });
+        }
+        lodGroup.RecalculateBounds();
+
+        var sv = new SoldierVisual
+        {
+            UnitId = unitId,
+            Kind = kind,
+            Team = team,
+            Root = root,
+            SelectionRing = lr,
+            PickCollider = cap,
+            WasAlive = true,
+            LoopTime = (unitId * 0.17f) % 1.0f,
+            Lod0 = m0,
+            Lod1 = m1,
+        };
+        soldiers.Add(sv);
+        ApplyPoseToMixers(sv, "Idle", sv.LoopTime);
+        return sv;
     }
 
-    public SniperStanceReport EvaluateSniperAutoStance(string name, Dwd.SimCore.Team team, Vector2 posSim, Vector2 aimSim)
+    LodMixer CreateMixerGraph(GameObject targetGo, bool isRifle)
+    {
+        var anim = targetGo.GetComponentInChildren<Animator>();
+        if (anim == null) anim = targetGo.AddComponent<Animator>();
+
+        AnimationClip[] clips = isRifle
+            ? new[] { infIdleClip, infRunClip, infFireClip, infDeathClip }
+            : new[] { snpIdleClip, snpRunClip, snpFireKneelClip, snpFireProneClip, snpDeathClip };
+        string[] names = isRifle
+            ? new[] { "Idle", "Run", "Fire", "Death" }
+            : new[] { "Idle", "Run", "Fire_Kneel", "Fire_Prone", "Death" };
+
+        var graph = PlayableGraph.Create($"Graph_{targetGo.name}");
+        graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
+        var mixer = AnimationMixerPlayable.Create(graph, clips.Length);
+        var playables = new AnimationClipPlayable[clips.Length];
+        for (int i = 0; i < clips.Length; i++)
+        {
+            if (clips[i] == null) continue;
+            var cp = AnimationClipPlayable.Create(graph, clips[i]);
+            cp.SetSpeed(0.0);
+            graph.Connect(cp, 0, mixer, i);
+            mixer.SetInputWeight(i, i == 0 ? 1f : 0f);
+            playables[i] = cp;
+        }
+        var output = AnimationPlayableOutput.Create(graph, "Anim", anim);
+        output.SetSourcePlayable(mixer);
+        graph.Play();
+        graph.Evaluate(0f);
+
+        return new LodMixer
+        {
+            Graph = graph,
+            Mixer = mixer,
+            Clips = clips,
+            Names = names,
+            Playables = playables,
+            ActiveIdx = 0
+        };
+    }
+
+    public void UpdateSoldierVisual(SoldierVisual sv, in TankSnapshot prev, in TankSnapshot curr, float alpha, float frameDt)
+    {
+        if (sv == null || sv.Root == null) return;
+
+        float x = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.X), Stage9ARtsBootstrap.ToFloat(curr.Pos.X), alpha);
+        float z = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.Z), Stage9ARtsBootstrap.ToFloat(curr.Pos.Z), alpha);
+        float yaw = Mathf.LerpAngle(Stage9ARtsBootstrap.SimAngleToUnityYaw(prev.HullAngle), Stage9ARtsBootstrap.SimAngleToUnityYaw(curr.HullAngle), alpha);
+        float gy = Stage9ARtsBootstrap.SampleTerrainY(x, z);
+
+        sv.Root.transform.position = new Vector3(x, gy, z);
+        sv.GroundPos = sv.Root.transform.position;
+
+        float dx = Stage9ARtsBootstrap.ToFloat(curr.Pos.X - prev.Pos.X);
+        float dz = Stage9ARtsBootstrap.ToFloat(curr.Pos.Z - prev.Pos.Z);
+        float simSpeed = Mathf.Sqrt(dx * dx + dz * dz) / 0.05f;
+        float speed = Mathf.Max(simSpeed, Stage9ARtsBootstrap.ToFloat(curr.ForwardSpeed));
+
+        bool alive = curr.Alive != 0;
+        if (!alive)
+        {
+            if (sv.WasAlive)
+            {
+                sv.WasAlive = false;
+                sv.ShotPlaying = false;
+                sv.DeathTime = 0f;
+                sv.DeathDone = false;
+                if (sv.SelectionRing != null) sv.SelectionRing.enabled = false;
+                if (sv.PickCollider != null) sv.PickCollider.enabled = false;
+            }
+            if (!sv.DeathDone)
+                sv.DeathTime += Mathf.Max(0f, frameDt);
+
+            sv.Root.transform.rotation = Quaternion.Euler(0f, yaw + modelYawOffsetDeg, 0f);
+            float dLen = GetClipLength(sv.Lod0, "Death");
+            if (sv.DeathTime >= dLen - 0.02f)
+            {
+                sv.DeathTime = Mathf.Max(0f, dLen - 0.02f);
+                sv.DeathDone = true;
+            }
+            ApplyPoseToMixers(sv, "Death", sv.DeathTime);
+            return;
+        }
+
+        if (speed > 0.35f)
+        {
+            sv.WasFiring = false;
+            sv.ShotPlaying = false;
+            sv.Root.transform.rotation = Quaternion.Euler(0f, yaw + modelYawOffsetDeg, 0f);
+            float runRate = Mathf.Clamp(speed / 4.8f, 0.75f, 1.45f);
+            sv.LoopTime += Mathf.Max(0f, frameDt) * runRate;
+            float rLen = GetClipLength(sv.Lod0, "Run");
+            if (rLen > 0.01f) sv.LoopTime %= rLen;
+            ApplyPoseToMixers(sv, "Run", sv.LoopTime);
+            return;
+        }
+
+        if (curr.IsFiring != 0)
+        {
+            float aimX = Stage9ARtsBootstrap.ToFloat(curr.AimTargetPos.X);
+            float aimZ = Stage9ARtsBootstrap.ToFloat(curr.AimTargetPos.Z);
+            sv.AimWorldPos = new Vector3(aimX, Stage9ARtsBootstrap.SampleTerrainY(aimX, aimZ), aimZ);
+            Vector3 aimDir = new Vector3(aimX - x, 0f, aimZ - z);
+            if (aimDir.sqrMagnitude < 1e-4f) aimDir = Quaternion.Euler(0f, yaw, 0f) * Vector3.forward;
+            else aimDir.Normalize();
+            float aimYaw = Mathf.Atan2(aimDir.x, aimDir.z) * Mathf.Rad2Deg;
+
+            string animName;
+            if (sv.Kind == UnitKind.Rifleman)
+            {
+                animName = "Fire";
+                sv.Root.transform.rotation = Quaternion.LookRotation(aimDir, Vector3.up) * Quaternion.Euler(0f, modelYawOffsetDeg, 0f);
+            }
+            else
+            {
+                bool needReeval = !sv.WasFiring || Mathf.Abs(Mathf.DeltaAngle(aimYaw, sv.LastEvalAimYaw)) > 12f || (Time.time - sv.LastEvalTime) > 0.45f;
+                if (needReeval)
+                {
+                    var rep = EvaluateSniperAutoStance(sv.Root.name, sv.Team, new Vector2(x, z), new Vector2(aimX, aimZ), out Vector3 fitNormal);
+                    sv.ChosenStance = rep.stance;
+                    sv.ProneNormal = fitNormal;
+                    sv.LastEvalAimYaw = aimYaw;
+                    sv.LastEvalTime = Time.time;
+                    sv.LastEvalReason = rep.reason;
+                    sv.LastSlopeDeg = rep.slopeDeg;
+                    sv.LastProneLos = rep.proneLosClear;
+                    sv.LastKneelLos = rep.kneelLosClear;
+                }
+                animName = sv.ChosenStance;
+                if (animName == "Fire_Prone")
+                {
+                    Vector3 fwdProj = Vector3.ProjectOnPlane(aimDir, sv.ProneNormal).normalized;
+                    if (fwdProj.sqrMagnitude < 1e-4f) fwdProj = aimDir;
+                    sv.Root.transform.rotation = Quaternion.LookRotation(fwdProj, sv.ProneNormal) * Quaternion.Euler(0f, modelYawOffsetDeg, 0f);
+                }
+                else
+                {
+                    sv.Root.transform.rotation = Quaternion.LookRotation(aimDir, Vector3.up) * Quaternion.Euler(0f, modelYawOffsetDeg, 0f);
+                }
+            }
+
+            sv.WasFiring = true;
+            float animTime = 0f;
+            if (sv.ShotPlaying)
+            {
+                sv.ShotTime += Mathf.Max(0f, frameDt);
+                float fLen = GetClipLength(sv.Lod0, animName);
+                if (sv.ShotTime >= fLen)
+                {
+                    sv.ShotPlaying = false;
+                    sv.ShotTime = 0f;
+                    animTime = 0f;
+                }
+                else
+                {
+                    animTime = sv.ShotTime;
+                }
+            }
+            ApplyPoseToMixers(sv, animName, animTime);
+            return;
+        }
+
+        // Idle
+        sv.WasFiring = false;
+        sv.ShotPlaying = false;
+        sv.Root.transform.rotation = Quaternion.Euler(0f, yaw + modelYawOffsetDeg, 0f);
+        sv.LoopTime += Mathf.Max(0f, frameDt);
+        float iLen = GetClipLength(sv.Lod0, "Idle");
+        if (iLen > 0.01f) sv.LoopTime %= iLen;
+        ApplyPoseToMixers(sv, "Idle", sv.LoopTime);
+    }
+
+    public Vector3 OnSoldierFired(SoldierVisual sv)
+    {
+        if (sv == null || sv.Root == null) return Vector3.zero;
+        sv.ShotPlaying = true;
+        sv.ShotTime = 0f;
+
+        Vector3 aimDir = sv.AimWorldPos - sv.GroundPos;
+        aimDir.y = 0f;
+        if (aimDir.sqrMagnitude < 1e-4f)
+            aimDir = sv.Root.transform.rotation * Quaternion.Euler(0f, -modelYawOffsetDeg, 0f) * Vector3.forward;
+        aimDir.Normalize();
+
+        float muzzleH = sv.Kind == UnitKind.Rifleman
+            ? 1.52f
+            : (sv.ChosenStance == "Fire_Prone" ? 0.44f : 1.28f);
+        return sv.GroundPos + Vector3.up * muzzleH + aimDir * 1.05f;
+    }
+
+    static float GetClipLength(LodMixer lm, string name)
+    {
+        if (lm == null) return 0.5f;
+        for (int i = 0; i < lm.Names.Length; i++)
+            if (lm.Names[i] == name && lm.Clips[i] != null)
+                return Mathf.Max(0.05f, lm.Clips[i].length);
+        return 0.5f;
+    }
+
+    static void ApplyPoseToMixers(SoldierVisual sv, string animName, float timeSec)
+    {
+        sv.CurrentAnim = animName;
+        ApplyMixer(sv.Lod0, animName, timeSec);
+        ApplyMixer(sv.Lod1, animName, timeSec);
+    }
+
+    static void ApplyMixer(LodMixer lm, string animName, float timeSec)
+    {
+        if (lm == null || !lm.Graph.IsValid()) return;
+        int targetIdx = 0;
+        for (int i = 0; i < lm.Names.Length; i++)
+        {
+            if (lm.Names[i] == animName) { targetIdx = i; break; }
+        }
+        if (lm.ActiveIdx != targetIdx)
+        {
+            for (int i = 0; i < lm.Names.Length; i++)
+                lm.Mixer.SetInputWeight(i, i == targetIdx ? 1f : 0f);
+            lm.ActiveIdx = targetIdx;
+        }
+        if (lm.Playables[targetIdx].IsValid())
+        {
+            double len = lm.Clips[targetIdx] != null ? Math.Max(0.01, lm.Clips[targetIdx].length) : 0.5;
+            double clamped = Math.Min(Math.Max(0.0, (double)timeSec), len);
+            lm.Playables[targetIdx].SetTime(clamped);
+        }
+        lm.Graph.Evaluate(0f);
+    }
+
+    public SniperStanceReport EvaluateSniperAutoStance(string unitName, Team team, Vector2 posSim, Vector2 aimSim, out Vector3 fitNormal)
     {
         Vector3 fwd = new Vector3(aimSim.x - posSim.x, 0f, aimSim.y - posSim.y).normalized;
         if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
 
-        SampleFootprintPlane(posSim, fwd, out float centerY, out Vector3 fitNormal, out float slopeDeg, out float maxErr);
+        SampleFootprintPlane(posSim, fwd, out float centerY, out fitNormal, out float slopeDeg, out float maxErr);
 
         float proneEyeY = centerY + 0.42f * infantryScale;
         float kneelEyeY = centerY + 1.22f * infantryScale;
@@ -256,9 +554,26 @@ public class Stage9AInfantrySquads : MonoBehaviour
             Vector3 dir = tgt - eye;
             float dist = dir.magnitude;
             if (dist < 0.2f) { blocker = "clear"; return true; }
-            if (Physics.Raycast(eye, dir / dist, out RaycastHit hit, dist - 0.15f, losMask, QueryTriggerInteraction.Ignore))
+            var hits = Physics.RaycastAll(eye, dir / dist, dist - 0.15f, losMask, QueryTriggerInteraction.Ignore);
+            float bestDist = float.MaxValue;
+            string bestName = null;
+            for (int h = 0; h < hits.Length; h++)
             {
-                blocker = $"blocked_by_{hit.collider.gameObject.name}_at_{hit.distance:0.2f}m";
+                var hit = hits[h];
+                string objName = hit.collider.gameObject.name;
+                string rootName = hit.collider.transform.root != null ? hit.collider.transform.root.name : "";
+                if (objName.StartsWith("Tank_") || objName.StartsWith("Soldier_") ||
+                    rootName.StartsWith("Tank_") || rootName.StartsWith("Soldier_"))
+                    continue;
+                if (hit.distance < bestDist)
+                {
+                    bestDist = hit.distance;
+                    bestName = objName;
+                }
+            }
+            if (bestName != null)
+            {
+                blocker = $"blocked_by_{bestName}_at_{bestDist:0.2f}m";
                 return false;
             }
             blocker = "clear";
@@ -276,7 +591,7 @@ public class Stage9AInfantrySquads : MonoBehaviour
 
         return new SniperStanceReport
         {
-            name = name,
+            name = unitName,
             team = team.ToString(),
             stance = stance,
             reason = reason,
@@ -320,127 +635,39 @@ public class Stage9AInfantrySquads : MonoBehaviour
         }
     }
 
-    AnimatedSoldier SpawnSoldier(
-        string name,
-        SoldierKind kind,
-        Dwd.SimCore.Team team,
-        Vector2 posSim,
-        Vector2 aimSim,
-        AnimationClip clip,
-        bool loop,
-        float phaseFrac)
+    Mesh EnsureRestPosUvMesh(Mesh src)
     {
-        GameObject lod0Prefab = kind == SoldierKind.Rifleman ? infantryLod0Prefab : sniperLod0Prefab;
-        GameObject lod1Prefab = kind == SoldierKind.Rifleman ? infantryLod1Prefab : sniperLod1Prefab;
-        if (lod0Prefab == null) return null;
+        if (src == null) return null;
+        if (restPosMeshCache.TryGetValue(src, out Mesh cached)) return cached;
 
-        float gy = Stage9ARtsBootstrap.SampleTerrainY(posSim.x, posSim.y);
-        Vector3 dir = new Vector3(aimSim.x - posSim.x, 0f, aimSim.y - posSim.y);
-        if (dir.sqrMagnitude < 1e-4f) dir = Vector3.forward;
-
-        var root = new GameObject(name);
-        root.transform.SetParent(squadsContainer, false);
-        root.transform.position = new Vector3(posSim.x, gy, posSim.y);
-        root.transform.rotation = Quaternion.LookRotation(dir.normalized, Vector3.up) * Quaternion.Euler(0f, modelYawOffsetDeg, 0f);
-        root.transform.localScale = Vector3.one * infantryScale;
-
-        GameObject lod0 = Instantiate(lod0Prefab, root.transform, false);
-        lod0.name = "LOD0";
-        ApplySoldierMaterials(lod0, kind, team);
-
-        var lodGroup = root.AddComponent<LODGroup>();
-        var r0 = lod0.GetComponentsInChildren<Renderer>(true);
-        if (lod1Prefab != null)
+        Mesh clone = Instantiate(src);
+        clone.name = src.name + "_RestPosUV";
+        Vector3[] verts = clone.vertices;
+        var uv0 = new Vector2[verts.Length];
+        var uv1 = new Vector2[verts.Length];
+        for (int i = 0; i < verts.Length; i++)
         {
-            // Keep LOD1 only as static renderer list if same rig isn't driven, OR skip separate un-animated LOD1 at close range
-            // For animated soldiers we mirror Playable onto LOD0 and use crisp screen cull for LOD1 only when identical animator drives it.
-            // To guarantee synced animation at any distance, drive LOD0 when close and drive LOD1 too!
-            GameObject lod1 = Instantiate(lod1Prefab, root.transform, false);
-            lod1.name = "LOD1";
-            ApplySoldierMaterials(lod1, kind, team);
-            AttachPlayable(lod1, clip, loop, phaseFrac);
-            var r1 = lod1.GetComponentsInChildren<Renderer>(true);
-            lodGroup.SetLODs(new[]
-            {
-                new LOD(0.06f, r0),
-                new LOD(0.004f, r1),
-            });
+            Vector3 v = verts[i];
+            uv0[i] = new Vector2((v.x + 2f) * 0.25f, (v.y + 2f) * 0.25f);
+            uv1[i] = new Vector2((v.z + 2f) * 0.25f, 1f);
         }
-        else
-        {
-            lodGroup.SetLODs(new[] { new LOD(0.004f, r0) });
-        }
-        lodGroup.RecalculateBounds();
-
-        return AttachPlayable(lod0, clip, loop, phaseFrac, root);
+        clone.uv = uv0;
+        clone.uv2 = uv1;
+        restPosMeshCache[src] = clone;
+        return clone;
     }
 
-    AnimatedSoldier AttachPlayable(GameObject targetGo, AnimationClip clip, bool loop, float phaseFrac, GameObject recordRoot = null)
+    void ApplySoldierMaterials(GameObject rootGo, UnitKind kind, Team team)
     {
-        if (clip == null) return null;
-        var anim = targetGo.GetComponentInChildren<Animator>();
-        if (anim == null) anim = targetGo.AddComponent<Animator>();
-
-        var graph = PlayableGraph.Create($"Graph_{targetGo.name}");
-        graph.SetTimeUpdateMode(DirectorUpdateMode.GameTime);
-        var playable = AnimationClipPlayable.Create(graph, clip);
-        double startTime = clip.length > 0.01f ? phaseFrac * clip.length : 0.0;
-        playable.SetTime(startTime);
-        var output = AnimationPlayableOutput.Create(graph, "Anim", anim);
-        output.SetSourcePlayable(playable);
-        graph.Play();
-        graph.Evaluate(0f);
-
-        var rec = new AnimatedSoldier
-        {
-            Root = recordRoot,
-            Graph = graph,
-            ClipPlayable = playable,
-            Clip = clip,
-            PhaseOffset = (float)startTime,
-            Loop = loop,
-        };
-        soldiers.Add(rec);
-        return rec;
-    }
-
-    void Update()
-    {
-        for (int i = 0; i < soldiers.Count; i++)
-        {
-            var s = soldiers[i];
-            if (!s.Graph.IsValid() || s.Clip == null || !s.Loop || s.Clip.length <= 0.01f) continue;
-            double t = s.ClipPlayable.GetTime();
-            if (t > s.Clip.length)
-                s.ClipPlayable.SetTime(t % s.Clip.length);
-        }
-    }
-
-    public void ForceEvaluateAnimations()
-    {
-        for (int i = 0; i < soldiers.Count; i++)
-        {
-            var s = soldiers[i];
-            if (s.Graph.IsValid())
-                s.Graph.Evaluate(0f);
-        }
-    }
-
-    void OnDestroy()
-    {
-        Clear();
-    }
-
-    void ApplySoldierMaterials(GameObject rootGo, SoldierKind kind, Dwd.SimCore.Team team)
-    {
-        Material uniformMat = (kind == SoldierKind.Rifleman)
-            ? (team == Dwd.SimCore.Team.Blue ? blueInfantryUniformMat : redInfantryUniformMat)
-            : (team == Dwd.SimCore.Team.Blue ? blueSniperUniformMat : redSniperUniformMat);
+        Material uniformMat = (kind == UnitKind.Rifleman)
+            ? (team == Team.Blue ? blueInfantryUniformMat : redInfantryUniformMat)
+            : (team == Team.Blue ? blueSniperUniformMat : redSniperUniformMat);
 
         var smrs = rootGo.GetComponentsInChildren<SkinnedMeshRenderer>(true);
         for (int i = 0; i < smrs.Length; i++)
         {
             var smr = smrs[i];
+            smr.sharedMesh = EnsureRestPosUvMesh(smr.sharedMesh);
             smr.updateWhenOffscreen = true;
             smr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
             smr.receiveShadows = true;
@@ -458,5 +685,10 @@ public class Stage9AInfantrySquads : MonoBehaviour
             }
             smr.sharedMaterials = mapped;
         }
+    }
+
+    void OnDestroy()
+    {
+        Clear();
     }
 }

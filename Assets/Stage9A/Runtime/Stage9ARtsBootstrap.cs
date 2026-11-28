@@ -70,6 +70,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     {
         public int UnitId;
         public Team Team;
+        public UnitKind Kind;
+        public Stage9AInfantrySquads.SoldierVisual Soldier;
         public GameObject Root;
         public Transform HullPivot;
         public Transform TurretPivot;
@@ -162,13 +164,14 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             var u = tape.Units[i];
             World.SpawnTank(u.Team, new FixVec2(Fix32.FromRaw(u.PosXRaw), Fix32.FromRaw(u.PosZRaw)), Fix32.FromRaw(u.FacingRaw));
         }
+        World.SpawnCombinedArmsInfantry();
 
         BuildAllTankVisuals();
         if (cameraController != null) cameraController.FocusOverview();
         IsInitialized = true;
     }
 
-    public void InitializeFromGridAndUnits(SimMapGrid grid, CommandTape tape)
+    public void InitializeFromGridAndUnits(SimMapGrid grid, CommandTape tape, bool includeInfantry = false)
     {
         MapGrid = grid;
         MapGrid.ClearDynamic();
@@ -178,7 +181,20 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             var u = tape.Units[i];
             World.SpawnTank(u.Team, new FixVec2(Fix32.FromRaw(u.PosXRaw), Fix32.FromRaw(u.PosZRaw)), Fix32.FromRaw(u.FacingRaw));
         }
+        if (includeInfantry)
+            World.SpawnCombinedArmsInfantry();
 
+        ClearVisuals();
+        BuildAllTankVisuals();
+        IsInitialized = true;
+    }
+
+    public void InitializeCustomMatch(SimMapGrid grid, uint seed, Action<SimWorld> populate)
+    {
+        MapGrid = grid;
+        MapGrid.ClearDynamic();
+        World = new SimWorld(MapGrid, SimConfig.CreateDefault(), seed);
+        populate?.Invoke(World);
         ClearVisuals();
         BuildAllTankVisuals();
         IsInitialized = true;
@@ -206,15 +222,35 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         var container = GameObject.Find("Stage9A_Units");
         if (container == null) container = new GameObject("Stage9A_Units");
 
+        infantrySquads?.BuildCoverBoulders();
+
         for (int i = 0; i < World.TankCount; i++)
         {
             ref readonly TankState t = ref World.Tanks[i];
-            TankVisual tv = CreateTankVisual(i, t.Team, container.transform);
-            TankVisuals.Add(tv);
-            ApplyTankPose(tv, World.CurrTankSnapshots[i], World.CurrTankSnapshots[i], 1f, 0f);
+            if (t.Kind == UnitKind.Tank)
+            {
+                TankVisual tv = CreateTankVisual(i, t.Team, container.transform);
+                TankVisuals.Add(tv);
+                ApplyTankPose(tv, World.CurrTankSnapshots[i], World.CurrTankSnapshots[i], 1f, 0f);
+            }
+            else if (infantrySquads != null)
+            {
+                var sv = infantrySquads.CreateSoldierVisual(i, t.Kind, t.Team, container.transform);
+                var tv = new TankVisual
+                {
+                    UnitId = i,
+                    Team = t.Team,
+                    Kind = t.Kind,
+                    Soldier = sv,
+                    Root = sv != null ? sv.Root : new GameObject($"Soldier_{i}"),
+                    SelectionRing = sv?.SelectionRing,
+                    PickCollider = sv?.PickCollider,
+                    WasAlive = true
+                };
+                TankVisuals.Add(tv);
+                ApplyTankPose(tv, World.CurrTankSnapshots[i], World.CurrTankSnapshots[i], 1f, 0f);
+            }
         }
-
-        infantrySquads?.BuildSquads();
     }
 
     TankVisual CreateTankVisual(int unitId, Team team, Transform parent)
@@ -511,22 +547,36 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 Vector3 wp = ToWorldPos(ev.Pos, SampleTerrainY(ToFloat(ev.Pos.X), ToFloat(ev.Pos.Z)));
                 if (ev.Type == SimEventType.Fired)
                 {
-                    float muzzleY = wp.y + 1.72f;
-                    if (ev.UnitId >= 0 && ev.UnitId < TankVisuals.Count && TankVisuals[ev.UnitId].BarrelPivot != null)
+                    if (ev.UnitKind != UnitKind.Tank && ev.UnitId >= 0 && ev.UnitId < TankVisuals.Count && TankVisuals[ev.UnitId].Soldier != null && infantrySquads != null)
                     {
-                        var bp = TankVisuals[ev.UnitId].BarrelPivot;
-                        wp = bp.TransformPoint(muzzleLocalOffset);
-                        muzzleY = wp.y;
+                        Vector3 mPos = infantrySquads.OnSoldierFired(TankVisuals[ev.UnitId].Soldier);
+                        vfxController.SpawnSmallMuzzleFlash(mPos, ev.UnitKind == UnitKind.Sniper);
                     }
-                    vfxController.SpawnMuzzleFlash(new Vector3(wp.x, muzzleY, wp.z));
+                    else
+                    {
+                        float muzzleY = wp.y + 1.72f;
+                        if (ev.UnitId >= 0 && ev.UnitId < TankVisuals.Count && TankVisuals[ev.UnitId].BarrelPivot != null)
+                        {
+                            var bp = TankVisuals[ev.UnitId].BarrelPivot;
+                            wp = bp.TransformPoint(muzzleLocalOffset);
+                            muzzleY = wp.y;
+                        }
+                        vfxController.SpawnMuzzleFlash(new Vector3(wp.x, muzzleY, wp.z));
+                    }
                 }
                 else if (ev.Type == SimEventType.Hit)
                 {
-                    vfxController.SpawnExplosion(new Vector3(wp.x, wp.y + 1.15f, wp.z), 1.0f);
+                    if (ev.UnitKind != UnitKind.Tank)
+                        vfxController.SpawnBulletImpact(new Vector3(wp.x, wp.y + 1.15f, wp.z));
+                    else
+                        vfxController.SpawnExplosion(new Vector3(wp.x, wp.y + 1.15f, wp.z), 1.0f);
                 }
                 else if (ev.Type == SimEventType.Destroyed)
                 {
-                    vfxController.SpawnExplosion(new Vector3(wp.x, wp.y + 1.3f, wp.z), 2.4f);
+                    if (ev.UnitKind == UnitKind.Tank)
+                        vfxController.SpawnExplosion(new Vector3(wp.x, wp.y + 1.3f, wp.z), 2.4f);
+                    else
+                        vfxController.SpawnBulletImpact(new Vector3(wp.x, wp.y + 0.9f, wp.z));
                 }
             }
         }
@@ -547,6 +597,22 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
     void ApplyTankPose(TankVisual tv, in TankSnapshot prev, in TankSnapshot curr, float alpha, float frameDt)
     {
+        if (tv.Kind != UnitKind.Tank)
+        {
+            if (tv.Soldier != null && infantrySquads != null)
+            {
+                infantrySquads.UpdateSoldierVisual(tv.Soldier, prev, curr, alpha, frameDt);
+                tv.GroundPos = tv.Soldier.GroundPos;
+            }
+            if (tv.WasAlive && curr.Alive == 0)
+            {
+                tv.WasAlive = false;
+                SelectedUnitIds.Remove(tv.UnitId);
+                if (tv.SelectionRing != null) tv.SelectionRing.enabled = false;
+            }
+            return;
+        }
+
         float x = Mathf.Lerp(ToFloat(prev.Pos.X), ToFloat(curr.Pos.X), alpha);
         float z = Mathf.Lerp(ToFloat(prev.Pos.Z), ToFloat(curr.Pos.Z), alpha);
         float hullYaw = Mathf.LerpAngle(SimAngleToUnityYaw(prev.HullAngle), SimAngleToUnityYaw(curr.HullAngle), alpha);
@@ -712,13 +778,13 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 bool showBar = SelectedUnitIds.Contains(tv.UnitId) || snap.Hp < snap.MaxHp;
                 if (!showBar) continue;
 
-                Vector3 worldTop = tv.Root.transform.position + new Vector3(0f, 3.0f, 0f);
+                Vector3 worldTop = tv.Root.transform.position + new Vector3(0f, tv.Kind == UnitKind.Tank ? 3.0f : 2.35f, 0f);
                 Vector3 sp = cam.WorldToScreenPoint(worldTop);
                 if (sp.z <= 0f) continue;
 
                 float guiX = sp.x;
                 float guiY = Screen.height - sp.y;
-                float bw = 34f;
+                float bw = tv.Kind == UnitKind.Tank ? 34f : 24f;
                 float bh = 4f;
                 float frac = Mathf.Clamp01((float)snap.Hp / Mathf.Max(1, snap.MaxHp));
 
@@ -736,6 +802,12 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         {
             int blueAlive = World.CountAlive(Team.Blue);
             int redAlive = World.CountAlive(Team.Red);
+            int blueTotal = 0, redTotal = 0;
+            for (int u = 0; u < World.TankCount; u++)
+            {
+                if (World.Tanks[u].Team == Team.Blue) blueTotal++;
+                else redTotal++;
+            }
             float fps = 1f / Mathf.Max(Time.unscaledDeltaTime, 0.0001f);
             string weatherCn = stage8Controller == null ? "正午" :
                 (stage8Controller.currentState == "aurora" ? "极光夜" :
@@ -748,7 +820,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             GUI.DrawTexture(new Rect(12f, 10f, 1180f, 30f), whiteTex);
             GUI.color = Color.white;
             GUI.Label(new Rect(22f, 15f, 1160f, 24f),
-                $"DWD 9A (Unity 6.7 + Dwd.SimCore 20Hz) | Blue: {blueAlive}/32  Red: {redAlive}/32 | Tick: {World.CurrentTick} | Sim: {LastSimStepMs:0.00}ms | FPS: {fps:0} | 天气:{weatherCn} | 画质:{qualCn} | [Tab]自动对攻:{(AutoBattleEnabled ? "ON" : "OFF")}{amTag}");
+                $"DWD 9A (Unity 6.7 + Dwd.SimCore 20Hz) | Blue: {blueAlive}/{blueTotal}  Red: {redAlive}/{redTotal} | Tick: {World.CurrentTick} | Sim: {LastSimStepMs:0.00}ms | FPS: {fps:0} | 天气:{weatherCn} | 画质:{qualCn} | [Tab]自动对攻:{(AutoBattleEnabled ? "ON" : "OFF")}{amTag}");
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.68f);
             GUI.DrawTexture(new Rect(12f, Screen.height - 34f, 1260f, 24f), whiteTex);

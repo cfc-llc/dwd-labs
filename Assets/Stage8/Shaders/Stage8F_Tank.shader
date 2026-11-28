@@ -13,6 +13,7 @@ Shader "Stage8F/Tank"
         _TeamColorAlpha ("Team Color Alpha", Range(0, 1)) = 0.30
         _GhillieMode ("Ghillie B-Channel Mode", Float) = 0.0
         _CamoScale ("Camo Pattern Scale", Float) = 1.0
+        _UseRestPosUV ("Use Rest-Pose UV0/UV1 for Camo", Float) = 0.0
         _DustStrength ("Ground Dust Strength", Range(0, 1)) = 1.0
         _EdgeWearStrength ("Edge Wear Strength", Range(0, 1)) = 1.0
         _SandPatinaTex ("Sand Patina", 2D) = "white" {}
@@ -36,6 +37,7 @@ Shader "Stage8F/Tank"
             float _TeamColorAlpha;
             float _GhillieMode;
             float _CamoScale;
+            float _UseRestPosUV;
             float _DustStrength;
             float _EdgeWearStrength;
         CBUFFER_END
@@ -155,6 +157,7 @@ Shader "Stage8F/Tank"
             float4 positionOS : POSITION;
             float3 normalOS : NORMAL;
             float4 color : COLOR;
+            float2 uv0 : TEXCOORD0;
             float4 uv1 : TEXCOORD1;
             UNITY_VERTEX_INPUT_INSTANCE_ID
         };
@@ -176,7 +179,9 @@ Shader "Stage8F/Tank"
             UNITY_SETUP_INSTANCE_ID(input);
             UNITY_TRANSFER_INSTANCE_ID(input, o);
             UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
-            o.posOS = input.positionOS.xyz;
+            o.posOS = (_UseRestPosUV > 0.5)
+                ? (float3(input.uv0.x, input.uv0.y, input.uv1.x) * 4.0 - 2.0)
+                : input.positionOS.xyz;
             o.posWS = TransformObjectToWorld(input.positionOS.xyz);
             o.normalWS = TransformObjectToWorldNormal(input.normalOS);
             o.positionCS = TransformWorldToHClip(o.posWS);
@@ -206,7 +211,7 @@ Shader "Stage8F/Tank"
                     half3(0.85, 0.84, 0.78), 0.1h, 0.12h, 1.0h, 0.5h, 0.95h, (half3)emCol, 1.0h), 1.0h);
             }
 
-            float4 pat = SAMPLE_TEXTURE2D(_SandPatinaTex, sampler_SandPatinaTex, posWS.xz * 0.45);
+            float4 pat = SAMPLE_TEXTURE2D(_SandPatinaTex, sampler_SandPatinaTex, (_UseRestPosUV > 0.5 ? input.posOS.xz : posWS.xz) * 0.45);
             float patS = clamp(dot(pat.rgb, float3(0.35, 0.45, 0.20)) * 1.35, 0.25, 1.15);
             float edgeWear = saturate(length(fwidth(wn)) * 0.35) * _EdgeWearStrength;
             float isTeam = (_PaintMode > 0.5) ? step(0.5, input.color0.g) : 0.0;

@@ -30,7 +30,7 @@ Material:
     m_Ints: []
     m_Floats:
     - _CamoScale: 3.6
-    - _DustStrength: 0.18
+    - _DustStrength: 0.08
     - _EdgeWearStrength: 0
     - _EmissiveStrength: 1.1
     - _GhillieMode: 1
@@ -40,6 +40,7 @@ Material:
     - _PaintMode: 2
     - _Roughness: 0.84
     - _TeamColorAlpha: 0.75
+    - _UseRestPosUV: 1
     m_Colors:
     - _BaseColor: {r: 0.48, g: 0.39, b: 0.22, a: 1}
     - _TeamColor: {r: 0.76, g: 0.17, b: 0.2, a: 1}

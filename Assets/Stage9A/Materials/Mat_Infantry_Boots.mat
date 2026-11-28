@@ -40,6 +40,7 @@ Material:
     - _PaintMode: 0
     - _Roughness: 0.62
     - _TeamColorAlpha: 0
+    - _UseRestPosUV: 0
     m_Colors:
     - _BaseColor: {r: 0.24, g: 0.17, b: 0.11, a: 1}
     - _TeamColor: {r: 0, g: 0, b: 0, a: 1}

@@ -485,12 +485,15 @@ public class Stage9AVfxController : MonoBehaviour
             float x = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev[i].Pos.X), Stage9ARtsBootstrap.ToFloat(curr[i].Pos.X), alpha);
             float z = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev[i].Pos.Z), Stage9ARtsBootstrap.ToFloat(curr[i].Pos.Z), alpha);
             float gy = sampleTerrainY(x, z);
-            go.transform.position = new Vector3(x, gy + 1.55f, z);
+            float heightOff = curr[i].Kind == ProjectileKind.TankShell ? 1.55f : (curr[i].Kind == ProjectileKind.SniperRound ? 1.05f : 1.48f);
+            go.transform.position = new Vector3(x, gy + heightOff, z);
 
             Vector3 vel = new Vector3(Stage9ARtsBootstrap.ToFloat(curr[i].Vel.X), 0f, Stage9ARtsBootstrap.ToFloat(curr[i].Vel.Z));
             if (vel.sqrMagnitude > 0.01f)
                 go.transform.rotation = Quaternion.LookRotation(vel.normalized, Vector3.up);
-            go.transform.localScale = new Vector3(0.32f, 0.32f, 2.8f);
+            go.transform.localScale = curr[i].Kind == ProjectileKind.TankShell
+                ? new Vector3(0.32f, 0.32f, 2.8f)
+                : (curr[i].Kind == ProjectileKind.SniperRound ? new Vector3(0.11f, 0.11f, 3.8f) : new Vector3(0.09f, 0.09f, 1.9f));
             go.GetComponent<MeshRenderer>().sharedMaterial = curr[i].Team == Team.Blue ? blueTracerMat : redTracerMat;
         }
     }
@@ -498,6 +501,18 @@ public class Stage9AVfxController : MonoBehaviour
     public void SpawnMuzzleFlash(Vector3 pos)
     {
         SpawnSimpleFx(pos, sphereMesh, new Color(2.4f, 1.95f, 0.72f, 0.95f), 0.75f, 1.85f, 0.14f, Vector3.zero);
+    }
+
+    public void SpawnSmallMuzzleFlash(Vector3 pos, bool isSniper)
+    {
+        float s0 = isSniper ? 0.36f : 0.24f;
+        float s1 = isSniper ? 0.80f : 0.52f;
+        SpawnSimpleFx(pos, sphereMesh, new Color(2.6f, 2.15f, 0.85f, 0.96f), s0, s1, 0.09f, Vector3.zero);
+    }
+
+    public void SpawnBulletImpact(Vector3 pos)
+    {
+        SpawnSimpleFx(pos, sphereMesh, new Color(2.2f, 1.65f, 0.55f, 0.92f), 0.22f, 0.55f, 0.14f, Vector3.up * 0.85f);
     }
 
     public void SpawnExplosion(Vector3 pos, float scale)

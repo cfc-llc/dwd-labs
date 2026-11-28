@@ -8,6 +8,20 @@ namespace Dwd.SimCore
         Red = 1
     }
 
+    public enum UnitKind : byte
+    {
+        Tank = 0,
+        Rifleman = 1,
+        Sniper = 2
+    }
+
+    public enum ProjectileKind : byte
+    {
+        TankShell = 0,
+        RifleBullet = 1,
+        SniperRound = 2
+    }
+
     public enum OrderType : byte
     {
         None = 0,
@@ -92,6 +106,7 @@ namespace Dwd.SimCore
     {
         public int Id;
         public Team Team;
+        public UnitKind Kind;
         public byte Alive;
         public FixVec2 Pos;
         public FixVec2 Vel;
@@ -119,6 +134,8 @@ namespace Dwd.SimCore
         public int ProgressCheckTicks;
         public Fix32 GroupSettleRadius;
         public Fix32 BestSlotDist;
+        public byte IsFiring;
+        public FixVec2 AimTargetPos;
     }
 
     public struct ProjectileState
@@ -126,6 +143,7 @@ namespace Dwd.SimCore
         public int Id;
         public byte Active;
         public Team Team;
+        public ProjectileKind Kind;
         public int OwnerId;
         public FixVec2 Pos;
         public FixVec2 PrevPos;
@@ -150,6 +168,8 @@ namespace Dwd.SimCore
         public int Tick;
         public SimEventType Type;
         public Team Team;
+        public UnitKind UnitKind;
+        public UnitKind OtherUnitKind;
         public int UnitId;
         public int OtherUnitId;
         public FixVec2 Pos;
@@ -160,6 +180,7 @@ namespace Dwd.SimCore
     {
         public int Id;
         public Team Team;
+        public UnitKind Kind;
         public byte Alive;
         public FixVec2 Pos;
         public Fix32 HullAngle;
@@ -170,6 +191,8 @@ namespace Dwd.SimCore
         public Fix32 TrackDist;
         public OrderType OrderType;
         public FixVec2 AssignedGoalPos;
+        public byte IsFiring;
+        public FixVec2 AimTargetPos;
     }
 
     public struct ProjectileSnapshot
@@ -177,6 +200,7 @@ namespace Dwd.SimCore
         public int Id;
         public byte Active;
         public Team Team;
+        public ProjectileKind Kind;
         public FixVec2 Pos;
         public FixVec2 Vel;
     }
