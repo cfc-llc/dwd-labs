@@ -171,13 +171,13 @@ public static class Stage9ABuilder
             "Assets/Stage9A/Materials/Mat_Tank_ArmorRed.mat"
         });
         string blueYaml = File.ReadAllText("Assets/Stage9A/Materials/Mat_Tank_ArmorBlue.mat");
-        if (!blueYaml.Contains("_PaintMode: 1") || !blueYaml.Contains("_TeamColor:"))
-            throw new System.Exception($"[Stage9A] Mat_Tank_ArmorBlue.mat failed to serialize _PaintMode/_TeamColor!\n{blueYaml}");
+        if (!blueYaml.Contains("_PaintMode: 1") || !blueYaml.Contains("_TeamColor:") || !blueYaml.Contains("_TeamColorAlpha:"))
+            throw new System.Exception($"[Stage9A] Mat_Tank_ArmorBlue.mat failed to serialize _PaintMode/_TeamColor/_TeamColorAlpha!\n{blueYaml}");
         Debug.Log($"[Stage9A] Scene built and saved: {ScenePath}");
     }
 
     static Material CreateOrUpdateTankMat(string path, Material template, Color color, float metallic, float roughness,
-        float paintMode = 0f, float ignoreVc = 1f, Color? teamColor = null)
+        float paintMode = 0f, float ignoreVc = 1f, Color? teamColor = null, float teamColorAlpha = 0.30f)
     {
         Shader tankShader = Shader.Find("Stage8F/Tank") ?? (template != null ? template.shader : null);
         var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
@@ -201,6 +201,7 @@ public static class Stage9ABuilder
         mat.SetFloat("_PaintMode", paintMode);
         mat.SetFloat("_IgnoreVertexColor", ignoreVc);
         if (teamColor.HasValue) mat.SetColor("_TeamColor", teamColor.Value);
+        mat.SetFloat("_TeamColorAlpha", teamColorAlpha);
         EditorUtility.SetDirty(mat);
         return mat;
     }

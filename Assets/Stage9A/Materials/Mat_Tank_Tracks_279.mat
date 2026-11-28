@@ -35,6 +35,7 @@ Material:
     - _Metallic: 0.25
     - _PaintMode: 0
     - _Roughness: 0.82
+    - _TeamColorAlpha: 0.3
     m_Colors:
     - _BaseColor: {r: 0.09999997, g: 0.09999997, b: 0.10999996, a: 1}
     - _TeamColor: {r: 0, g: 0, b: 0, a: 1}

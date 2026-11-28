@@ -10,6 +10,7 @@ Shader "Stage8F/Tank"
         _PaintMode ("Paint Mode (0=Flat, 1=VoronoiDesert, 2=DigitalCamo)", Float) = 0.0
         _IgnoreVertexColor ("Ignore Vertex Color Tint", Float) = 0.0
         _TeamColor ("Team Color", Color) = (0.20, 0.42, 0.78, 1)
+        _TeamColorAlpha ("Team Color Alpha", Range(0, 1)) = 0.30
         _SandPatinaTex ("Sand Patina", 2D) = "white" {}
     }
     SubShader
@@ -28,6 +29,7 @@ Shader "Stage8F/Tank"
             float _PaintMode;
             float _IgnoreVertexColor;
             float4 _TeamColor;
+            float _TeamColorAlpha;
         CBUFFER_END
 
         float3 TankHash33(int3 p)
@@ -170,7 +172,10 @@ Shader "Stage8F/Tank"
             {
                 float3 camoCol = (_PaintMode < 1.5) ? EvalVoronoiDesertCamo(input.posOS) : EvalDigitalCamo(input.posOS, viewDist);
                 float3 tcCol = _TeamColor.rgb * lerp(0.92, 1.06, Stage8Fbm3(input.posOS.xz * 2.2 + input.posOS.y * 1.4));
-                alb = lerp(camoCol, tcCol, isTeam) * lerp(0.95, 1.05, Stage8Fbm3(input.posOS.xz * 1.35 + input.posOS.y));
+                float3 camoSrgb = pow(max(camoCol, 1e-5), 1.0 / 2.2);
+                float3 tcSrgb = pow(max(tcCol, 1e-5), 1.0 / 2.2);
+                float3 mixed = pow(max(lerp(camoSrgb, tcSrgb, saturate(isTeam * _TeamColorAlpha)), 0.0), 2.2);
+                alb = mixed * lerp(0.95, 1.05, Stage8Fbm3(input.posOS.xz * 1.35 + input.posOS.y));
             }
             else
             {
