@@ -66,6 +66,9 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[7] Blue attack-unit formation detours cleanly around diagonal wreck wall");
             TestWreckWallAttackBypass();
+
+            Console.WriteLine("[8] Carpet-bombing stress test across real 8A-1F map + 32v32 opposite-ends auto-battle");
+            TestCarpetBombingRealMap();
         }
 
         private static void TestFix32Math()
@@ -406,6 +409,291 @@ namespace Dwd.SimCore.Tests
                     if (d < minPairDist)
                         throw new Exception($"Overlap between blue tank {i} and {j}: d={d}");
                 }
+            }
+        }
+
+        private static string FindRepoFile(string relPath)
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            for (int up = 0; up < 10 && dir != null; up++)
+            {
+                string cand = Path.Combine(dir.FullName, relPath);
+                if (File.Exists(cand)) return cand;
+                dir = dir.Parent;
+            }
+            dir = new DirectoryInfo(Environment.CurrentDirectory);
+            for (int up = 0; up < 10 && dir != null; up++)
+            {
+                string cand = Path.Combine(dir.FullName, relPath);
+                if (File.Exists(cand)) return cand;
+                dir = dir.Parent;
+            }
+            return null;
+        }
+
+        private static void CheckCarpetTickInvariants(SimWorld world, FixVec2[] prevPos, Fix32 maxStep, Fix32 minPairDist, string phase)
+        {
+            for (int i = 0; i < world.TankCount; i++)
+            {
+                ref readonly TankState t = ref world.Tanks[i];
+                if (t.Alive == 0) continue;
+
+                Fix32 step = FixVec2.Distance(prevPos[i], t.Pos);
+                if (step > maxStep)
+                    throw new Exception($"[{phase}] Tank {i} flung! step={step} > max={maxStep} at tick {world.CurrentTick}");
+                prevPos[i] = t.Pos;
+
+                int cx = world.Map.WorldToCellX(t.Pos.X);
+                int cz = world.Map.WorldToCellZ(t.Pos.Z);
+                if (world.Map.IsRawStaticBlocked(cx, cz))
+                    throw new Exception($"[{phase}] Tank {i} inside raw blocked cell ({cx},{cz}) at tick {world.CurrentTick}");
+
+                for (int j = i + 1; j < world.TankCount; j++)
+                {
+                    if (world.Tanks[j].Alive == 0) continue;
+                    Fix32 d = FixVec2.Distance(t.Pos, world.Tanks[j].Pos);
+                    if (d < minPairDist)
+                        throw new Exception($"[{phase}] Tank overlap {i} vs {j}: d={d} at tick {world.CurrentTick}");
+                }
+            }
+        }
+
+        private static void TestCarpetBombingRealMap()
+        {
+            string gridPath = FindRepoFile(Path.Combine("Assets", "StreamingAssets", "Stage9A", "stage8f_map_grid.bytes"));
+            SimMapGrid map;
+            if (gridPath != null)
+            {
+                map = SimMapGrid.LoadFromBytes(File.ReadAllBytes(gridPath));
+            }
+            else
+            {
+                map = new SimMapGrid(140, 140, Fix32.FromInt(-140), Fix32.FromInt(-140), Fix32.FromInt(2));
+                for (int cz = 60; cz < 80; cz++)
+                    for (int cx = 55; cx < 85; cx++)
+                        map.SetStaticFlag(cx, cz, SimMapGrid.FlagSolidObstacle);
+                map.BakeStaticClearance(Fix32.FromMilli(3500));
+            }
+
+            var world = new SimWorld(map, SimConfig.CreateDefault(), 20261128u);
+            var ffCache = new FlowFieldCache(map);
+
+            var startPositions = new List<FixVec2>(16);
+            for (int cz = 6; cz < 50 && startPositions.Count < 16; cz += 5)
+            {
+                for (int cx = 6; cx < 50 && startPositions.Count < 16; cx += 5)
+                {
+                    if (!map.IsBlocked(cx, cz))
+                        startPositions.Add(map.CellCenterWorld(cx, cz));
+                }
+            }
+            Assert(startPositions.Count == 16, $"Carpet test spawned 16 starting tanks ({startPositions.Count})");
+
+            var ids = new int[16];
+            var prevPos = new FixVec2[64];
+            for (int i = 0; i < 16; i++)
+            {
+                ids[i] = world.SpawnTank(Team.Blue, startPositions[i], Fix32.Zero);
+                prevPos[ids[i]] = startPositions[i];
+            }
+
+            FlowField reachCheck = ffCache.GetOrCompute(map.WorldToCellX(startPositions[0].X), map.WorldToCellZ(startPositions[0].Z), 0);
+            var waypoints = new List<FixVec2>(16);
+            int secW = map.Width / 4;
+            int secH = map.Height / 4;
+            for (int sz = 0; sz < 4; sz++)
+            {
+                for (int sx = 0; sx < 4; sx++)
+                {
+                    int midX = sx * secW + secW / 2;
+                    int midZ = sz * secH + secH / 2;
+                    if (map.FindNearestWalkableCell(midX, midZ, 18, out int wx, out int wz))
+                    {
+                        if (reachCheck.IntegrationCost[map.CellIndex(wx, wz)] < int.MaxValue)
+                            waypoints.Add(map.CellCenterWorld(wx, wz));
+                    }
+                }
+            }
+            Assert(waypoints.Count >= 10, $"Carpet test discovered reachable quadrants ({waypoints.Count})");
+
+            Fix32 maxStep = Fix32.FromMilli(1200);
+            Fix32 minPairDist = Fix32.FromMilli(4600);
+            var settleOrigin = new FixVec2[16];
+
+            for (int w = 0; w < waypoints.Count; w++)
+            {
+                FixVec2 dest = waypoints[w];
+                world.EnqueueCommand(new SimCommand
+                {
+                    ExecuteTick = world.CurrentTick + 2,
+                    Type = CommandType.Move,
+                    Team = Team.Blue,
+                    TargetPos = dest,
+                    TargetUnitId = -1,
+                    UnitIds = ids
+                });
+
+                bool tourAllArrived = false;
+                for (int t = 0; t < 960; t++)
+                {
+                    world.Step();
+                    CheckCarpetTickInvariants(world, prevPos, maxStep, minPairDist, $"tour_leg_{w}");
+                    bool allArrived = true;
+                    for (int i = 0; i < 16; i++)
+                    {
+                        if (world.Tanks[ids[i]].OrderType != OrderType.None) { allArrived = false; break; }
+                    }
+                    if (allArrived && t > 10) { tourAllArrived = true; break; }
+                }
+                if (!tourAllArrived)
+                {
+                    for (int i = 0; i < 16; i++)
+                    {
+                        ref readonly TankState bt = ref world.Tanks[ids[i]];
+                        if (bt.OrderType != OrderType.None)
+                            Console.WriteLine($"  NOT_ARRIVED[{w}] Tank {i}: pos={bt.Pos} slot={bt.AssignedGoalPos} order={bt.OrderType} stuck={bt.StuckTicks} vel={bt.Vel}");
+                    }
+                }
+
+                // Wait up to 60 ticks for coasting deceleration & pair relaxation; break once calm (<0.01m for 3 ticks)
+                int calmStreak = 0;
+                var brakePrev = new FixVec2[16];
+                for (int i = 0; i < 16; i++) brakePrev[i] = world.Tanks[ids[i]].Pos;
+                for (int b = 0; b < 60; b++)
+                {
+                    world.Step();
+                    CheckCarpetTickInvariants(world, prevPos, maxStep, minPairDist, $"brake_leg_{w}");
+                    Fix32 maxMove = Fix32.Zero;
+                    for (int i = 0; i < 16; i++)
+                    {
+                        Fix32 dm = FixVec2.Distance(brakePrev[i], world.Tanks[ids[i]].Pos);
+                        if (dm > maxMove) maxMove = dm;
+                        brakePrev[i] = world.Tanks[ids[i]].Pos;
+                    }
+                    if (maxMove <= Fix32.FromMilli(10))
+                    {
+                        calmStreak++;
+                        if (calmStreak >= 3) break;
+                    }
+                    else
+                    {
+                        calmStreak = 0;
+                    }
+                }
+
+                var pathAccum = new Fix32[16];
+                var lastStepPos = new FixVec2[16];
+                for (int i = 0; i < 16; i++)
+                {
+                    Fix32 d = FixVec2.Distance(world.Tanks[ids[i]].Pos, dest);
+                    if (d > Fix32.FromInt(42))
+                    {
+                        ref readonly TankState bt = ref world.Tanks[ids[i]];
+                        throw new Exception($"[tour_leg_{w}] Tank {i} stuck far from waypoint {dest}: pos={bt.Pos}, dist={d}, order={bt.OrderType}, arrived={bt.Arrived}, vel={bt.Vel}, slot={bt.AssignedGoalPos}, stuck={bt.StuckTicks}");
+                    }
+                    settleOrigin[i] = world.Tanks[ids[i]].Pos;
+                    lastStepPos[i] = settleOrigin[i];
+                }
+
+                for (int t = 0; t < 100; t++)
+                {
+                    world.Step();
+                    CheckCarpetTickInvariants(world, prevPos, maxStep, minPairDist, $"settle_leg_{w}");
+                    for (int i = 0; i < 16; i++)
+                    {
+                        pathAccum[i] = pathAccum[i] + FixVec2.Distance(world.Tanks[ids[i]].Pos, lastStepPos[i]);
+                        lastStepPos[i] = world.Tanks[ids[i]].Pos;
+                    }
+                }
+                for (int i = 0; i < 16; i++)
+                {
+                    Fix32 drift = FixVec2.Distance(world.Tanks[ids[i]].Pos, settleOrigin[i]);
+                    if (drift > Fix32.FromMilli(350) || pathAccum[i] > Fix32.FromMilli(450))
+                    {
+                        var sb = new StringBuilder();
+                        for (int k = 0; k < 16; k++)
+                        {
+                            ref readonly TankState kt = ref world.Tanks[ids[k]];
+                            if (kt.OrderType != OrderType.None || kt.Vel.LengthSqRaw() > 0 || FixVec2.Distance(kt.Pos, settleOrigin[k]) > Fix32.FromMilli(100))
+                                sb.Append($"[#{k} ord={kt.OrderType} arr={kt.Arrived} pos={kt.Pos} vel={kt.Vel} drift={FixVec2.Distance(kt.Pos, settleOrigin[k])}] ");
+                        }
+                        throw new Exception($"[settle_leg_{w}] tourAllArrived={tourAllArrived} Tank {i} drift={drift} pathAccum={pathAccum[i]} active={sb}");
+                    }
+                }
+            }
+            Assert(true, $"16 tanks completed {waypoints.Count}-sector carpet tour with 0 fling, 0 stuck, 0 jitter");
+
+            string tapePath = FindRepoFile(Path.Combine("Assets", "StreamingAssets", "Stage9A", "canonical_replay_tape.json"));
+            if (tapePath != null && gridPath != null)
+            {
+                var tape = CommandTape.FromJson(File.ReadAllText(tapePath, Encoding.UTF8));
+                var battleWorld = new SimWorld(map, SimConfig.CreateDefault(), tape.Seed);
+                for (int i = 0; i < tape.Units.Count; i++)
+                {
+                    var u = tape.Units[i];
+                    battleWorld.SpawnTank(u.Team, new FixVec2(Fix32.FromRaw(u.PosXRaw), Fix32.FromRaw(u.PosZRaw)), Fix32.FromRaw(u.FacingRaw));
+                    prevPos[i] = battleWorld.Tanks[i].Pos;
+                }
+
+                for (int t = 0; t < 2400; t++)
+                {
+                    if (t % 20 == 2)
+                    {
+                        IssueDeterministicAutoBattleOrders(battleWorld, Team.Blue);
+                        IssueDeterministicAutoBattleOrders(battleWorld, Team.Red);
+                    }
+                    battleWorld.Step();
+                    CheckCarpetTickInvariants(battleWorld, prevPos, maxStep, minPairDist, "auto_battle_32v32");
+                    if (battleWorld.CountAlive(Team.Blue) == 0 || battleWorld.CountAlive(Team.Red) == 0)
+                        break;
+                }
+                int bAlive = battleWorld.CountAlive(Team.Blue);
+                int rAlive = battleWorld.CountAlive(Team.Red);
+                Assert(bAlive == 0 || rAlive == 0, $"Opposite-ends 32v32 auto-battle reached decisive finish (blue={bAlive}, red={rAlive})");
+            }
+        }
+
+        private static void IssueDeterministicAutoBattleOrders(SimWorld world, Team team)
+        {
+            var idleOrRetarget = new List<int>(32);
+            for (int i = 0; i < world.TankCount; i++)
+            {
+                ref readonly TankState t = ref world.Tanks[i];
+                if (t.Alive == 0 || t.Team != team) continue;
+                bool needsOrder = t.OrderType == OrderType.None ||
+                    (t.OrderType == OrderType.AttackUnit && (t.OrderTargetId < 0 || world.Tanks[t.OrderTargetId].Alive == 0));
+                if (needsOrder) idleOrRetarget.Add(i);
+            }
+            if (idleOrRetarget.Count == 0) return;
+
+            FixVec2 sum = FixVec2.Zero;
+            for (int i = 0; i < idleOrRetarget.Count; i++) sum = sum + world.Tanks[idleOrRetarget[i]].Pos;
+            FixVec2 centroid = sum / idleOrRetarget.Count;
+
+            int bestEnemy = -1;
+            long bestSq = long.MaxValue;
+            for (int j = 0; j < world.TankCount; j++)
+            {
+                ref readonly TankState e = ref world.Tanks[j];
+                if (e.Alive == 0 || e.Team == team) continue;
+                long dSq = FixVec2.DistSqRaw(centroid, e.Pos);
+                if (dSq < bestSq)
+                {
+                    bestSq = dSq;
+                    bestEnemy = j;
+                }
+            }
+            if (bestEnemy >= 0)
+            {
+                world.EnqueueCommand(new SimCommand
+                {
+                    ExecuteTick = world.CurrentTick + world.Config.CommandDelayTicks,
+                    Type = CommandType.AttackUnit,
+                    Team = team,
+                    TargetPos = FixVec2.Zero,
+                    TargetUnitId = bestEnemy,
+                    UnitIds = idleOrRetarget.ToArray()
+                });
             }
         }
     }

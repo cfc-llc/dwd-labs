@@ -44,6 +44,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public readonly List<TankVisual> TankVisuals = new List<TankVisual>();
     public FixVec2 LastMoveOrderPos { get; private set; }
     public bool HasLastMoveOrder { get; private set; }
+    public bool AutoBattleEnabled { get; private set; }
+    int lastAutoBattleIssueTick = -100;
 
     float simAccumulator;
     const float FixedSimDt = 0.05f; // 20 Hz
@@ -346,6 +348,88 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         });
     }
 
+    public void ToggleAutoBattle()
+    {
+        AutoBattleEnabled = !AutoBattleEnabled;
+        if (AutoBattleEnabled && World != null)
+        {
+            IssueAutoBattleForTeam(Team.Blue);
+            IssueAutoBattleForTeam(Team.Red);
+            lastAutoBattleIssueTick = World.CurrentTick;
+        }
+    }
+
+    public void SetAutoBattle(bool enabled)
+    {
+        if (AutoBattleEnabled == enabled) return;
+        ToggleAutoBattle();
+    }
+
+    public FixVec2 GetDebugFlowTarget()
+    {
+        if (HasLastMoveOrder) return LastMoveOrderPos;
+        if (World != null)
+        {
+            for (int i = 0; i < World.TankCount; i++)
+            {
+                ref readonly TankState t = ref World.Tanks[i];
+                if (t.Alive != 0 && t.Team == Team.Red) return t.Pos;
+            }
+        }
+        return FixVec2.Zero;
+    }
+
+    void IssueAutoBattleForTeam(Team team)
+    {
+        if (World == null) return;
+        var needOrder = new List<int>(32);
+        for (int i = 0; i < World.TankCount; i++)
+        {
+            ref readonly TankState t = ref World.Tanks[i];
+            if (t.Alive == 0 || t.Team != team) continue;
+            bool idle = t.OrderType == OrderType.None ||
+                (t.OrderType == OrderType.AttackUnit && (t.OrderTargetId < 0 || World.Tanks[t.OrderTargetId].Alive == 0));
+            if (idle) needOrder.Add(i);
+        }
+        if (needOrder.Count == 0) return;
+
+        FixVec2 sum = FixVec2.Zero;
+        for (int i = 0; i < needOrder.Count; i++) sum = sum + World.Tanks[needOrder[i]].Pos;
+        FixVec2 centroid = sum / needOrder.Count;
+
+        int bestEnemy = -1;
+        long bestSq = long.MaxValue;
+        for (int j = 0; j < World.TankCount; j++)
+        {
+            ref readonly TankState e = ref World.Tanks[j];
+            if (e.Alive == 0 || e.Team == team) continue;
+            long dSq = FixVec2.DistSqRaw(centroid, e.Pos);
+            if (dSq < bestSq)
+            {
+                bestSq = dSq;
+                bestEnemy = j;
+            }
+        }
+
+        if (bestEnemy >= 0)
+        {
+            if (team == Team.Blue)
+            {
+                LastMoveOrderPos = World.Tanks[bestEnemy].Pos;
+                HasLastMoveOrder = true;
+            }
+            World.EnqueueCommand(new SimCommand
+            {
+                ExecuteTick = World.CurrentTick + World.Config.CommandDelayTicks,
+                Type = CommandType.AttackUnit,
+                Team = team,
+                TargetPos = FixVec2.Zero,
+                TargetUnitId = bestEnemy,
+                UnitIds = needOrder.ToArray()
+            });
+        }
+    }
+
     public void SetSelection(IEnumerable<int> ids, bool additive)
     {
         if (!additive) SelectedUnitIds.Clear();
@@ -370,6 +454,12 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     void Update()
     {
         if (!IsInitialized || IsAutomatedMode || World == null) return;
+        if (AutoBattleEnabled && World.CurrentTick - lastAutoBattleIssueTick >= 20)
+        {
+            IssueAutoBattleForTeam(Team.Blue);
+            IssueAutoBattleForTeam(Team.Red);
+            lastAutoBattleIssueTick = World.CurrentTick;
+        }
         StepSimulationWithAccumulator(Time.deltaTime);
     }
 
@@ -448,13 +538,13 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     {
         float x = Mathf.Lerp(ToFloat(prev.Pos.X), ToFloat(curr.Pos.X), alpha);
         float z = Mathf.Lerp(ToFloat(prev.Pos.Z), ToFloat(curr.Pos.Z), alpha);
-        SampleTerrainPose(x, z, out float gy, out Vector3 gNormal);
+        float hullYaw = Mathf.LerpAngle(SimAngleToUnityYaw(prev.HullAngle), SimAngleToUnityYaw(curr.HullAngle), alpha);
+        float turretYaw = Mathf.LerpAngle(SimAngleToUnityYaw(prev.TurretAngle), SimAngleToUnityYaw(curr.TurretAngle), alpha);
+
+        SampleTankSupportPose(x, z, hullYaw, out float gy, out Vector3 gNormal);
 
         tv.Root.transform.position = new Vector3(x, gy, z);
         tv.GroundPos = tv.Root.transform.position;
-
-        float hullYaw = Mathf.LerpAngle(SimAngleToUnityYaw(prev.HullAngle), SimAngleToUnityYaw(curr.HullAngle), alpha);
-        float turretYaw = Mathf.LerpAngle(SimAngleToUnityYaw(prev.TurretAngle), SimAngleToUnityYaw(curr.TurretAngle), alpha);
 
         Quaternion tilt = Quaternion.FromToRotation(Vector3.up, gNormal);
         tv.GroundTilt = Quaternion.Slerp(tv.GroundTilt, tilt, frameDt > 0f ? Mathf.Clamp01(frameDt * 12f) : 1f);
@@ -483,23 +573,18 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             tv.TurretPivot.localRotation *= Quaternion.Euler(7f, 18f, -5f);
         }
 
-        // Moving dust & wreck smoke
-        if (vfxController != null && frameDt > 0f)
+        // Moving track dust (wreck smoke & flames handled directly by Stage9AVfxController's SR-71 particle rig pool)
+        if (vfxController != null && frameDt > 0f && alive)
         {
             float td = ToFloat(curr.TrackDist);
             float moved = td - tv.LastTrackDist;
             tv.LastTrackDist = td;
             tv.DustCooldown -= frameDt;
-            if (alive && moved > 0.02f && tv.DustCooldown <= 0f)
+            if (moved > 0.02f && tv.DustCooldown <= 0f)
             {
                 tv.DustCooldown = 0.22f;
                 Vector3 rearOffset = tv.HullPivot.rotation * new Vector3(0f, 0.25f, 2.8f);
                 vfxController.SpawnTrackDust(tv.Root.transform.position + rearOffset);
-            }
-            else if (!alive && tv.DustCooldown <= 0f)
-            {
-                tv.DustCooldown = 0.45f;
-                vfxController.SpawnWreckSmoke(tv.Root.transform.position + new Vector3(0f, 1.4f, 0f));
             }
         }
     }
@@ -511,16 +596,52 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         return 0f;
     }
 
-    public static void SampleTerrainPose(float x, float z, out float y, out Vector3 normal)
+    public static void SampleTankSupportPose(float x, float z, float hullYawDeg, out float supportY, out Vector3 clampedNormal)
     {
-        if (Physics.Raycast(new Vector3(x, 200f, z), Vector3.down, out RaycastHit hit, 400f, Stage8Layers.GroundMask, QueryTriggerInteraction.Ignore))
+        const float halfW = 1.55f;
+        const float halfL = 2.55f;
+        const float maxTiltDeg = 20f;
+
+        Quaternion yawRot = Quaternion.Euler(0f, hullYawDeg, 0f);
+        Vector3 offFL = yawRot * new Vector3(-halfW, 0f, -halfL);
+        Vector3 offFR = yawRot * new Vector3(halfW, 0f, -halfL);
+        Vector3 offRL = yawRot * new Vector3(-halfW, 0f, halfL);
+        Vector3 offRR = yawRot * new Vector3(halfW, 0f, halfL);
+
+        float yC = SampleTerrainY(x, z);
+        float yFL = SampleTerrainY(x + offFL.x, z + offFL.z);
+        float yFR = SampleTerrainY(x + offFR.x, z + offFR.z);
+        float yRL = SampleTerrainY(x + offRL.x, z + offRL.z);
+        float yRR = SampleTerrainY(x + offRR.x, z + offRR.z);
+
+        Vector3 pFL = new Vector3(offFL.x, yFL, offFL.z);
+        Vector3 pFR = new Vector3(offFR.x, yFR, offFR.z);
+        Vector3 pRL = new Vector3(offRL.x, yRL, offRL.z);
+        Vector3 pRR = new Vector3(offRR.x, yRR, offRR.z);
+
+        Vector3 rightVec = ((pFR + pRR) * 0.5f) - ((pFL + pRL) * 0.5f);
+        Vector3 fwdVec = ((pFL + pFR) * 0.5f) - ((pRL + pRR) * 0.5f);
+        Vector3 rawNormal = Vector3.Cross(fwdVec, rightVec);
+        if (rawNormal.y < 0f) rawNormal = -rawNormal;
+        rawNormal = rawNormal.sqrMagnitude > 1e-4f ? rawNormal.normalized : Vector3.up;
+
+        clampedNormal = Vector3.RotateTowards(Vector3.up, rawNormal, maxTiltDeg * Mathf.Deg2Rad, 0f).normalized;
+
+        float avgY = (yFL + yFR + yRL + yRR) * 0.25f;
+        supportY = Mathf.Max(yC, avgY) + 0.04f;
+
+        float ny = Mathf.Max(0.25f, clampedNormal.y);
+        float maxPen = 0f;
+        Vector3[] offs = { offFL, offFR, offRL, offRR };
+        float[] ys = { yFL, yFR, yRL, yRR };
+        for (int i = 0; i < 4; i++)
         {
-            y = hit.point.y;
-            normal = hit.normal.y > 0.6f ? hit.normal : Vector3.up;
-            return;
+            float planeY = supportY - (clampedNormal.x * offs[i].x + clampedNormal.z * offs[i].z) / ny;
+            float depth = ys[i] - planeY;
+            if (depth > maxPen) maxPen = depth;
         }
-        y = 0f;
-        normal = Vector3.up;
+        if (maxPen > 0.18f)
+            supportY += (maxPen - 0.18f);
     }
 
     void OnGUI()
@@ -579,16 +700,16 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 (stage8Controller.qualityIndex >= 2 ? "高" : (stage8Controller.qualityIndex == 1 ? "中" : "低"));
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.78f);
-            GUI.DrawTexture(new Rect(12f, 10f, 900f, 30f), whiteTex);
+            GUI.DrawTexture(new Rect(12f, 10f, 1020f, 30f), whiteTex);
             GUI.color = Color.white;
-            GUI.Label(new Rect(22f, 15f, 880f, 24f),
-                $"DWD 9A (Unity 6.7 + Dwd.SimCore 20Hz) | Blue: {blueAlive}/32  Red: {redAlive}/32 | Tick: {World.CurrentTick} | Sim: {LastSimStepMs:0.00}ms | FPS: {fps:0} | 天气:{weatherCn} | 画质:{qualCn}");
+            GUI.Label(new Rect(22f, 15f, 1000f, 24f),
+                $"DWD 9A (Unity 6.7 + Dwd.SimCore 20Hz) | Blue: {blueAlive}/32  Red: {redAlive}/32 | Tick: {World.CurrentTick} | Sim: {LastSimStepMs:0.00}ms | FPS: {fps:0} | 天气:{weatherCn} | 画质:{qualCn} | [Tab]自动对攻:{(AutoBattleEnabled ? "ON" : "OFF")}");
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.68f);
-            GUI.DrawTexture(new Rect(12f, Screen.height - 34f, 1060f, 24f), whiteTex);
+            GUI.DrawTexture(new Rect(12f, Screen.height - 34f, 1140f, 24f), whiteTex);
             GUI.color = new Color(0.92f, 0.95f, 0.98f, 0.95f);
-            GUI.Label(new Rect(20f, Screen.height - 31f, 1044f, 20f),
-                "LMB:Select/Box(+Shift) | RMB Click:Move/Attack | RMB Drag:Rotate | Space:Stop | WASD/QE/Wheel/1-5/Home:Cam | F1-F3/L/K/F/G:Weather | F4:Debug | H:HUD | F11:Fullscreen");
+            GUI.Label(new Rect(20f, Screen.height - 31f, 1124f, 20f),
+                "LMB:Select/Box | RMB Click:Move/Attack | RMB Drag:Rotate | Space:Stop | Tab:AutoBattle | WASD/QE/1-5/Home:Cam | F1-F3/L/K/F/G:Weather | F4:Debug | H:HUD | F11:Full");
             GUI.color = Color.white;
         }
     }

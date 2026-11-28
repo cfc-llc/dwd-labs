@@ -97,7 +97,10 @@ namespace Dwd.SimCore
         public static Fix32 operator /(Fix32 a, Fix32 b)
         {
             if (b.Raw == 0) return Zero;
-            return new Fix32((int)(((long)a.Raw << Shift) / b.Raw));
+            long q = ((long)a.Raw << Shift) / b.Raw;
+            if (q > int.MaxValue) q = int.MaxValue;
+            else if (q < int.MinValue + 1) q = int.MinValue + 1;
+            return new Fix32((int)q);
         }
         public static Fix32 operator /(Fix32 a, int b) => b == 0 ? Zero : new Fix32(a.Raw / b);
 

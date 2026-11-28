@@ -88,9 +88,12 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         // Place camera over Blue deployment zone for crisp selection shot
         Vector3 blueCenter = ComputeTeamCenter(Team.Blue);
         Vector3 redCenter = ComputeTeamCenter(Team.Red);
-        Vector3 midPoint = (blueCenter + redCenter) * 0.5f;
+        FixVec2 moveTarget = (tape.Commands != null && tape.Commands.Count > 0)
+            ? tape.Commands[0].TargetPos
+            : FixVec2.FromInts(-20, -40);
+        Vector3 midPoint = Stage9ARtsBootstrap.ToWorldPos(moveTarget, Stage9ARtsBootstrap.SampleTerrainY(Stage9ARtsBootstrap.ToFloat(moveTarget.X), Stage9ARtsBootstrap.ToFloat(moveTarget.Z)));
 
-        camCtrl.FocusPoint(blueCenter + new Vector3(0f, 0f, 16f), 78f, 8f);
+        camCtrl.FocusPoint(blueCenter + new Vector3(0f, 0f, 12f), 84f, 18f);
         bootstrap.SyncVisuals(1f, 0f);
         yield return null;
         yield return null;
@@ -105,13 +108,10 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         CaptureScreenPng(Path.Combine(outDir, "selected.png"));
         if (inputCtrl != null) inputCtrl.SetScriptedDragBox(false, Vector2.zero, Vector2.zero);
 
-        // Issue Move command for all 32 Blue tanks toward enemy flank around center
+        // Issue Move command for all 32 Blue tanks toward walkable central basin
         var allBlue = new List<int>(32);
         for (int i = 0; i < 32; i++) allBlue.Add(i);
         bootstrap.SetSelection(allBlue, false);
-        FixVec2 moveTarget = new FixVec2(
-            Fix32.FromMilli(Mathf.RoundToInt(midPoint.x * 1000f)),
-            Fix32.FromMilli(Mathf.RoundToInt(midPoint.z * 1000f)));
         bootstrap.IssueMoveCommand(moveTarget);
         if (vfx != null)
         {

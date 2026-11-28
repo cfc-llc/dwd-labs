@@ -26,7 +26,7 @@ public class Stage9ACameraController : MonoBehaviour
 
     public void FocusOverview()
     {
-        FocusPoint(new Vector3(0f, 0f, -86f), 96f, 0f);
+        FocusPoint(new Vector3(0f, 0f, -15f), 148f, 20f);
     }
 
     public void FocusPoint(Vector3 target, float dist, float yawDeg)

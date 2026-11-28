@@ -78,8 +78,16 @@ public static class Stage9AMapExporter
                         if (gy <= waterLevel + 0.12f)
                             hitWater = true;
 
-                        if (gNormal.y < 0.62f)
-                            hitSteep = true;
+                        if (gNormal.y < 0.52f)
+                        {
+                            float hN = SampleGroundOnlyY(sx, sz + 1.5f);
+                            float hS = SampleGroundOnlyY(sx, sz - 1.5f);
+                            float hE = SampleGroundOnlyY(sx + 1.5f, sz);
+                            float hW = SampleGroundOnlyY(sx - 1.5f, sz);
+                            float maxDiff = Mathf.Max(Mathf.Abs(hN - hS), Mathf.Abs(hE - hW));
+                            if (maxDiff > 1.4f)
+                                hitSteep = true;
+                        }
 
                         var solidHits = Physics.RaycastAll(new Vector3(sx, 250f, sz), Vector3.down, 500f, 1 << Stage8Layers.Solid, QueryTriggerInteraction.Ignore);
                         for (int h = 0; h < solidHits.Length; h++)
@@ -165,26 +173,32 @@ public static class Stage9AMapExporter
             }
         }
 
-        // Find spacious Blue (south-west desert plain) and Red (south-east desert plain) formations
-        // so both forces face across open basin with Monument Valley mesas & lake in the north background.
-        var blueSpawns = FindFormationPositions(grid, -96, -118, -22, -62, 32);
-        var redSpawns = FindFormationPositions(grid, 22, -118, 96, -62, 32);
+        // Filter isolated single-cell terrain-slope spikes, then bake 3.5m C-space clearance margin for pathfinding
+        grid.RemoveIsolatedStaticNoise(2);
+        grid.BakeStaticClearance(Fix32.FromMilli(3500));
+
+        // Place Blue (SW end) and Red (NE end) at opposite ends across the lake, SR-71, roads & mesas.
+        var blueSpawns = FindFormationPositions(grid, -130, -130, -45, -45, 32);
+        var redSpawns = FindFormationPositions(grid, 40, 35, 130, 130, 32);
 
         if (blueSpawns.Count < 32)
-            blueSpawns = FindAnySpaciousSpawns(grid, -120, -125, -10, -40, 32);
+            blueSpawns = FindAnySpaciousSpawns(grid, -132, -132, -25, -25, 32);
         if (redSpawns.Count < 32)
-            redSpawns = FindAnySpaciousSpawns(grid, 10, -125, 120, -40, 32);
+            redSpawns = FindAnySpaciousSpawns(grid, 40, -10, 132, 132, 32);
 
         if (blueSpawns.Count < 32 || redSpawns.Count < 32)
-            throw new Exception($"Could not find 32 walkable spawn positions (blue={blueSpawns.Count}, red={redSpawns.Count})");
+            throw new Exception($"Could not find 32 walkable spawn positions at opposite ends (blue={blueSpawns.Count}, red={redSpawns.Count})");
 
-        // Verify reachability between Blue[0] and Red[0]
+        // Verify mutual reachability across the full inflated map between Blue and Red
         var ffCache = new FlowFieldCache(grid);
         int rxCell = grid.WorldToCellX(redSpawns[0].X);
         int rzCell = grid.WorldToCellZ(redSpawns[0].Z);
         FlowField ff = ffCache.GetOrCompute(rxCell, rzCell, 0);
-        if (!ff.IsReachable(grid, blueSpawns[0]))
-            throw new Exception("Blue spawn is not reachable from Red spawn!");
+        for (int b = 0; b < blueSpawns.Count; b++)
+        {
+            if (!ff.IsReachable(grid, blueSpawns[b]))
+                throw new Exception($"Blue spawn {b} at {blueSpawns[b]} is not reachable from Red spawn {redSpawns[0]}!");
+        }
 
         // Build canonical deterministic replay tape (600 ticks = 30s)
         var tape = new CommandTape
@@ -196,6 +210,8 @@ public static class Stage9AMapExporter
 
         var blueIds = new int[32];
         var redIds = new int[32];
+        Fix32 neFacing = Fix32.Pi / 4;
+        Fix32 swFacing = -(Fix32.Pi * 3) / 4;
         for (int i = 0; i < 32; i++)
         {
             tape.Units.Add(new InitialUnitSpec
@@ -203,7 +219,7 @@ public static class Stage9AMapExporter
                 Team = Team.Blue,
                 PosXRaw = blueSpawns[i].X.Raw,
                 PosZRaw = blueSpawns[i].Z.Raw,
-                FacingRaw = Fix32.Zero.Raw
+                FacingRaw = neFacing.Raw
             });
             blueIds[i] = i;
         }
@@ -214,14 +230,14 @@ public static class Stage9AMapExporter
                 Team = Team.Red,
                 PosXRaw = redSpawns[i].X.Raw,
                 PosZRaw = redSpawns[i].Z.Raw,
-                FacingRaw = Fix32.Pi.Raw
+                FacingRaw = swFacing.Raw
             });
             redIds[i] = 32 + i;
         }
 
-        // Compute walkable rally point midway between Blue and Red in the open southern basin
+        // Compute central cross-map rally point near center desert/roads
         int midCx = grid.WorldToCellX(Fix32.FromInt(0));
-        int midCz = grid.WorldToCellZ(Fix32.FromInt(-90));
+        int midCz = grid.WorldToCellZ(Fix32.FromInt(-20));
         grid.FindNearestWalkableCell(midCx, midCz, 25, out int rallyCx, out int rallyCz);
         FixVec2 rallyPt = grid.CellCenterWorld(rallyCx, rallyCz);
 
@@ -286,6 +302,13 @@ public static class Stage9AMapExporter
         AssetDatabase.Refresh();
 
         Debug.Log($"[Stage9A] Exported {GridWidth}x{GridHeight} map grid: walkable={walkableCount}, water={waterCount}, solid={solidCount}, hash={grid.StaticHash()}, rally={rallyPt}");
+    }
+
+    static float SampleGroundOnlyY(float x, float z)
+    {
+        if (Physics.Raycast(new Vector3(x, 250f, z), Vector3.down, out RaycastHit hit, 500f, Stage8Layers.GroundMask, QueryTriggerInteraction.Ignore))
+            return hit.point.y;
+        return 0f;
     }
 
     static bool IsClearForTank(SimMapGrid grid, int cx, int cz)

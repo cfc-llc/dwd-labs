@@ -104,6 +104,8 @@ namespace Dwd.SimCore
         public int StuckTicks;
         public FixVec2 LastProgressPos;
         public int ProgressCheckTicks;
+        public Fix32 GroupSettleRadius;
+        public Fix32 BestSlotDist;
     }
 
     public struct ProjectileState

@@ -99,6 +99,8 @@ public static class Stage9ABuilder
         inputCtrl.cameraController = camCtrl;
         inputCtrl.vfx = vfxCtrl;
         vfxCtrl.unlitTemplateMaterial = unlitFxMat;
+        vfxCtrl.fireSmokeShader = s8Ctrl != null && s8Ctrl.fireSmokeShader != null ? s8Ctrl.fireSmokeShader : Shader.Find("Stage8F/FireSmoke");
+        vfxCtrl.sr71Shader = s8Ctrl != null && s8Ctrl.sr71Shader != null ? s8Ctrl.sr71Shader : Shader.Find("Stage8F/SR71");
         debugOverlay.bootstrap = bootstrap;
         debugOverlay.unlitTemplateMaterial = unlitFxMat;
         benchRunner.bootstrap = bootstrap;

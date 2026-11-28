@@ -13,6 +13,7 @@ namespace Dwd.SimCore
         public const byte FlagBlockMove = 1;
         public const byte FlagBlockSight = 2;
         public const byte FlagSolidObstacle = FlagBlockMove | FlagBlockSight;
+        public const byte FlagInflatedMove = 4;
 
         public readonly int Width;
         public readonly int Height;
@@ -67,10 +68,16 @@ namespace Dwd.SimCore
                 OriginZ + CellSize * cz + half);
         }
 
-        public bool IsStaticBlocked(int cx, int cz)
+        public bool IsRawStaticBlocked(int cx, int cz)
         {
             if (!InBounds(cx, cz)) return true;
             return (StaticFlags[cz * Width + cx] & FlagBlockMove) != 0;
+        }
+
+        public bool IsStaticBlocked(int cx, int cz)
+        {
+            if (!InBounds(cx, cz)) return true;
+            return (StaticFlags[cz * Width + cx] & (FlagBlockMove | FlagInflatedMove)) != 0;
         }
 
         public bool BlocksSight(int cx, int cz)
@@ -83,13 +90,83 @@ namespace Dwd.SimCore
         {
             if (!InBounds(cx, cz)) return true;
             int idx = cz * Width + cx;
-            return (StaticFlags[idx] & FlagBlockMove) != 0 || DynamicBlocked[idx] != 0;
+            return (StaticFlags[idx] & (FlagBlockMove | FlagInflatedMove)) != 0 || DynamicBlocked[idx] != 0;
         }
 
         public void SetStaticFlag(int cx, int cz, byte flag)
         {
             if (!InBounds(cx, cz)) return;
             StaticFlags[cz * Width + cx] = flag;
+        }
+
+        public void RemoveIsolatedStaticNoise(int minNeighbors = 2)
+        {
+            byte[] copy = (byte[])StaticFlags.Clone();
+            for (int cz = 1; cz < Height - 1; cz++)
+            {
+                int row = cz * Width;
+                for (int cx = 1; cx < Width - 1; cx++)
+                {
+                    if ((copy[row + cx] & FlagBlockMove) == 0) continue;
+                    int n = 0;
+                    for (int dz = -1; dz <= 1; dz++)
+                    {
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            if (dx == 0 && dz == 0) continue;
+                            if ((copy[(cz + dz) * Width + (cx + dx)] & FlagBlockMove) != 0) n++;
+                        }
+                    }
+                    if (n < minNeighbors)
+                        StaticFlags[row + cx] = FlagWalkable;
+                }
+            }
+        }
+
+        public void BakeStaticClearance(Fix32 radius)
+        {
+            for (int i = 0; i < StaticFlags.Length; i++)
+                StaticFlags[i] = (byte)(StaticFlags[i] & ~FlagInflatedMove);
+
+            if (radius.Raw <= 0) return;
+            Fix32 halfCell = CellSize / 2;
+            Fix32 effR = radius + halfCell;
+            int cellRad = Math.Max(1, (effR / CellSize).ToIntFloor() + 1);
+            long rSq = (long)effR.Raw * effR.Raw;
+
+            for (int cz = 0; cz < Height; cz++)
+            {
+                int row = cz * Width;
+                Fix32 cellMinZ = OriginZ + CellSize * cz;
+                Fix32 cellMaxZ = cellMinZ + CellSize;
+                for (int cx = 0; cx < Width; cx++)
+                {
+                    if ((StaticFlags[row + cx] & FlagBlockMove) == 0) continue;
+                    Fix32 cellMinX = OriginX + CellSize * cx;
+                    Fix32 cellMaxX = cellMinX + CellSize;
+                    int minX = Math.Max(0, cx - cellRad);
+                    int maxX = Math.Min(Width - 1, cx + cellRad);
+                    int minZ = Math.Max(0, cz - cellRad);
+                    int maxZ = Math.Min(Height - 1, cz + cellRad);
+                    for (int nz = minZ; nz <= maxZ; nz++)
+                    {
+                        int nRow = nz * Width;
+                        for (int nx = minX; nx <= maxX; nx++)
+                        {
+                            int nIdx = nRow + nx;
+                            if ((StaticFlags[nIdx] & FlagBlockMove) != 0) continue;
+                            FixVec2 pc = CellCenterWorld(nx, nz);
+                            Fix32 clX = Fix32.Clamp(pc.X, cellMinX, cellMaxX);
+                            Fix32 clZ = Fix32.Clamp(pc.Z, cellMinZ, cellMaxZ);
+                            Fix32 dx = pc.X - clX;
+                            Fix32 dz = pc.Z - clZ;
+                            long dSq = (long)dx.Raw * dx.Raw + (long)dz.Raw * dz.Raw;
+                            if (dSq <= rSq)
+                                StaticFlags[nIdx] |= FlagInflatedMove;
+                        }
+                    }
+                }
+            }
         }
 
         public void SetDynamicBlocked(int cx, int cz, bool blocked)

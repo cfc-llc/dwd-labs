@@ -49,6 +49,10 @@ public class Stage9AInputController : MonoBehaviour
         {
             bootstrap.IssueStopCommand();
         }
+        if (kb != null && kb.tabKey.wasPressedThisFrame)
+        {
+            bootstrap.ToggleAutoBattle();
+        }
 
         Vector2 mp = mouse.position.ReadValue();
 

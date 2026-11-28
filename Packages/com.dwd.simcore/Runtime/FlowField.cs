@@ -309,30 +309,64 @@ namespace Dwd.SimCore
                 return;
             }
 
-            int cellStep = Math.Max(2, (spacing / grid.CellSize).ToIntRound());
+            int cellStep = Math.Max(2, (spacing / grid.CellSize).ToIntFloor());
             int assigned = 0;
 
-            for (int ring = 0; ring <= 14 && assigned < count; ring++)
+            var cand = new System.Collections.Generic.List<(int dSq, int rx, int rz)>(169);
+            for (int rz = -6; rz <= 6; rz++)
             {
-                for (int rz = -ring; rz <= ring && assigned < count; rz++)
+                for (int rx = -6; rx <= 6; rx++)
                 {
-                    for (int rx = -ring; rx <= ring && assigned < count; rx++)
-                    {
-                        if (Math.Abs(rx) != ring && Math.Abs(rz) != ring) continue;
-                        int cx = gx + rx * cellStep;
-                        int cz = gz + rz * cellStep;
-                        if (!grid.InBounds(cx, cz) || grid.IsBlocked(cx, cz)) continue;
-                        int idx = cz * grid.Width + cx;
-                        if (ff.IntegrationCost[idx] == int.MaxValue) continue;
-                        // Require 1-cell clearance from static walls if possible for smooth parking
-                        outSlots[assigned++] = grid.CellCenterWorld(cx, cz);
-                    }
+                    cand.Add((rx * rx + rz * rz, rx, rz));
                 }
+            }
+            cand.Sort((a, b) =>
+            {
+                int cmp = a.dSq.CompareTo(b.dSq);
+                if (cmp != 0) return cmp;
+                cmp = a.rz.CompareTo(b.rz);
+                return cmp != 0 ? cmp : a.rx.CompareTo(b.rx);
+            });
+
+            for (int k = 0; k < cand.Count && assigned < count; k++)
+            {
+                int cx = gx + cand[k].rx * cellStep;
+                int cz = gz + cand[k].rz * cellStep;
+                if (!grid.InBounds(cx, cz) || grid.IsBlocked(cx, cz)) continue;
+                int idx = cz * grid.Width + cx;
+                if (ff.IntegrationCost[idx] == int.MaxValue) continue;
+                outSlots[assigned++] = grid.CellCenterWorld(cx, cz);
             }
 
             while (assigned < count)
             {
                 outSlots[assigned++] = center;
+            }
+        }
+
+        public void AssignGroupSlotsMatched(FixVec2 targetCenter, TankState[] tanks, int[] unitIds, int count, Fix32 spacing, int currentTick, FixVec2[] rawSlots, FixVec2[] outMatched)
+        {
+            if (count <= 0) return;
+            AssignGroupSlots(targetCenter, count, spacing, currentTick, rawSlots);
+
+            bool[] used = new bool[count];
+            for (int i = 0; i < count; i++)
+            {
+                FixVec2 pos = tanks[unitIds[i]].Pos;
+                int bestSlot = 0;
+                long bestDistSq = long.MaxValue;
+                for (int s = 0; s < count; s++)
+                {
+                    if (used[s]) continue;
+                    long dSq = FixVec2.DistSqRaw(pos, rawSlots[s]);
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestSlot = s;
+                    }
+                }
+                used[bestSlot] = true;
+                outMatched[i] = rawSlots[bestSlot];
             }
         }
     }
