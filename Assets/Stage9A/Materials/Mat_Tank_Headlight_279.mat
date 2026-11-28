@@ -29,7 +29,11 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
+    - _CamoScale: 1
+    - _DustStrength: 1
+    - _EdgeWearStrength: 1
     - _EmissiveStrength: 1.2
+    - _GhillieMode: 0
     - _IgnoreVertexColor: 1
     - _IsHeadlight: 1
     - _Metallic: 0

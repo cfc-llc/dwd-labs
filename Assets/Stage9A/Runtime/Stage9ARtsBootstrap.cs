@@ -40,6 +40,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public Stage9AInputController inputController;
     public Stage9AVfxController vfxController;
     public Stage9ADebugOverlay debugOverlay;
+    public Stage9AInfantrySquads infantrySquads;
 
     public SimMapGrid MapGrid { get; private set; }
     public SimWorld World { get; private set; }
@@ -114,7 +115,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         {
             if (string.Equals(args[i], "--verify-replay", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench9a", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(args[i], "--tc-sweep", StringComparison.OrdinalIgnoreCase))
+                string.Equals(args[i], "--tc-sweep", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--infantry-showcase", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -184,6 +186,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
     void ClearVisuals()
     {
+        infantrySquads?.Clear();
         for (int i = 0; i < TankVisuals.Count; i++)
         {
             if (TankVisuals[i].Root != null) Destroy(TankVisuals[i].Root);
@@ -210,6 +213,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             TankVisuals.Add(tv);
             ApplyTankPose(tv, World.CurrTankSnapshots[i], World.CurrTankSnapshots[i], 1f, 0f);
         }
+
+        infantrySquads?.BuildSquads();
     }
 
     TankVisual CreateTankVisual(int unitId, Team team, Transform parent)

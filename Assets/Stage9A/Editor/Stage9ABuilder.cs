@@ -1,4 +1,5 @@
 using System.IO;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -152,6 +153,70 @@ public static class Stage9ABuilder
         bootstrap.vfxController = vfxCtrl;
         bootstrap.debugOverlay = debugOverlay;
 
+        // Wire 9E Rifleman Infantry V3 (W2) + Ghillie Sniper V4 (LOD0 + LOD1, 1.15x scale)
+        ConfigureSoldierFbx("Assets/Stage9A/Assets/Infantry_V3.fbx", requireBlueChannel: false, expectedClips: new[] { "Idle", "Run", "Fire", "Death" });
+        ConfigureSoldierFbx("Assets/Stage9A/Assets/Infantry_V3_LOD1.fbx", requireBlueChannel: false, expectedClips: new[] { "Idle", "Run", "Fire", "Death" });
+        ConfigureSoldierFbx("Assets/Stage9A/Assets/Sniper_V4.fbx", requireBlueChannel: true, expectedClips: new[] { "Idle", "Run", "Fire_Kneel", "Fire_Prone", "Death" });
+        ConfigureSoldierFbx("Assets/Stage9A/Assets/Sniper_V4_LOD1.fbx", requireBlueChannel: true, expectedClips: new[] { "Idle", "Run", "Fire_Kneel", "Fire_Prone", "Death" });
+
+        Material blueInfMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Blue.mat", olive, new Color(0.65f, 0.56f, 0.42f), 0.06f, 0.68f,
+            paintMode: 1f, ignoreVc: 1f, teamColor: new Color(0.18f, 0.44f, 0.86f), teamColorAlpha: 0.75f,
+            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.18f, edgeWearStrength: 0f);
+        Material redInfMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Red.mat", olive, new Color(0.45f, 0.46f, 0.44f), 0.06f, 0.68f,
+            paintMode: 2f, ignoreVc: 1f, teamColor: new Color(0.76f, 0.17f, 0.20f), teamColorAlpha: 0.75f,
+            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.18f, edgeWearStrength: 0f);
+        Material blueSnpMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Sniper_Blue.mat", olive, new Color(0.48f, 0.39f, 0.22f), 0.03f, 0.84f,
+            paintMode: 1f, ignoreVc: 1f, teamColor: new Color(0.18f, 0.44f, 0.86f), teamColorAlpha: 0.75f,
+            ghillieMode: 1f, camoScale: 3.6f, dustStrength: 0.18f, edgeWearStrength: 0f);
+        Material redSnpMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Sniper_Red.mat", olive, new Color(0.48f, 0.39f, 0.22f), 0.03f, 0.84f,
+            paintMode: 2f, ignoreVc: 1f, teamColor: new Color(0.76f, 0.17f, 0.20f), teamColorAlpha: 0.75f,
+            ghillieMode: 1f, camoScale: 3.6f, dustStrength: 0.18f, edgeWearStrength: 0f);
+
+        Material skinMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Skin.mat", olive, new Color(0.68f, 0.50f, 0.38f), 0.0f, 0.74f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.05f, edgeWearStrength: 0f);
+        Material bootsMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Boots.mat", olive, new Color(0.24f, 0.17f, 0.11f), 0.05f, 0.62f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.35f, edgeWearStrength: 0f);
+        Material gearMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Gear.mat", olive, new Color(0.20f, 0.22f, 0.18f), 0.04f, 0.78f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.18f, edgeWearStrength: 0f);
+        Material gunMetalMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_GunMetal.mat", darkMetalTpl, new Color(0.085f, 0.090f, 0.098f), 0.62f, 0.40f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.05f, edgeWearStrength: 0.4f);
+        Material infOpticsMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Optics.mat", olive, new Color(0.04f, 0.07f, 0.12f), 0.10f, 0.22f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0f, edgeWearStrength: 0f);
+        Material rockMat = AssetDatabase.LoadAssetAtPath<Material>("Assets/Stage8F/Generated/Materials/Mat_Rock_SandstoneMain.mat");
+
+        var infSquads = rtsGo.AddComponent<Stage9AInfantrySquads>();
+        infSquads.infantryScale = 1.15f;
+        infSquads.modelYawOffsetDeg = 180f;
+        infSquads.infantryLod0Prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Stage9A/Assets/Infantry_V3.fbx");
+        infSquads.infantryLod1Prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Stage9A/Assets/Infantry_V3_LOD1.fbx");
+        infSquads.sniperLod0Prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Stage9A/Assets/Sniper_V4.fbx");
+        infSquads.sniperLod1Prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Stage9A/Assets/Sniper_V4_LOD1.fbx");
+        infSquads.blueInfantryUniformMat = blueInfMat;
+        infSquads.redInfantryUniformMat = redInfMat;
+        infSquads.blueSniperUniformMat = blueSnpMat;
+        infSquads.redSniperUniformMat = redSnpMat;
+        infSquads.skinMat = skinMat;
+        infSquads.bootsMat = bootsMat;
+        infSquads.gearMat = gearMat;
+        infSquads.gunMetalMat = gunMetalMat;
+        infSquads.opticsMat = infOpticsMat;
+        infSquads.coverRockMat = rockMat;
+
+        var infClips = LoadClips("Assets/Stage9A/Assets/Infantry_V3.fbx");
+        infSquads.infIdleClip = FindClip(infClips, "Idle");
+        infSquads.infRunClip = FindClip(infClips, "Run");
+        infSquads.infFireClip = FindClip(infClips, "Fire");
+        infSquads.infDeathClip = FindClip(infClips, "Death");
+
+        var snpClips = LoadClips("Assets/Stage9A/Assets/Sniper_V4.fbx");
+        infSquads.snpIdleClip = FindClip(snpClips, "Idle");
+        infSquads.snpRunClip = FindClip(snpClips, "Run");
+        infSquads.snpFireKneelClip = FindClip(snpClips, "Fire_Kneel");
+        infSquads.snpFireProneClip = SanitizeFireProneClip(FindClip(snpClips, "Fire_Prone"));
+        infSquads.snpDeathClip = FindClip(snpClips, "Death");
+
+        bootstrap.infantrySquads = infSquads;
+
         camCtrl.cam = s8Ctrl != null ? s8Ctrl.freeCamera : Camera.main;
         inputCtrl.bootstrap = bootstrap;
         inputCtrl.cameraController = camCtrl;
@@ -177,7 +242,8 @@ public static class Stage9ABuilder
     }
 
     static Material CreateOrUpdateTankMat(string path, Material template, Color color, float metallic, float roughness,
-        float paintMode = 0f, float ignoreVc = 1f, Color? teamColor = null, float teamColorAlpha = 0.75f)
+        float paintMode = 0f, float ignoreVc = 1f, Color? teamColor = null, float teamColorAlpha = 0.75f,
+        float ghillieMode = 0f, float camoScale = 1f, float dustStrength = 1f, float edgeWearStrength = 1f)
     {
         Shader tankShader = Shader.Find("Stage8F/Tank") ?? (template != null ? template.shader : null);
         var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
@@ -202,8 +268,202 @@ public static class Stage9ABuilder
         mat.SetFloat("_IgnoreVertexColor", ignoreVc);
         if (teamColor.HasValue) mat.SetColor("_TeamColor", teamColor.Value);
         mat.SetFloat("_TeamColorAlpha", teamColorAlpha);
+        mat.SetFloat("_GhillieMode", ghillieMode);
+        mat.SetFloat("_CamoScale", camoScale);
+        mat.SetFloat("_DustStrength", dustStrength);
+        mat.SetFloat("_EdgeWearStrength", edgeWearStrength);
         EditorUtility.SetDirty(mat);
         return mat;
+    }
+
+    static void ConfigureSoldierFbx(string assetPath, bool requireBlueChannel, string[] expectedClips)
+    {
+        var importer = AssetImporter.GetAtPath(assetPath) as ModelImporter;
+        if (importer == null)
+            throw new System.Exception($"[Stage9A] Missing FBX importer for {assetPath}");
+
+        bool dirty = false;
+        if (importer.animationType != ModelImporterAnimationType.Generic) { importer.animationType = ModelImporterAnimationType.Generic; dirty = true; }
+        if (!importer.importAnimation) { importer.importAnimation = true; dirty = true; }
+        if (!importer.isReadable) { importer.isReadable = true; dirty = true; }
+        if (importer.importNormals != ModelImporterNormals.Import) { importer.importNormals = ModelImporterNormals.Import; dirty = true; }
+        if (importer.meshCompression != ModelImporterMeshCompression.Off) { importer.meshCompression = ModelImporterMeshCompression.Off; dirty = true; }
+        if (importer.weldVertices) { importer.weldVertices = false; dirty = true; }
+
+        if (dirty) importer.SaveAndReimport();
+
+        var defClips = importer.defaultClipAnimations;
+        if (defClips != null && defClips.Length > 0)
+        {
+            bool loopDirty = false;
+            var curClips = importer.clipAnimations;
+            if (curClips == null || curClips.Length != defClips.Length) { curClips = defClips; loopDirty = true; }
+            for (int i = 0; i < curClips.Length; i++)
+            {
+                bool shouldLoop = !curClips[i].name.Contains("Death");
+                if (curClips[i].loopTime != shouldLoop)
+                {
+                    curClips[i].loopTime = shouldLoop;
+                    loopDirty = true;
+                }
+            }
+            if (loopDirty)
+            {
+                importer.clipAnimations = curClips;
+                importer.SaveAndReimport();
+            }
+        }
+
+        // Assert PaintMask vertex colors & animation clips exist
+        var go = AssetDatabase.LoadAssetAtPath<GameObject>(assetPath);
+        var smr = go != null ? go.GetComponentInChildren<SkinnedMeshRenderer>(true) : null;
+        if (smr == null || smr.sharedMesh == null)
+            throw new System.Exception($"[Stage9A] No SkinnedMeshRenderer in {assetPath}");
+
+        Mesh m = smr.sharedMesh;
+        if (m.subMeshCount != 6)
+            throw new System.Exception($"[Stage9A] {assetPath} expected 6 submeshes, found {m.subMeshCount}");
+        var c32 = m.colors32;
+        if (c32 == null || c32.Length != m.vertexCount)
+            throw new System.Exception($"[Stage9A] {assetPath} dropped vertex colors! len={(c32 == null ? 0 : c32.Length)} vs verts={m.vertexCount}");
+
+        int greenCnt = 0, blueCnt = 0;
+        for (int i = 0; i < c32.Length; i++)
+        {
+            if (c32[i].g > 128) greenCnt++;
+            if (c32[i].b > 128) blueCnt++;
+        }
+        if (greenCnt == 0)
+            throw new System.Exception($"[Stage9A] {assetPath} has 0 G>128 TeamColor vertices!");
+        if (requireBlueChannel && blueCnt == 0)
+            throw new System.Exception($"[Stage9A] {assetPath} has 0 B>128 Ghillie vertices!");
+
+        var clips = LoadClips(assetPath);
+        foreach (string exp in expectedClips)
+        {
+            if (FindClip(clips, exp) == null)
+                throw new System.Exception($"[Stage9A] {assetPath} missing AnimationClip '{exp}'. Available: {string.Join(", ", clips.Select(c => c.name))}");
+        }
+        Debug.Log($"[Stage9A] Verified {assetPath}: verts={m.vertexCount} submeshes={m.subMeshCount} G={greenCnt} B={blueCnt} clips={clips.Length}");
+    }
+
+    static AnimationClip[] LoadClips(string fbxPath)
+    {
+        return AssetDatabase.LoadAllAssetsAtPath(fbxPath)
+            .OfType<AnimationClip>()
+            .Where(c => c != null && !c.name.StartsWith("__preview__"))
+            .ToArray();
+    }
+
+    static AnimationClip FindClip(AnimationClip[] clips, string targetName)
+    {
+        foreach (var c in clips)
+            if (string.Equals(c.name, targetName, System.StringComparison.OrdinalIgnoreCase))
+                return c;
+        foreach (var c in clips)
+            if (c.name.EndsWith(targetName, System.StringComparison.OrdinalIgnoreCase) || c.name.Contains(targetName))
+                return c;
+        return null;
+    }
+
+    static AnimationClip SanitizeFireProneClip(AnimationClip src)
+    {
+        if (src == null) return null;
+        var bindings = AnimationUtility.GetCurveBindings(src);
+        EditorCurveBinding bx = default, by = default, bz = default, bw = default;
+        bool hasX = false, hasY = false, hasZ = false, hasW = false;
+        foreach (var b in bindings)
+        {
+            if (b.path == "Forearm_R" || b.path.EndsWith("/Forearm_R"))
+            {
+                if (b.propertyName == "m_LocalRotation.x") { bx = b; hasX = true; }
+                else if (b.propertyName == "m_LocalRotation.y") { by = b; hasY = true; }
+                else if (b.propertyName == "m_LocalRotation.z") { bz = b; hasZ = true; }
+                else if (b.propertyName == "m_LocalRotation.w") { bw = b; hasW = true; }
+            }
+        }
+        if (!hasX || !hasY || !hasZ || !hasW)
+        {
+            string sampleBindings = string.Join(", ", bindings.Take(12).Select(b => $"{b.path}:{b.propertyName}"));
+            Debug.LogWarning($"[Stage9A] WARN: No Forearm_R m_LocalRotation bindings found in Fire_Prone; sample=[{sampleBindings}]");
+            return src;
+        }
+
+        AnimationCurve cx = AnimationUtility.GetEditorCurve(src, bx);
+        AnimationCurve cy = AnimationUtility.GetEditorCurve(src, by);
+        AnimationCurve cz = AnimationUtility.GetEditorCurve(src, bz);
+        AnimationCurve cw = AnimationUtility.GetEditorCurve(src, bw);
+
+        const int N = 12;
+        Quaternion[] qs = new Quaternion[N];
+        float[] ts = new float[N];
+        float len = Mathf.Max(0.01f, src.length);
+        for (int i = 0; i < N; i++)
+        {
+            ts[i] = (i * len) / (N - 1);
+            qs[i] = new Quaternion(cx.Evaluate(ts[i]), cy.Evaluate(ts[i]), cz.Evaluate(ts[i]), cw.Evaluate(ts[i])).normalized;
+        }
+
+        float maxAngle = 0f;
+        for (int i = 0; i < N - 1; i++)
+            maxAngle = Mathf.Max(maxAngle, Quaternion.Angle(qs[i], qs[i + 1]));
+
+        if (maxAngle <= 45f)
+        {
+            Debug.Log($"[Stage9A] Sniper_V4 Fire_Prone Forearm_R already clean (maxAngle={maxAngle:0.1}deg)");
+            return src;
+        }
+
+        AnimationClip clean = Object.Instantiate(src);
+        clean.name = "Fire_Prone";
+        Quaternion q7 = qs[7];
+        Quaternion q11 = qs[11];
+        if (Quaternion.Dot(q7, q11) < 0f)
+            q11 = new Quaternion(-q11.x, -q11.y, -q11.z, -q11.w);
+
+        Quaternion[] cleanQs = new Quaternion[N];
+        for (int i = 0; i < N; i++)
+        {
+            Quaternion q = (i >= 8 && i <= 10)
+                ? Quaternion.Slerp(q7, q11, (i - 7) / 4f).normalized
+                : qs[i];
+            if (i > 0 && Quaternion.Dot(cleanQs[i - 1], q) < 0f)
+                q = new Quaternion(-q.x, -q.y, -q.z, -q.w);
+            cleanQs[i] = q;
+        }
+
+        AnimationCurve nx = new AnimationCurve();
+        AnimationCurve ny = new AnimationCurve();
+        AnimationCurve nz = new AnimationCurve();
+        AnimationCurve nw = new AnimationCurve();
+        for (int i = 0; i < N; i++)
+        {
+            nx.AddKey(new Keyframe(ts[i], cleanQs[i].x, 0f, 0f));
+            ny.AddKey(new Keyframe(ts[i], cleanQs[i].y, 0f, 0f));
+            nz.AddKey(new Keyframe(ts[i], cleanQs[i].z, 0f, 0f));
+            nw.AddKey(new Keyframe(ts[i], cleanQs[i].w, 0f, 0f));
+        }
+
+        AnimationUtility.SetEditorCurve(clean, bx, nx);
+        AnimationUtility.SetEditorCurve(clean, by, ny);
+        AnimationUtility.SetEditorCurve(clean, bz, nz);
+        AnimationUtility.SetEditorCurve(clean, bw, nw);
+        clean.EnsureQuaternionContinuity();
+
+        var clipSettings = AnimationUtility.GetAnimationClipSettings(src);
+        clipSettings.loopTime = true;
+        AnimationUtility.SetAnimationClipSettings(clean, clipSettings);
+
+        const string cleanPath = "Assets/Stage9A/Assets/Sniper_V4_Fire_Prone_Clean.anim";
+        if (AssetDatabase.LoadAssetAtPath<AnimationClip>(cleanPath) != null)
+            AssetDatabase.DeleteAsset(cleanPath);
+        AssetDatabase.CreateAsset(clean, cleanPath);
+
+        float postMax = 0f;
+        for (int i = 0; i < N - 1; i++)
+            postMax = Mathf.Max(postMax, Quaternion.Angle(cleanQs[i], cleanQs[i + 1]));
+        Debug.Log($"[Stage9A] Sanitized Sniper_V4 Fire_Prone Forearm_R flip (maxAngle={maxAngle:0.1}deg -> {postMax:0.1}deg)");
+        return AssetDatabase.LoadAssetAtPath<AnimationClip>(cleanPath);
     }
 
     static Material CreateOrUpdateUnlitMat(string path)

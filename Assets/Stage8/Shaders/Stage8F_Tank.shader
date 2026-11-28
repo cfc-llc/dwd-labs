@@ -11,6 +11,10 @@ Shader "Stage8F/Tank"
         _IgnoreVertexColor ("Ignore Vertex Color Tint", Float) = 0.0
         _TeamColor ("Team Color", Color) = (0.20, 0.42, 0.78, 1)
         _TeamColorAlpha ("Team Color Alpha", Range(0, 1)) = 0.30
+        _GhillieMode ("Ghillie B-Channel Mode", Float) = 0.0
+        _CamoScale ("Camo Pattern Scale", Float) = 1.0
+        _DustStrength ("Ground Dust Strength", Range(0, 1)) = 1.0
+        _EdgeWearStrength ("Edge Wear Strength", Range(0, 1)) = 1.0
         _SandPatinaTex ("Sand Patina", 2D) = "white" {}
     }
     SubShader
@@ -30,6 +34,10 @@ Shader "Stage8F/Tank"
             float _IgnoreVertexColor;
             float4 _TeamColor;
             float _TeamColorAlpha;
+            float _GhillieMode;
+            float _CamoScale;
+            float _DustStrength;
+            float _EdgeWearStrength;
         CBUFFER_END
 
         float3 TankHash33(int3 p)
@@ -105,6 +113,41 @@ Shader "Stage8F/Tank"
             return col;
         }
 
+        float3 EvalDesertGhillie(float3 posOS)
+        {
+            float3 p = posOS * 14.0;
+            int3 ip = (int3)floor(p);
+            float3 fp = frac(p);
+            float bestD2 = 100.0;
+            float bestH = 0.5;
+            [unroll]
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                [unroll]
+                for (int dy = -1; dy <= 1; dy++)
+                {
+                    [unroll]
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        int3 cell = ip + int3(dx, dy, dz);
+                        float3 r3 = TankHash33(cell + int3(71, 29, 53));
+                        float3 feat = float3(dx, dy, dz) + 0.5 + (r3 - 0.5) * 0.85;
+                        float3 d = feat - fp;
+                        float d2 = dot(d, d);
+                        if (d2 < bestD2)
+                        {
+                            bestD2 = d2;
+                            bestH = TankHash33(cell + int3(19, 67, 41)).x;
+                        }
+                    }
+                }
+            }
+            if (bestH < 0.28) return float3(0.22, 0.25, 0.14);
+            if (bestH < 0.58) return float3(0.48, 0.39, 0.22);
+            if (bestH < 0.80) return float3(0.30, 0.20, 0.12);
+            return float3(0.58, 0.50, 0.34);
+        }
+
         TEXTURE2D(_SandPatinaTex); SAMPLER(sampler_SandPatinaTex);
 
         struct Attributes
@@ -165,12 +208,15 @@ Shader "Stage8F/Tank"
 
             float4 pat = SAMPLE_TEXTURE2D(_SandPatinaTex, sampler_SandPatinaTex, posWS.xz * 0.45);
             float patS = clamp(dot(pat.rgb, float3(0.35, 0.45, 0.20)) * 1.35, 0.25, 1.15);
-            float edgeWear = saturate(length(fwidth(wn)) * 0.35);
+            float edgeWear = saturate(length(fwidth(wn)) * 0.35) * _EdgeWearStrength;
             float isTeam = (_PaintMode > 0.5) ? step(0.5, input.color0.g) : 0.0;
             float3 alb;
             if (_PaintMode > 0.5)
             {
-                float3 camoCol = (_PaintMode < 1.5) ? EvalVoronoiDesertCamo(input.posOS) : EvalDigitalCamo(input.posOS, viewDist);
+                float3 camoPos = input.posOS * _CamoScale;
+                float3 camoCol = (_PaintMode < 1.5) ? EvalVoronoiDesertCamo(camoPos) : EvalDigitalCamo(camoPos, viewDist);
+                if (_GhillieMode > 0.5 && input.color0.b > 0.5)
+                    camoCol = EvalDesertGhillie(input.posOS);
                 float3 tcCol = _TeamColor.rgb * lerp(0.92, 1.06, Stage8Fbm3(input.posOS.xz * 2.2 + input.posOS.y * 1.4));
                 float3 camoSrgb = pow(max(camoCol, 1e-5), 1.0 / 2.2);
                 float3 tcSrgb = pow(max(tcCol, 1e-5), 1.0 / 2.2);
@@ -187,7 +233,7 @@ Shader "Stage8F/Tank"
             float tankDustMask, tankDustRough;
             float3 tankDustCol;
             Stage8EvalGroundProximityDust(posWS, wn, _Stage8Wetness, 1.35, 0.52, tankDustMask, tankDustCol, tankDustRough);
-            tankDustMask *= lerp(1.0, 0.22, isTeam);
+            tankDustMask *= lerp(1.0, 0.22, isTeam) * _DustStrength;
 
             float metallic = saturate(_Metallic + edgeWear * 0.22 * _Stage8OptSeamBevel * (1.0 - tankDustMask));
             float rough = clamp(_Roughness + (patS - 0.65) * 0.12 - edgeWear * 0.08, 0.22, 0.94);

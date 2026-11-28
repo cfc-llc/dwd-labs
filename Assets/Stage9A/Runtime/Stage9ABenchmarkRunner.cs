@@ -39,6 +39,12 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                 StartCoroutine(RunTeamColorSweep(outDir));
                 return;
             }
+            if (string.Equals(args[i], "--infantry-showcase", StringComparison.OrdinalIgnoreCase))
+            {
+                string outDir = GetArg(args, "--out", Path.Combine(Environment.CurrentDirectory, "infantry_showcase"));
+                StartCoroutine(RunInfantryShowcase(outDir));
+                return;
+            }
         }
     }
 
@@ -513,6 +519,109 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
 
         Debug.Log($"[Stage9A] TC Sweep PASS: {outDir}");
         Application.Quit(0);
+    }
+
+    IEnumerator RunInfantryShowcase(string outDir)
+    {
+        Directory.CreateDirectory(outDir);
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = -1;
+        Application.runInBackground = true;
+        Screen.SetResolution(1920, 1080, FullScreenMode.Windowed);
+        yield return null;
+        yield return null;
+
+        string gridPath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "stage8f_map_grid.bytes");
+        string tapePath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "canonical_replay_tape.json");
+        var grid = SimMapGrid.LoadFromBytes(File.ReadAllBytes(gridPath));
+        var tape = CommandTape.FromJson(File.ReadAllText(tapePath, Encoding.UTF8));
+        bootstrap.InitializeFromGridAndUnits(grid, tape);
+        bootstrap.SetSelection(new List<int>(), false);
+
+        // Position 1 Blue Tank (#0) facing East (+X) and 1 Red Tank (#32) facing West (-X) flanking skirmish sector
+        if (bootstrap.TankVisuals.Count >= 33)
+        {
+            PlaceTankShowcasePose(bootstrap.TankVisuals[0], -40.0f, -46.5f, 0f);
+            PlaceTankShowcasePose(bootstrap.TankVisuals[32], -13.0f, -46.5f, 180f);
+        }
+
+        var inf = bootstrap.infantrySquads;
+        if (inf != null) inf.ForceEvaluateAnimations();
+        yield return null;
+        yield return new WaitForEndOfFrame();
+
+        var camCtrl = bootstrap.cameraController;
+        Vector3 midBasin = new Vector3(-26.5f, Stage9ARtsBootstrap.SampleTerrainY(-26.5f, -46.8f), -46.8f);
+
+        // 1) 65m-style RTS overview showing Object 279 tanks + Infantry V3 + Snipers V4 at 1.15x
+        camCtrl.FocusPoint(midBasin + new Vector3(0f, 0.8f, 0f), 56f, 12f);
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "unity_combined_overview.png"));
+
+        // 2) Mid-range tactical skirmish (Blue & Red squads + boulders + OpenProne vs RockKneel)
+        camCtrl.FocusPoint(midBasin + new Vector3(0f, 0.9f, -0.4f), 24f, 14f);
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "unity_tactical_skirmish.png"));
+
+        // 3) Front-3/4 close-up on Blue Riflemen V3 (W2 + ADS Fire + Blue Object 279 behind)
+        if (camCtrl.cam != null)
+        {
+            Vector3 infTarget = new Vector3(-33.0f, Stage9ARtsBootstrap.SampleTerrainY(-33.0f, -45.8f) + 1.05f, -45.8f);
+            Vector3 infCamPos = new Vector3(-26.8f, Stage9ARtsBootstrap.SampleTerrainY(-26.8f, -43.0f) + 2.35f, -43.0f);
+            camCtrl.cam.transform.SetPositionAndRotation(infCamPos, Quaternion.LookRotation((infTarget - infCamPos).normalized, Vector3.up));
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", infCamPos);
+        }
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "unity_infantry_closeup.png"));
+
+        // 4) Close-up on BOTH Blue Ghillie Snipers V4 (Open=Fire_Prone vs Boulder=Fire_Kneel side by side)
+        if (camCtrl.cam != null)
+        {
+            Vector3 snpTarget = new Vector3(-31.8f, Stage9ARtsBootstrap.SampleTerrainY(-31.8f, -48.0f) + 0.65f, -48.0f);
+            Vector3 snpCamPos = new Vector3(-26.2f, Stage9ARtsBootstrap.SampleTerrainY(-26.2f, -51.4f) + 2.25f, -51.4f);
+            camCtrl.cam.transform.SetPositionAndRotation(snpCamPos, Quaternion.LookRotation((snpTarget - snpCamPos).normalized, Vector3.up));
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", snpCamPos);
+        }
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "unity_sniper_autostance.png"));
+
+        var sb = new StringBuilder();
+        sb.AppendLine("{");
+        sb.AppendLine("  \"engine\": \"unity_6000.7.0b10\",");
+        sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "  \"infantry_scale\": {0:0.00},", inf != null ? inf.infantryScale : 1.15f));
+        sb.AppendLine("  \"sniper_autostance\": [");
+        if (inf != null)
+        {
+            for (int r = 0; r < inf.LastStanceReports.Count; r++)
+            {
+                var rep = inf.LastStanceReports[r];
+                string comma = r + 1 < inf.LastStanceReports.Count ? "," : "";
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                    "    {{\"name\":\"{0}\",\"team\":\"{1}\",\"stance\":\"{2}\",\"reason\":\"{3}\",\"slope_deg\":{4:0.00},\"prone_los\":{5},\"kneel_los\":{6}}}{7}",
+                    rep.name, rep.team, rep.stance, rep.reason.Replace("\"", "'"), rep.slopeDeg,
+                    rep.proneLosClear ? "true" : "false", rep.kneelLosClear ? "true" : "false", comma));
+            }
+        }
+        sb.AppendLine("  ]");
+        sb.AppendLine("}");
+        File.WriteAllText(Path.Combine(outDir, "infantry_showcase_unity.json"), sb.ToString(), new UTF8Encoding(false));
+        Debug.Log($"[Stage9A] Infantry Showcase PASS: {outDir}");
+        Application.Quit(0);
+    }
+
+    static void PlaceTankShowcasePose(Stage9ARtsBootstrap.TankVisual tv, float x, float z, float simYawDeg)
+    {
+        if (tv?.Root == null) return;
+        float unityYaw = -90f - simYawDeg;
+        Stage9ARtsBootstrap.SampleTankSupportPose(x, z, unityYaw, out float gy, out Vector3 normal);
+        tv.Root.transform.position = new Vector3(x, gy, z);
+        tv.GroundPos = tv.Root.transform.position;
+        tv.HullPivot.rotation = Quaternion.FromToRotation(Vector3.up, normal) * Quaternion.Euler(0f, unityYaw, 0f);
+        tv.TurretPivot.localRotation = Quaternion.identity;
     }
 
     void FindClosestPairCenters(out Vector3 bestPa, out Vector3 bestPb)
