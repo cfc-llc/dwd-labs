@@ -261,47 +261,66 @@ namespace Dwd.SimCore
             return false;
         }
 
-        /// <summary>
-        /// Deterministic integer Bresenham line-of-sight over static sight-blocking cells.
-        /// </summary>
-        public bool HasLineOfSight(FixVec2 a, FixVec2 b)
+        public bool FindNearestStaticWalkableCell(int startX, int startZ, int maxRadius, out int outX, out int outZ)
         {
-            int x0 = WorldToCellX(a.X);
-            int z0 = WorldToCellZ(a.Z);
-            int x1 = WorldToCellX(b.X);
-            int z1 = WorldToCellZ(b.Z);
+            if (startX < 0) startX = 0;
+            if (startX >= Width) startX = Width - 1;
+            if (startZ < 0) startZ = 0;
+            if (startZ >= Height) startZ = Height - 1;
 
-            int dx = Math.Abs(x1 - x0);
-            int dz = Math.Abs(z1 - z0);
-            int sx = x0 < x1 ? 1 : -1;
-            int sz = z0 < z1 ? 1 : -1;
-            int err = dx - dz;
-
-            int x = x0;
-            int z = z0;
-
-            while (true)
+            if (!IsStaticBlocked(startX, startZ))
             {
-                if (BlocksSight(x, z)) return false;
-                if (x == x1 && z == z1) break;
-                int e2 = err << 1;
-                if (e2 > -dz && e2 < dx)
+                outX = startX;
+                outZ = startZ;
+                return true;
+            }
+
+            for (int r = 1; r <= maxRadius; r++)
+            {
+                int minZ = Math.Max(0, startZ - r);
+                int maxZ = Math.Min(Height - 1, startZ + r);
+                int minX = Math.Max(0, startX - r);
+                int maxX = Math.Min(Width - 1, startX + r);
+
+                for (int cz = minZ; cz <= maxZ; cz++)
                 {
-                    // Check both corner cells to prevent diagonal sight leaks through thin walls
-                    if (BlocksSight(x + sx, z) && BlocksSight(x, z + sz)) return false;
-                }
-                if (e2 > -dz)
-                {
-                    err -= dz;
-                    x += sx;
-                }
-                if (e2 < dx)
-                {
-                    err += dx;
-                    z += sz;
+                    for (int cx = minX; cx <= maxX; cx++)
+                    {
+                        if (Math.Abs(cx - startX) != r && Math.Abs(cz - startZ) != r) continue;
+                        if (!IsStaticBlocked(cx, cz))
+                        {
+                            outX = cx;
+                            outZ = cz;
+                            return true;
+                        }
+                    }
                 }
             }
 
+            outX = startX;
+            outZ = startZ;
+            return false;
+        }
+
+        /// <summary>
+        /// Deterministic continuous Fix32 line-of-sight sampling at <= 0.5m intervals
+        /// (matches UpdateProjectiles terrain blocking so tanks never stall shooting into rock corners).
+        /// </summary>
+        public bool HasLineOfSight(FixVec2 a, FixVec2 b)
+        {
+            FixVec2 diff = b - a;
+            Fix32 dist = diff.Length();
+            if (dist.Raw <= 0)
+                return !BlocksSight(WorldToCellX(a.X), WorldToCellZ(a.Z));
+
+            int steps = Math.Max(1, (dist * 2).ToIntFloor() + 1);
+            for (int s = 0; s <= steps; s++)
+            {
+                Fix32 px = a.X + Fix32.FromRaw((int)(((long)diff.X.Raw * s) / steps));
+                Fix32 pz = a.Z + Fix32.FromRaw((int)(((long)diff.Z.Raw * s) / steps));
+                if (BlocksSight(WorldToCellX(px), WorldToCellZ(pz)))
+                    return false;
+            }
             return true;
         }
 

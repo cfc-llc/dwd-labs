@@ -12,6 +12,7 @@ namespace Dwd.SimCore
         public readonly int Height;
         public readonly int GoalX;
         public readonly int GoalZ;
+        public readonly bool IgnoreDynamic;
         public int DynamicVersion { get; private set; }
         public int LastUsedTick { get; set; }
 
@@ -35,15 +36,19 @@ namespace Dwd.SimCore
             new FixVec2(Fix32.FromRaw(-46341), Fix32.FromRaw(46341))
         };
 
-        public FlowField(int width, int height, int goalX, int goalZ)
+        public FlowField(int width, int height, int goalX, int goalZ, bool ignoreDynamic = false)
         {
             Width = width;
             Height = height;
             GoalX = goalX;
             GoalZ = goalZ;
+            IgnoreDynamic = ignoreDynamic;
             IntegrationCost = new int[width * height];
             Directions = new FixVec2[width * height];
         }
+
+        private bool IsBlockedCell(SimMapGrid grid, int x, int z) =>
+            IgnoreDynamic ? grid.IsStaticBlocked(x, z) : grid.IsBlocked(x, z);
 
         public void Build(SimMapGrid grid, int[] heapNodes, int[] heapCosts)
         {
@@ -55,7 +60,7 @@ namespace Dwd.SimCore
             }
 
             DynamicVersion = grid.DynamicVersion;
-            if (!grid.InBounds(GoalX, GoalZ) || grid.IsBlocked(GoalX, GoalZ))
+            if (!grid.InBounds(GoalX, GoalZ) || IsBlockedCell(grid, GoalX, GoalZ))
                 return;
 
             int goalIdx = GoalZ * Width + GoalX;
@@ -76,12 +81,12 @@ namespace Dwd.SimCore
                 {
                     int nx = cx + DX[d];
                     int nz = cz + DZ[d];
-                    if (!grid.InBounds(nx, nz) || grid.IsBlocked(nx, nz)) continue;
+                    if (!grid.InBounds(nx, nz) || IsBlockedCell(grid, nx, nz)) continue;
 
                     // Prevent diagonal corner cutting across blocked orthogonal neighbors
                     if (d >= 4)
                     {
-                        if (grid.IsBlocked(cx + DX[d], cz) || grid.IsBlocked(cx, cz + DZ[d]))
+                        if (IsBlockedCell(grid, cx + DX[d], cz) || IsBlockedCell(grid, cx, cz + DZ[d]))
                             continue;
                     }
 
@@ -111,10 +116,10 @@ namespace Dwd.SimCore
                     {
                         int nx = cx + DX[d];
                         int nz = cz + DZ[d];
-                        if (!grid.InBounds(nx, nz) || grid.IsBlocked(nx, nz)) continue;
+                        if (!grid.InBounds(nx, nz) || IsBlockedCell(grid, nx, nz)) continue;
                         if (d >= 4)
                         {
-                            if (grid.IsBlocked(cx + DX[d], cz) || grid.IsBlocked(cx, cz + DZ[d]))
+                            if (IsBlockedCell(grid, cx + DX[d], cz) || IsBlockedCell(grid, cx, cz + DZ[d]))
                                 continue;
                         }
                         int nCost = IntegrationCost[nz * Width + nx];
@@ -154,7 +159,7 @@ namespace Dwd.SimCore
                     for (int nx = minX; nx <= maxX; nx++)
                     {
                         if (Math.Abs(nx - cx) != r && Math.Abs(nz - cz) != r) continue;
-                        if (grid.IsBlocked(nx, nz)) continue;
+                        if (IsBlockedCell(grid, nx, nz)) continue;
                         int c = IntegrationCost[row + nx];
                         if (c < bestCost)
                         {
@@ -179,7 +184,24 @@ namespace Dwd.SimCore
         {
             int cx = grid.WorldToCellX(worldPos.X);
             int cz = grid.WorldToCellZ(worldPos.Z);
-            return IntegrationCost[cz * Width + cx] < int.MaxValue;
+            if (IntegrationCost[cz * Width + cx] < int.MaxValue) return true;
+            for (int r = 1; r <= 3; r++)
+            {
+                int minZ = Math.Max(0, cz - r);
+                int maxZ = Math.Min(Height - 1, cz + r);
+                int minX = Math.Max(0, cx - r);
+                int maxX = Math.Min(Width - 1, cx + r);
+                for (int nz = minZ; nz <= maxZ; nz++)
+                {
+                    int row = nz * Width;
+                    for (int nx = minX; nx <= maxX; nx++)
+                    {
+                        if (Math.Abs(nx - cx) != r && Math.Abs(nz - cz) != r) continue;
+                        if (IntegrationCost[row + nx] < int.MaxValue) return true;
+                    }
+                }
+            }
+            return false;
         }
 
         private static void HeapPush(int[] nodes, int[] costs, ref int count, int node, int cost)
@@ -236,8 +258,10 @@ namespace Dwd.SimCore
     public sealed class FlowFieldCache
     {
         private const int MaxCachedFields = 24;
+        private const int MaxCachedStaticFields = 8;
         private readonly SimMapGrid grid;
         private readonly FlowField[] entries = new FlowField[MaxCachedFields];
+        private readonly FlowField[] staticEntries = new FlowField[MaxCachedStaticFields];
         private readonly int[] heapNodes;
         private readonly int[] heapCosts;
 
@@ -286,6 +310,45 @@ namespace Dwd.SimCore
             created.Build(grid, heapNodes, heapCosts);
             created.LastUsedTick = currentTick;
             entries[slot] = created;
+            return created;
+        }
+
+        public FlowField GetOrComputeStaticOnly(int goalX, int goalZ, int currentTick)
+        {
+            if (!grid.InBounds(goalX, goalZ) || grid.IsStaticBlocked(goalX, goalZ))
+            {
+                grid.FindNearestStaticWalkableCell(goalX, goalZ, 30, out goalX, out goalZ);
+            }
+
+            int emptySlot = -1;
+            int oldestSlot = 0;
+            int oldestTick = int.MaxValue;
+
+            for (int i = 0; i < MaxCachedStaticFields; i++)
+            {
+                var f = staticEntries[i];
+                if (f == null)
+                {
+                    if (emptySlot == -1) emptySlot = i;
+                    continue;
+                }
+                if (f.GoalX == goalX && f.GoalZ == goalZ)
+                {
+                    f.LastUsedTick = currentTick;
+                    return f;
+                }
+                if (f.LastUsedTick < oldestTick)
+                {
+                    oldestTick = f.LastUsedTick;
+                    oldestSlot = i;
+                }
+            }
+
+            int slot = emptySlot >= 0 ? emptySlot : oldestSlot;
+            var created = new FlowField(grid.Width, grid.Height, goalX, goalZ, ignoreDynamic: true);
+            created.Build(grid, heapNodes, heapCosts);
+            created.LastUsedTick = currentTick;
+            staticEntries[slot] = created;
             return created;
         }
 

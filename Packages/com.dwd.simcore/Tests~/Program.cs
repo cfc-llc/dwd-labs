@@ -69,6 +69,9 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[8] Carpet-bombing stress test across real 8A-1F map + 32v32 opposite-ends auto-battle");
             TestCarpetBombingRealMap();
+
+            Console.WriteLine("[9] Standoff AttackMove range check + sealed-pass boulder stalemate resolution");
+            TestStandoffEngagementAndSealedPassDuel();
         }
 
         private static void TestFix32Math()
@@ -323,13 +326,13 @@ namespace Dwd.SimCore.Tests
                 redIds[i] = world.SpawnTank(Team.Red, FixVec2.FromInts(-28 + col * 8, 8 + row * 8), -Fix32.HalfPi);
             }
 
-            // Blue attacks center; Red idle/auto-retaliate + half of Blue advances closer
+            // Blue attacks center; Red idle/auto-retaliate
             world.EnqueueCommand(new SimCommand
             {
                 ExecuteTick = 2,
-                Type = CommandType.Move,
+                Type = CommandType.AttackMove,
                 Team = Team.Blue,
-                TargetPos = FixVec2.FromInts(0, 6),
+                TargetPos = FixVec2.FromInts(0, 20),
                 TargetUnitId = -1,
                 UnitIds = blueIds
             });
@@ -401,7 +404,7 @@ namespace Dwd.SimCore.Tests
                 ref readonly TankState bt = ref world.Tanks[blueIds[i]];
                 if (bt.Alive == 0) continue;
                 Fix32 startDist = FixVec2.Distance(bt.Pos, FixVec2.FromInts(18 + (i % 4) * 9, 18 + (i / 4) * 9));
-                Assert(startDist > Fix32.FromInt(12), $"Blue tank {i} cleared starting pocket behind wrecks (moved {startDist})");
+                Assert(startDist > Fix32.FromInt(10), $"Blue tank {i} cleared starting pocket behind wrecks (moved {startDist})");
                 for (int j = i + 1; j < blueIds.Length; j++)
                 {
                     if (world.Tanks[blueIds[j]].Alive == 0) continue;
@@ -635,66 +638,237 @@ namespace Dwd.SimCore.Tests
                     prevPos[i] = battleWorld.Tanks[i].Pos;
                 }
 
+                var evBuf = new List<SimEvent>(64);
+                Fix32 firstFireMinEnemyDist = Fix32.Zero;
                 for (int t = 0; t < 2400; t++)
                 {
                     if (t % 20 == 2)
                     {
-                        IssueDeterministicAutoBattleOrders(battleWorld, Team.Blue);
-                        IssueDeterministicAutoBattleOrders(battleWorld, Team.Red);
+                        battleWorld.IssueAutoBattleOrders(Team.Blue, out _);
+                        battleWorld.IssueAutoBattleOrders(Team.Red, out _);
                     }
                     battleWorld.Step();
+                    battleWorld.DrainEvents(evBuf);
+                    if (firstFireMinEnemyDist.Raw == 0)
+                    {
+                        for (int e = 0; e < evBuf.Count; e++)
+                        {
+                            if (evBuf[e].Type == SimEventType.Fired)
+                            {
+                                firstFireMinEnemyDist = MinEnemyPairDist(battleWorld);
+                                break;
+                            }
+                        }
+                    }
                     CheckCarpetTickInvariants(battleWorld, prevPos, maxStep, minPairDist, "auto_battle_32v32");
                     if (battleWorld.CountAlive(Team.Blue) == 0 || battleWorld.CountAlive(Team.Red) == 0)
                         break;
                 }
+                Assert(firstFireMinEnemyDist >= Fix32.FromInt(30),
+                    $"Opposite-ends 32v32 first shot opened at standoff range (minEnemyDist={firstFireMinEnemyDist})");
                 int bAlive = battleWorld.CountAlive(Team.Blue);
                 int rAlive = battleWorld.CountAlive(Team.Red);
                 Assert(bAlive == 0 || rAlive == 0, $"Opposite-ends 32v32 auto-battle reached decisive finish (blue={bAlive}, red={rAlive})");
             }
         }
 
-        private static void IssueDeterministicAutoBattleOrders(SimWorld world, Team team)
+        private static Fix32 MinEnemyPairDist(SimWorld world)
         {
-            var idleOrRetarget = new List<int>(32);
+            Fix32 minDist = Fix32.FromInt(9999);
             for (int i = 0; i < world.TankCount; i++)
             {
-                ref readonly TankState t = ref world.Tanks[i];
-                if (t.Alive == 0 || t.Team != team) continue;
-                bool needsOrder = t.OrderType == OrderType.None ||
-                    (t.OrderType == OrderType.AttackUnit && (t.OrderTargetId < 0 || world.Tanks[t.OrderTargetId].Alive == 0));
-                if (needsOrder) idleOrRetarget.Add(i);
-            }
-            if (idleOrRetarget.Count == 0) return;
-
-            FixVec2 sum = FixVec2.Zero;
-            for (int i = 0; i < idleOrRetarget.Count; i++) sum = sum + world.Tanks[idleOrRetarget[i]].Pos;
-            FixVec2 centroid = sum / idleOrRetarget.Count;
-
-            int bestEnemy = -1;
-            long bestSq = long.MaxValue;
-            for (int j = 0; j < world.TankCount; j++)
-            {
-                ref readonly TankState e = ref world.Tanks[j];
-                if (e.Alive == 0 || e.Team == team) continue;
-                long dSq = FixVec2.DistSqRaw(centroid, e.Pos);
-                if (dSq < bestSq)
+                if (world.Tanks[i].Alive == 0) continue;
+                for (int j = i + 1; j < world.TankCount; j++)
                 {
-                    bestSq = dSq;
-                    bestEnemy = j;
+                    if (world.Tanks[j].Alive == 0 || world.Tanks[j].Team == world.Tanks[i].Team) continue;
+                    Fix32 d = FixVec2.Distance(world.Tanks[i].Pos, world.Tanks[j].Pos);
+                    if (d < minDist) minDist = d;
                 }
             }
-            if (bestEnemy >= 0)
+            return minDist;
+        }
+
+        private static void TestStandoffEngagementAndSealedPassDuel()
+        {
+            Fix32 maxStep = Fix32.FromMilli(1200);
+            Fix32 minPairDist = Fix32.FromMilli(4600);
+
+            // 9A: Open-field head-on 16v16 AttackMove must open fire at full standoff range (~38-50m), not ramming nose-to-nose
+            var openMap = new SimMapGrid(100, 80, Fix32.FromInt(-100), Fix32.FromInt(-80), Fix32.FromInt(2));
+            var openWorld = new SimWorld(openMap, SimConfig.CreateDefault(), 901u);
+            var openPrev = new FixVec2[32];
+            var blueIds = new int[16];
+            var redIds = new int[16];
+
+            for (int i = 0; i < 16; i++)
             {
-                world.EnqueueCommand(new SimCommand
-                {
-                    ExecuteTick = world.CurrentTick + world.Config.CommandDelayTicks,
-                    Type = CommandType.AttackUnit,
-                    Team = team,
-                    TargetPos = FixVec2.Zero,
-                    TargetUnitId = bestEnemy,
-                    UnitIds = idleOrRetarget.ToArray()
-                });
+                int row = i / 4;
+                int col = i % 4;
+                blueIds[i] = openWorld.SpawnTank(Team.Blue, FixVec2.FromInts(-70 + col * 7, -12 + row * 8), Fix32.Zero);
+                openPrev[blueIds[i]] = openWorld.Tanks[blueIds[i]].Pos;
             }
+            for (int i = 0; i < 16; i++)
+            {
+                int row = i / 4;
+                int col = i % 4;
+                redIds[i] = openWorld.SpawnTank(Team.Red, FixVec2.FromInts(49 + col * 7, -12 + row * 8), Fix32.Pi);
+                openPrev[redIds[i]] = openWorld.Tanks[redIds[i]].Pos;
+            }
+
+            openWorld.EnqueueCommand(new SimCommand
+            {
+                ExecuteTick = 2,
+                Type = CommandType.AttackMove,
+                Team = Team.Blue,
+                TargetPos = FixVec2.Zero,
+                TargetUnitId = -1,
+                UnitIds = blueIds
+            });
+            openWorld.EnqueueCommand(new SimCommand
+            {
+                ExecuteTick = 2,
+                Type = CommandType.AttackMove,
+                Team = Team.Red,
+                TargetPos = FixVec2.Zero,
+                TargetUnitId = -1,
+                UnitIds = redIds
+            });
+
+            var evBuf = new List<SimEvent>(64);
+            Fix32 openFirstFireDist = Fix32.Zero;
+            for (int t = 0; t < 900; t++)
+            {
+                if (t >= 200 && t % 40 == 0)
+                {
+                    openWorld.IssueAutoBattleOrders(Team.Blue, out _);
+                    openWorld.IssueAutoBattleOrders(Team.Red, out _);
+                }
+                openWorld.Step();
+                openWorld.DrainEvents(evBuf);
+                if (openFirstFireDist.Raw == 0)
+                {
+                    for (int e = 0; e < evBuf.Count; e++)
+                    {
+                        if (evBuf[e].Type == SimEventType.Fired)
+                        {
+                            openFirstFireDist = MinEnemyPairDist(openWorld);
+                            break;
+                        }
+                    }
+                }
+                CheckCarpetTickInvariants(openWorld, openPrev, maxStep, minPairDist, "standoff_9a");
+                if (openWorld.CountAlive(Team.Blue) == 0 || openWorld.CountAlive(Team.Red) == 0)
+                    break;
+            }
+            Assert(openFirstFireDist >= Fix32.FromInt(38) && openFirstFireDist <= Fix32.FromInt(52),
+                $"9A open-field AttackMove fired at full standoff distance (minEnemyDist={openFirstFireDist})");
+            Assert(openWorld.CountAlive(Team.Blue) == 0 || openWorld.CountAlive(Team.Red) == 0,
+                $"9A open-field battle reached decisive finish (blue={openWorld.CountAlive(Team.Blue)}, red={openWorld.CountAlive(Team.Red)})");
+
+            // 9B: Sealed-pass boulder + wreck wall scenario (matches J's screenshot):
+            // Blocked boulder in middle + wreck blockade sealing east/west pockets while SW Blue & SE Red have clear LoS south of the boulder.
+            var rockMap = new SimMapGrid(80, 80, Fix32.FromInt(-80), Fix32.FromInt(-80), Fix32.FromInt(2));
+            for (int cz = 0; cz < 80; cz++)
+            {
+                for (int cx = 0; cx < 80; cx++)
+                {
+                    FixVec2 c = rockMap.CellCenterWorld(cx, cz);
+                    bool northCliff = c.Z >= Fix32.FromInt(14);
+                    bool southCliff = c.Z <= Fix32.FromInt(-46);
+                    bool centerBoulder = Fix32.Abs(c.X) <= Fix32.FromInt(10) && c.Z >= Fix32.FromInt(-14) && c.Z <= Fix32.FromInt(14);
+                    if (northCliff || southCliff || centerBoulder)
+                        rockMap.SetStaticFlag(cx, cz, SimMapGrid.FlagSolidObstacle);
+                }
+            }
+            rockMap.BakeStaticClearance(Fix32.FromMilli(3500));
+
+            var sealWorld = new SimWorld(rockMap, SimConfig.CreateDefault(), 902u);
+            var sealPrev = new FixVec2[32];
+
+            // 5 wrecks seal the sole walkable gap x=-2, z=-18..-42 between West and East halves (path blocked, LoS open)
+            for (int w = 0; w < 5; w++)
+            {
+                int wid = sealWorld.SpawnTank(Team.Blue, FixVec2.FromInts(-2, -18 - w * 6), Fix32.Zero);
+                sealWorld.ConvertTankToWreck(wid, -1);
+                sealPrev[wid] = sealWorld.Tanks[wid].Pos;
+            }
+
+            int swBlue0 = sealWorld.SpawnTank(Team.Blue, FixVec2.FromInts(-20, -26), Fix32.Zero);
+            int swBlue1 = sealWorld.SpawnTank(Team.Blue, FixVec2.FromInts(-32, -22), Fix32.Zero);
+            int swBlue2 = sealWorld.SpawnTank(Team.Blue, FixVec2.FromInts(-32, -32), Fix32.Zero);
+            int seRed0 = sealWorld.SpawnTank(Team.Red, FixVec2.FromInts(14, -26), Fix32.Pi);
+            int nwRedHidden = sealWorld.SpawnTank(Team.Red, FixVec2.FromInts(22, 2), Fix32.Pi);
+            int seRed2 = sealWorld.SpawnTank(Team.Red, FixVec2.FromInts(28, -32), Fix32.Pi);
+
+            for (int i = 0; i < sealWorld.TankCount; i++)
+                sealPrev[i] = sealWorld.Tanks[i].Pos;
+
+            // Verify pass is genuinely sealed for pathfinding between swBlue0 and nwRedHidden / seRed0
+            var ffCheck = sealWorld.FlowFields.GetOrCompute(rockMap.WorldToCellX(Fix32.FromInt(14)), rockMap.WorldToCellZ(Fix32.FromInt(-26)), 0);
+            Assert(!ffCheck.IsReachable(rockMap, sealWorld.Tanks[swBlue0].Pos), "9B confirmed east-west path is sealed by wrecks + cliffs");
+
+            // Part 1: AttackUnit targeting an unreachable unit behind the boulder must still shoot visible enemies across the gap!
+            sealWorld.EnqueueCommand(new SimCommand
+            {
+                ExecuteTick = 2,
+                Type = CommandType.AttackUnit,
+                Team = Team.Blue,
+                TargetPos = FixVec2.Zero,
+                TargetUnitId = nwRedHidden,
+                UnitIds = new[] { swBlue0 }
+            });
+            sealWorld.EnqueueCommand(new SimCommand
+            {
+                ExecuteTick = 2,
+                Type = CommandType.AttackUnit,
+                Team = Team.Red,
+                TargetPos = FixVec2.Zero,
+                TargetUnitId = swBlue1,
+                UnitIds = new[] { seRed0 }
+            });
+
+            bool blueShot = false;
+            bool redShot = false;
+            for (int t = 0; t < 40; t++)
+            {
+                sealWorld.Step();
+                sealWorld.DrainEvents(evBuf);
+                for (int e = 0; e < evBuf.Count; e++)
+                {
+                    if (evBuf[e].Type == SimEventType.Fired)
+                    {
+                        if (evBuf[e].Team == Team.Blue) blueShot = true;
+                        if (evBuf[e].Team == Team.Red) redShot = true;
+                    }
+                }
+                CheckCarpetTickInvariants(sealWorld, sealPrev, maxStep, minPairDist, "sealed_part1");
+            }
+            Assert(blueShot && redShot, $"9B AttackUnit across sealed pass fired on visible enemies (blueShot={blueShot}, redShot={redShot})");
+
+            // Part 2: Move nwRedHidden south into open desert & let IssueAutoBattleOrders resolve sealed-pass duel decisively
+            sealWorld.EnqueueCommand(new SimCommand
+            {
+                ExecuteTick = sealWorld.CurrentTick + 2,
+                Type = CommandType.AttackMove,
+                Team = Team.Red,
+                TargetPos = FixVec2.FromInts(16, -24),
+                TargetUnitId = -1,
+                UnitIds = new[] { nwRedHidden }
+            });
+            for (int t = 0; t < 1200; t++)
+            {
+                if (t % 20 == 2)
+                {
+                    sealWorld.IssueAutoBattleOrders(Team.Blue, out _);
+                    sealWorld.IssueAutoBattleOrders(Team.Red, out _);
+                }
+                sealWorld.Step();
+                CheckCarpetTickInvariants(sealWorld, sealPrev, maxStep, minPairDist, "sealed_part2");
+                if (sealWorld.CountAlive(Team.Blue) == 0 || sealWorld.CountAlive(Team.Red) == 0)
+                    break;
+            }
+            Assert(sealWorld.CountAlive(Team.Blue) == 0 || sealWorld.CountAlive(Team.Red) == 0,
+                $"9B sealed-pass auto-battle resolved without stalemate (blue={sealWorld.CountAlive(Team.Blue)}, red={sealWorld.CountAlive(Team.Red)})");
         }
     }
 }

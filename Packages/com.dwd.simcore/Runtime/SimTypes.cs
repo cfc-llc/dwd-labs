@@ -13,14 +13,16 @@ namespace Dwd.SimCore
         None = 0,
         Move = 1,
         AttackUnit = 2,
-        Stop = 3
+        Stop = 3,
+        AttackMove = 4
     }
 
     public enum CommandType : byte
     {
         Move = 0,
         AttackUnit = 1,
-        Stop = 2
+        Stop = 2,
+        AttackMove = 3
     }
 
     public enum SimEventType : byte

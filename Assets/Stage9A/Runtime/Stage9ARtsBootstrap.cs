@@ -297,6 +297,16 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
     public void IssueMoveCommand(FixVec2 targetPos)
     {
+        EnqueueTargetPosCommand(CommandType.Move, targetPos);
+    }
+
+    public void IssueAttackMoveCommand(FixVec2 targetPos)
+    {
+        EnqueueTargetPosCommand(CommandType.AttackMove, targetPos);
+    }
+
+    void EnqueueTargetPosCommand(CommandType type, FixVec2 targetPos)
+    {
         if (SelectedUnitIds.Count == 0 || World == null) return;
         var ids = new int[SelectedUnitIds.Count];
         SelectedUnitIds.CopyTo(ids);
@@ -306,7 +316,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         World.EnqueueCommand(new SimCommand
         {
             ExecuteTick = World.CurrentTick + World.Config.CommandDelayTicks,
-            Type = CommandType.Move,
+            Type = type,
             Team = Team.Blue,
             TargetPos = targetPos,
             TargetUnitId = -1,
@@ -382,51 +392,10 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     void IssueAutoBattleForTeam(Team team)
     {
         if (World == null) return;
-        var needOrder = new List<int>(32);
-        for (int i = 0; i < World.TankCount; i++)
+        if (World.IssueAutoBattleOrders(team, out FixVec2 primaryTargetPos) && team == Team.Blue)
         {
-            ref readonly TankState t = ref World.Tanks[i];
-            if (t.Alive == 0 || t.Team != team) continue;
-            bool idle = t.OrderType == OrderType.None ||
-                (t.OrderType == OrderType.AttackUnit && (t.OrderTargetId < 0 || World.Tanks[t.OrderTargetId].Alive == 0));
-            if (idle) needOrder.Add(i);
-        }
-        if (needOrder.Count == 0) return;
-
-        FixVec2 sum = FixVec2.Zero;
-        for (int i = 0; i < needOrder.Count; i++) sum = sum + World.Tanks[needOrder[i]].Pos;
-        FixVec2 centroid = sum / needOrder.Count;
-
-        int bestEnemy = -1;
-        long bestSq = long.MaxValue;
-        for (int j = 0; j < World.TankCount; j++)
-        {
-            ref readonly TankState e = ref World.Tanks[j];
-            if (e.Alive == 0 || e.Team == team) continue;
-            long dSq = FixVec2.DistSqRaw(centroid, e.Pos);
-            if (dSq < bestSq)
-            {
-                bestSq = dSq;
-                bestEnemy = j;
-            }
-        }
-
-        if (bestEnemy >= 0)
-        {
-            if (team == Team.Blue)
-            {
-                LastMoveOrderPos = World.Tanks[bestEnemy].Pos;
-                HasLastMoveOrder = true;
-            }
-            World.EnqueueCommand(new SimCommand
-            {
-                ExecuteTick = World.CurrentTick + World.Config.CommandDelayTicks,
-                Type = CommandType.AttackUnit,
-                Team = team,
-                TargetPos = FixVec2.Zero,
-                TargetUnitId = bestEnemy,
-                UnitIds = needOrder.ToArray()
-            });
+            LastMoveOrderPos = primaryTargetPos;
+            HasLastMoveOrder = true;
         }
     }
 
@@ -699,17 +668,18 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             string qualCn = stage8Controller == null ? "高" :
                 (stage8Controller.qualityIndex >= 2 ? "高" : (stage8Controller.qualityIndex == 1 ? "中" : "低"));
 
+            string amTag = (inputController != null && inputController.IsAttackMoveArmed) ? " | [A]攻击移动:点击目标" : "";
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.78f);
-            GUI.DrawTexture(new Rect(12f, 10f, 1020f, 30f), whiteTex);
+            GUI.DrawTexture(new Rect(12f, 10f, 1180f, 30f), whiteTex);
             GUI.color = Color.white;
-            GUI.Label(new Rect(22f, 15f, 1000f, 24f),
-                $"DWD 9A (Unity 6.7 + Dwd.SimCore 20Hz) | Blue: {blueAlive}/32  Red: {redAlive}/32 | Tick: {World.CurrentTick} | Sim: {LastSimStepMs:0.00}ms | FPS: {fps:0} | 天气:{weatherCn} | 画质:{qualCn} | [Tab]自动对攻:{(AutoBattleEnabled ? "ON" : "OFF")}");
+            GUI.Label(new Rect(22f, 15f, 1160f, 24f),
+                $"DWD 9A (Unity 6.7 + Dwd.SimCore 20Hz) | Blue: {blueAlive}/32  Red: {redAlive}/32 | Tick: {World.CurrentTick} | Sim: {LastSimStepMs:0.00}ms | FPS: {fps:0} | 天气:{weatherCn} | 画质:{qualCn} | [Tab]自动对攻:{(AutoBattleEnabled ? "ON" : "OFF")}{amTag}");
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.68f);
-            GUI.DrawTexture(new Rect(12f, Screen.height - 34f, 1140f, 24f), whiteTex);
+            GUI.DrawTexture(new Rect(12f, Screen.height - 34f, 1260f, 24f), whiteTex);
             GUI.color = new Color(0.92f, 0.95f, 0.98f, 0.95f);
-            GUI.Label(new Rect(20f, Screen.height - 31f, 1124f, 20f),
-                "LMB:Select/Box | RMB Click:Move/Attack | RMB Drag:Rotate | Space:Stop | Tab:AutoBattle | WASD/QE/1-5/Home:Cam | F1-F3/L/K/F/G:Weather | F4:Debug | H:HUD | F11:Full");
+            GUI.Label(new Rect(20f, Screen.height - 31f, 1240f, 20f),
+                "LMB:Select/Box | A+Click:AttackMove | RMB Click:Move/Attack | RMB Drag:Rotate | Space:Stop | Tab:AutoBattle | WASD/QE/1-5/Home:Cam | F1-F3/L/K/F/G:Weather | F4:Debug | H:HUD | F11:Full");
             GUI.color = Color.white;
         }
     }

@@ -131,13 +131,14 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         yield return new WaitForEndOfFrame();
         CaptureScreenPng(Path.Combine(outDir, "moving.png"));
 
-        // Advance Blue & Red into active firing engagement
+        // Advance Blue & Red into active standoff firing engagement
         var allRed = new List<int>(32);
         for (int i = 32; i < 64; i++) allRed.Add(i);
+        bootstrap.IssueAttackMoveCommand(moveTarget);
         bootstrap.World.EnqueueCommand(new SimCommand
         {
             ExecuteTick = bootstrap.World.CurrentTick + 2,
-            Type = CommandType.Move,
+            Type = CommandType.AttackMove,
             Team = Team.Red,
             TargetPos = moveTarget,
             TargetUnitId = -1,
@@ -199,7 +200,7 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         bootstrap.World.EnqueueCommand(new SimCommand
         {
             ExecuteTick = 2,
-            Type = CommandType.Move,
+            Type = CommandType.AttackMove,
             Team = Team.Blue,
             TargetPos = moveTarget,
             TargetUnitId = -1,
@@ -208,7 +209,7 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         bootstrap.World.EnqueueCommand(new SimCommand
         {
             ExecuteTick = 2,
-            Type = CommandType.Move,
+            Type = CommandType.AttackMove,
             Team = Team.Red,
             TargetPos = moveTarget,
             TargetUnitId = -1,

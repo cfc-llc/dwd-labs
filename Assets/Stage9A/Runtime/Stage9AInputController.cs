@@ -18,6 +18,7 @@ public class Stage9AInputController : MonoBehaviour
     Vector2 rmbStartPos;
     static Texture2D boxTex;
 
+    public bool IsAttackMoveArmed { get; private set; }
     public bool IsDraggingBox => isDragging;
     public Vector2 DragStart => dragStart;
     public Vector2 DragCurrent => dragCurrent;
@@ -45,9 +46,21 @@ public class Stage9AInputController : MonoBehaviour
 
         bool shift = kb != null && ((kb.leftShiftKey != null && kb.leftShiftKey.isPressed) || (kb.rightShiftKey != null && kb.rightShiftKey.isPressed));
 
+        if (bootstrap.SelectedUnitIds.Count == 0)
+            IsAttackMoveArmed = false;
+
         if (kb != null && kb.spaceKey.wasPressedThisFrame)
         {
+            IsAttackMoveArmed = false;
             bootstrap.IssueStopCommand();
+        }
+        if (kb != null && kb.aKey.wasPressedThisFrame && bootstrap.SelectedUnitIds.Count > 0)
+        {
+            IsAttackMoveArmed = true;
+        }
+        if (kb != null && kb.escapeKey.wasPressedThisFrame)
+        {
+            IsAttackMoveArmed = false;
         }
         if (kb != null && kb.tabKey.wasPressedThisFrame)
         {
@@ -56,7 +69,7 @@ public class Stage9AInputController : MonoBehaviour
 
         Vector2 mp = mouse.position.ReadValue();
 
-        // Left mouse: single click or drag box select
+        // Left mouse: AttackMove target click when armed, or single click / drag box select
         if (mouse.leftButton.wasPressedThisFrame)
         {
             isMouseDown = true;
@@ -67,7 +80,7 @@ public class Stage9AInputController : MonoBehaviour
         else if (isMouseDown && mouse.leftButton.isPressed)
         {
             dragCurrent = mp;
-            if ((dragCurrent - dragStart).sqrMagnitude > 64f)
+            if (!IsAttackMoveArmed && (dragCurrent - dragStart).sqrMagnitude > 64f)
                 isDragging = true;
         }
         else if (isMouseDown && mouse.leftButton.wasReleasedThisFrame)
@@ -78,13 +91,18 @@ public class Stage9AInputController : MonoBehaviour
                 SelectInBox(dragStart, dragCurrent, shift);
                 isDragging = false;
             }
+            else if (IsAttackMoveArmed)
+            {
+                HandleAttackOrMoveClick(mp, attackMoveOnGround: true);
+                IsAttackMoveArmed = false;
+            }
             else
             {
                 SelectSingle(mp, shift);
             }
         }
 
-        // Right mouse: short click issues Move/Attack; holding + drag rotates camera (handled in Stage9ACameraController)
+        // Right mouse: short click issues Move/Attack (or AttackMove if armed); holding + drag rotates camera
         if (mouse.rightButton.wasPressedThisFrame)
         {
             rmbDown = true;
@@ -101,7 +119,9 @@ public class Stage9AInputController : MonoBehaviour
             rmbDown = false;
             if (!rmbDragged)
             {
-                HandleRightClick(mp);
+                bool am = IsAttackMoveArmed;
+                HandleAttackOrMoveClick(mp, attackMoveOnGround: am);
+                if (am) IsAttackMoveArmed = false;
             }
             rmbDragged = false;
         }
@@ -173,7 +193,7 @@ public class Stage9AInputController : MonoBehaviour
         bootstrap.SetSelection(picked, additive);
     }
 
-    void HandleRightClick(Vector2 screenPos)
+    void HandleAttackOrMoveClick(Vector2 screenPos, bool attackMoveOnGround)
     {
         if (bootstrap.SelectedUnitIds.Count == 0) return;
         Camera cam = cameraController.cam;
@@ -202,14 +222,22 @@ public class Stage9AInputController : MonoBehaviour
             return;
         }
 
-        // 2) Ground move
+        // 2) Ground Move or AttackMove
         if (Physics.Raycast(ray, out RaycastHit groundHit, 600f, Stage8Layers.GroundMask, QueryTriggerInteraction.Ignore))
         {
-            if (vfx != null) vfx.SpawnMoveMarker(groundHit.point + Vector3.up * 0.25f);
             FixVec2 targetFix = new FixVec2(
                 Fix32.FromMilli(Mathf.RoundToInt(groundHit.point.x * 1000f)),
                 Fix32.FromMilli(Mathf.RoundToInt(groundHit.point.z * 1000f)));
-            bootstrap.IssueMoveCommand(targetFix);
+            if (attackMoveOnGround)
+            {
+                if (vfx != null) vfx.SpawnAttackMarker(groundHit.point + Vector3.up * 0.25f);
+                bootstrap.IssueAttackMoveCommand(targetFix);
+            }
+            else
+            {
+                if (vfx != null) vfx.SpawnMoveMarker(groundHit.point + Vector3.up * 0.25f);
+                bootstrap.IssueMoveCommand(targetFix);
+            }
         }
     }
 
