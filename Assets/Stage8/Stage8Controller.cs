@@ -459,7 +459,7 @@ public class Stage8Controller : MonoBehaviour
 
         Vector3 sunDir = isRain ? RainSunDir : (isAurora ? AuroraSunDir : NoonSunDir);
         Color sunCol = isRain ? new Color(0.86f, 0.91f, 0.98f) : (isAurora ? new Color(0.40f, 0.68f, 1.0f) : new Color(1.0f, 0.935f, 0.875f));
-        float sunEnergy = isRain ? 0.88f : (isAurora ? 0.22f : 2.55f);
+        float sunEnergy = isRain ? 1.18f : (isAurora ? 0.22f : 2.55f);
 
         if (sunLight != null)
         {
@@ -468,7 +468,7 @@ public class Stage8Controller : MonoBehaviour
             sunLight.intensity = sunEnergy;
             sunLight.shadowBias = 0.035f;
             sunLight.shadowNormalBias = 0.28f;
-            sunLight.shadowStrength = isRain ? 0.28f : (isAurora ? 0.16f : 0.90f);
+            sunLight.shadowStrength = isRain ? 0.78f : (isAurora ? 0.16f : 0.90f);
         }
 
         if (skyboxMaterial != null)
@@ -511,7 +511,7 @@ public class Stage8Controller : MonoBehaviour
         // Physical Skybox Ambient SH & Reflection IBL driven directly by current weather sky
         RenderSettings.ambientMode = AmbientMode.Skybox;
         RenderSettings.defaultReflectionMode = DefaultReflectionMode.Skybox;
-        RenderSettings.ambientIntensity = isAurora ? 0.72f : (isRain ? 0.96f : 1.02f);
+        RenderSettings.ambientIntensity = isAurora ? 0.72f : (isRain ? 0.80f : 1.02f);
         RenderSettings.reflectionIntensity = 1.0f;
 
         // Volume Post Processing (Unity 6.7 native AgX Tonemapping + Surface Cache GI)
@@ -693,7 +693,7 @@ public class Stage8Controller : MonoBehaviour
         Shader.SetGlobalVector("_Stage8LakeCenterRadius", sceneData != null && sceneData.lakeCenterRadius.z > 0.1f ? sceneData.lakeCenterRadius : new Vector4(-11f, -6.7f, 40f, 40f));
         Shader.SetGlobalVector("_Stage8RainDirWorld", RainFallDir);
         Shader.SetGlobalFloat("_Stage8MicroNormalStrength", 1.0f);
-        Shader.SetGlobalFloat("_Stage8ShadowSoftness", currentState == "rain" ? 5.8f : (currentState == "aurora" ? 5.2f : 3.2f));
+        Shader.SetGlobalFloat("_Stage8ShadowSoftness", currentState == "rain" ? 2.6f : (currentState == "aurora" ? 5.2f : 3.2f));
         Shader.SetGlobalFloat("_Stage8ShadowTaps", qualityIndex == 0 ? 6f : 16f);
         Shader.SetGlobalFloat("_Stage8OptMicroOptics", optMicroOptics ? 1f : 0f);
         Shader.SetGlobalFloat("_Stage8OptSeamBevel", optSeamBevel ? 1f : 0f);

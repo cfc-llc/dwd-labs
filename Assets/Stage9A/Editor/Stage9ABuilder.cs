@@ -158,6 +158,23 @@ public static class Stage9ABuilder
         ConfigureSoldierFbx("Assets/Stage9A/Assets/Infantry_V3_LOD1.fbx", requireBlueChannel: false, expectedClips: new[] { "Idle", "Run", "Fire", "Death" });
         ConfigureSoldierFbx("Assets/Stage9A/Assets/Sniper_V4.fbx", requireBlueChannel: true, expectedClips: new[] { "Idle", "Run", "Fire_Kneel", "Fire_Prone", "Death" });
         ConfigureSoldierFbx("Assets/Stage9A/Assets/Sniper_V4_LOD1.fbx", requireBlueChannel: true, expectedClips: new[] { "Idle", "Run", "Fire_Kneel", "Fire_Prone", "Death" });
+        ConfigureStaticFbx("Assets/Stage9A/Assets/EMoto_V1.fbx");
+        ConfigureStaticFbx("Assets/Stage9A/Assets/EMoto_V1_LOD1.fbx");
+
+        Material emotoBodyMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_EMoto_Body.mat", olive, new Color(0.28f, 0.35f, 0.16f), 0.08f, 0.62f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.25f, edgeWearStrength: 0.15f);
+        Material emotoFrameMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_EMoto_Frame.mat", olive, new Color(0.08f, 0.085f, 0.095f), 0.42f, 0.56f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.20f, edgeWearStrength: 0.25f);
+        Material emotoTireMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_EMoto_Tire.mat", olive, new Color(0.055f, 0.058f, 0.062f), 0.02f, 0.88f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.38f, edgeWearStrength: 0f);
+        Material emotoSeatMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_EMoto_Seat.mat", olive, new Color(0.09f, 0.09f, 0.10f), 0.04f, 0.72f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.12f, edgeWearStrength: 0f);
+        Material emotoMetalMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_EMoto_Metal.mat", olive, new Color(0.62f, 0.64f, 0.67f), 0.85f, 0.32f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.10f, edgeWearStrength: 0.35f);
+        Material emotoAccentMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_EMoto_Accent.mat", olive, new Color(0.84f, 0.26f, 0.03f), 0.10f, 0.45f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.05f, edgeWearStrength: 0f);
+        Material emotoOpticsMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_EMoto_Optics.mat", olive, new Color(0.75f, 0.86f, 0.96f), 0.15f, 0.14f,
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0f, edgeWearStrength: 0f);
 
         Material blueInfMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Blue.mat", olive, new Color(0.65f, 0.56f, 0.42f), 0.06f, 0.68f,
             paintMode: 1f, ignoreVc: 1f, teamColor: new Color(0.18f, 0.44f, 0.86f), teamColorAlpha: 0.75f,
@@ -165,12 +182,12 @@ public static class Stage9ABuilder
         Material redInfMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Red.mat", olive, new Color(0.45f, 0.46f, 0.44f), 0.06f, 0.68f,
             paintMode: 2f, ignoreVc: 1f, teamColor: new Color(0.76f, 0.17f, 0.20f), teamColorAlpha: 0.75f,
             ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.08f, edgeWearStrength: 0f, useRestPosUv: 1f);
-        Material blueSnpMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Sniper_Blue.mat", olive, new Color(0.48f, 0.39f, 0.22f), 0.03f, 0.84f,
+        Material blueSnpMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Sniper_Blue.mat", olive, new Color(0.65f, 0.56f, 0.42f), 0.05f, 0.74f,
             paintMode: 1f, ignoreVc: 1f, teamColor: new Color(0.18f, 0.44f, 0.86f), teamColorAlpha: 0.75f,
-            ghillieMode: 1f, camoScale: 3.6f, dustStrength: 0.08f, edgeWearStrength: 0f, useRestPosUv: 1f);
-        Material redSnpMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Sniper_Red.mat", olive, new Color(0.48f, 0.39f, 0.22f), 0.03f, 0.84f,
+            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.08f, edgeWearStrength: 0f, useRestPosUv: 1f);
+        Material redSnpMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Sniper_Red.mat", olive, new Color(0.45f, 0.46f, 0.44f), 0.05f, 0.74f,
             paintMode: 2f, ignoreVc: 1f, teamColor: new Color(0.76f, 0.17f, 0.20f), teamColorAlpha: 0.75f,
-            ghillieMode: 1f, camoScale: 3.6f, dustStrength: 0.08f, edgeWearStrength: 0f, useRestPosUv: 1f);
+            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.08f, edgeWearStrength: 0f, useRestPosUv: 1f);
 
         Material skinMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Skin.mat", olive, new Color(0.68f, 0.50f, 0.38f), 0.0f, 0.74f,
             paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.05f, edgeWearStrength: 0f);
@@ -191,6 +208,15 @@ public static class Stage9ABuilder
         infSquads.infantryLod1Prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Stage9A/Assets/Infantry_V3_LOD1.fbx");
         infSquads.sniperLod0Prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Stage9A/Assets/Sniper_V4.fbx");
         infSquads.sniperLod1Prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Stage9A/Assets/Sniper_V4_LOD1.fbx");
+        infSquads.emotoLod0Prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Stage9A/Assets/EMoto_V1.fbx");
+        infSquads.emotoLod1Prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Stage9A/Assets/EMoto_V1_LOD1.fbx");
+        infSquads.emotoBodyMat = emotoBodyMat;
+        infSquads.emotoFrameMat = emotoFrameMat;
+        infSquads.emotoTireMat = emotoTireMat;
+        infSquads.emotoSeatMat = emotoSeatMat;
+        infSquads.emotoMetalMat = emotoMetalMat;
+        infSquads.emotoAccentMat = emotoAccentMat;
+        infSquads.emotoOpticsMat = emotoOpticsMat;
         infSquads.blueInfantryUniformMat = blueInfMat;
         infSquads.redInfantryUniformMat = redInfMat;
         infSquads.blueSniperUniformMat = blueSnpMat;
@@ -276,6 +302,22 @@ public static class Stage9ABuilder
         mat.SetFloat("_EdgeWearStrength", edgeWearStrength);
         EditorUtility.SetDirty(mat);
         return mat;
+    }
+
+    static void ConfigureStaticFbx(string assetPath)
+    {
+        var importer = AssetImporter.GetAtPath(assetPath) as ModelImporter;
+        if (importer == null)
+            throw new System.Exception($"[Stage9A] Missing FBX importer for {assetPath}");
+
+        bool dirty = false;
+        if (importer.animationType != ModelImporterAnimationType.None) { importer.animationType = ModelImporterAnimationType.None; dirty = true; }
+        if (importer.importAnimation) { importer.importAnimation = false; dirty = true; }
+        if (!importer.isReadable) { importer.isReadable = true; dirty = true; }
+        if (importer.importNormals != ModelImporterNormals.Import) { importer.importNormals = ModelImporterNormals.Import; dirty = true; }
+        if (importer.meshCompression != ModelImporterMeshCompression.Off) { importer.meshCompression = ModelImporterMeshCompression.Off; dirty = true; }
+        if (importer.weldVertices) { importer.weldVertices = false; dirty = true; }
+        if (dirty) importer.SaveAndReimport();
     }
 
     static void ConfigureSoldierFbx(string assetPath, bool requireBlueChannel, string[] expectedClips)

@@ -580,6 +580,26 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         CaptureScreenPng(Path.Combine(outDir, "unity_combined_overview.png"));
 
         // 2) Box-select Blue infantry + snipers & execute real Move order -> running mid-stride with green rings
+        int bikesSpawned = world.BikeCount;
+        int bikesMountedPeak = 0;
+        int bikesDismountedCombat = 0;
+        var prevMounted = new Dictionary<int, int>();
+
+        void SampleBikeActivity()
+        {
+            int mNow = 0;
+            for (int u = 0; u < world.TankCount; u++)
+            {
+                if (world.Tanks[u].Alive == 0 || world.Tanks[u].Kind == UnitKind.Tank) continue;
+                int curM = world.Tanks[u].MountedBikeId;
+                if (curM >= 0) mNow++;
+                if (prevMounted.TryGetValue(u, out int oldM) && oldM >= 0 && curM < 0)
+                    bikesDismountedCombat++;
+                prevMounted[u] = curM;
+            }
+            if (mNow > bikesMountedPeak) bikesMountedPeak = mNow;
+        }
+
         var startPositions = new Dictionary<int, FixVec2>();
         foreach (int id in blueInfIds) startPositions[id] = world.Tanks[id].Pos;
         bootstrap.SetSelection(blueInfIds, false);
@@ -588,6 +608,7 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         for (int s = 0; s < 48; s++)
         {
             bootstrap.StepOnceTimed();
+            SampleBikeActivity();
             bootstrap.SyncVisuals(0.5f, 0.05f);
             vfx?.StepTransients(0.05f);
         }
@@ -599,7 +620,7 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         {
             if (FixVec2.Distance(world.Tanks[id].Pos, startPositions[id]) > Fix32.FromInt(4))
                 movedSoldiersCount++;
-            if (world.Tanks[id].Kind == UnitKind.Rifleman && world.Tanks[id].Alive != 0)
+            if (world.Tanks[id].Kind == UnitKind.Rifleman && world.Tanks[id].Alive != 0 && world.Tanks[id].MountedBikeId < 0)
             {
                 runSum += bootstrap.TankVisuals[id].GroundPos;
                 runCnt++;
@@ -639,6 +660,7 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         for (int s = 0; s < 260; s++)
         {
             bootstrap.StepOnceTimed();
+            SampleBikeActivity();
             bootstrap.SyncVisuals(1f, 0.05f);
             vfx?.StepTransients(0.05f);
             if (s >= 20 && Vector3.Distance(TeamCentroid(blueInfIds), TeamCentroid(redInfIds)) <= 26f)
@@ -652,6 +674,7 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         for (int s = 0; s < 160; s++)
         {
             bootstrap.StepOnceTimed();
+            SampleBikeActivity();
             for (int u = 0; u < world.TankCount; u++)
             {
                 if (world.Tanks[u].Alive == 0) continue;
@@ -670,18 +693,66 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                 break;
         }
 
-        Vector3 combatMid = (TeamCentroid(blueInfIds) + TeamCentroid(redInfIds)) * 0.5f;
-        camCtrl.FocusPoint(new Vector3(combatMid.x, Stage9ARtsBootstrap.SampleTerrainY(combatMid.x, combatMid.z) + 0.9f, combatMid.z), 32f, 12f);
+        int coverBlocksCount = bootstrap.CoverBlocksCount;
+        Vector3 bestA = TeamCentroid(blueInfIds), bestB = TeamCentroid(redInfIds);
+        float bestD2 = float.MaxValue;
+        foreach (int bi in blueInfIds)
+        {
+            if (world.Tanks[bi].Alive == 0) continue;
+            Vector3 pa = bootstrap.TankVisuals[bi].GroundPos;
+            foreach (int ri in redInfIds)
+            {
+                if (world.Tanks[ri].Alive == 0) continue;
+                Vector3 pb = bootstrap.TankVisuals[ri].GroundPos;
+                float d2 = (pa - pb).sqrMagnitude;
+                if (d2 < bestD2) { bestD2 = d2; bestA = pa; bestB = pb; }
+            }
+        }
+        Vector3 combatMid = (bestA + bestB) * 0.5f;
+        camCtrl.FocusPoint(new Vector3(combatMid.x, Stage9ARtsBootstrap.SampleTerrainY(combatMid.x, combatMid.z) + 0.9f, combatMid.z), 30f, 12f);
         yield return null;
         yield return new WaitForEndOfFrame();
         CaptureScreenPng(Path.Combine(outDir, "unity_live_combat_tracers.png"));
 
         ulong combatHash = world.LastStateHash;
 
+        // 3B) Dedicated close-up E-Moto Ride showcase (Blue Rifleman + Red Digital Sniper riding, plus parked bike)
+        int rideBlueId = -1, rideRedSnpId = -1, walkerId = -1;
+        bootstrap.InitializeCustomMatch(grid, tape.Seed, w =>
+        {
+            rideBlueId = w.SpawnUnit(UnitKind.Rifleman, Team.Blue, new FixVec2(Fix32.FromInt(-38), Fix32.FromInt(-48)), Fix32.Zero);
+            w.SpawnBike(new FixVec2(Fix32.FromInt(-38), Fix32.FromInt(-48)), Fix32.Zero);
+            rideRedSnpId = w.SpawnUnit(UnitKind.Sniper, Team.Red, new FixVec2(Fix32.FromInt(-38), Fix32.FromInt(-45)), Fix32.Zero);
+            w.SpawnBike(new FixVec2(Fix32.FromInt(-38), Fix32.FromInt(-45)), Fix32.Zero);
+            walkerId = w.SpawnUnit(UnitKind.Rifleman, Team.Blue, new FixVec2(Fix32.FromInt(-34), Fix32.FromInt(-43)), Fix32.Zero);
+            w.SpawnBike(new FixVec2(Fix32.FromInt(-24), Fix32.FromInt(-49)), Fix32.FromMilli(600));
+        });
+        world = bootstrap.World;
+        world.EnqueueCommand(new SimCommand { ExecuteTick = world.CurrentTick + 1, Type = CommandType.Move, Team = Team.Blue, TargetPos = new FixVec2(Fix32.FromInt(8), Fix32.FromInt(-48)), UnitIds = new[] { rideBlueId } });
+        world.EnqueueCommand(new SimCommand { ExecuteTick = world.CurrentTick + 1, Type = CommandType.Move, Team = Team.Red,  TargetPos = new FixVec2(Fix32.FromInt(8), Fix32.FromInt(-45)), UnitIds = new[] { rideRedSnpId } });
+        world.EnqueueCommand(new SimCommand { ExecuteTick = world.CurrentTick + 1, Type = CommandType.Move, Team = Team.Blue, TargetPos = new FixVec2(Fix32.FromInt(-22), Fix32.FromInt(-43)), UnitIds = new[] { walkerId } });
+        for (int s = 0; s < 22; s++)
+        {
+            bootstrap.StepOnceTimed();
+            bootstrap.SyncVisuals(0.6f, 0.05f);
+        }
+        Vector3 rCenter = (bootstrap.TankVisuals[rideBlueId].GroundPos + bootstrap.TankVisuals[rideRedSnpId].GroundPos) * 0.5f;
+        if (camCtrl.cam != null)
+        {
+            Vector3 rTarget = rCenter + new Vector3(0.4f, 0.85f, 0f);
+            Vector3 rCamPos = rCenter + new Vector3(-3.8f, 1.55f, -3.1f);
+            camCtrl.cam.transform.SetPositionAndRotation(rCamPos, Quaternion.LookRotation((rTarget - rCamPos).normalized, Vector3.up));
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", rCamPos);
+        }
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "unity_emoto_ride_dismount.png"));
+
         // 4) Clean dedicated live sniper auto-stance verification (Open=Fire_Prone vs Boulder=Fire_Kneel on clear road)
         int sOpenId = -1, sCoverId = -1, rTankId = -1;
         bootstrap.InitializeCustomMatch(grid, tape.Seed, w =>
         {
+            w.RegisterDefaultCoverBoulders();
             w.SpawnUnit(UnitKind.Tank, Team.Blue, new FixVec2(Fix32.FromInt(-40), Fix32.FromMilli(-46500)), Fix32.FromMilli(2400));
             sOpenId = w.SpawnUnit(UnitKind.Sniper, Team.Blue, new FixVec2(Fix32.FromMilli(-32200), Fix32.FromMilli(-49200)), Fix32.Zero);
             sCoverId = w.SpawnUnit(UnitKind.Sniper, Team.Blue, new FixVec2(Fix32.FromMilli(-32000), Fix32.FromMilli(-46800)), Fix32.Zero);
@@ -727,6 +798,10 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         sb.AppendLine($"  \"moved_soldiers_count\": {movedSoldiersCount},");
         sb.AppendLine($"  \"infantry_shots_fired\": {infShots},");
         sb.AppendLine($"  \"sniper_shots_fired\": {snpShots},");
+        sb.AppendLine($"  \"bikes_spawned\": {bikesSpawned},");
+        sb.AppendLine($"  \"bikes_mounted_peak\": {bikesMountedPeak},");
+        sb.AppendLine($"  \"bikes_dismounted_combat\": {bikesDismountedCombat},");
+        sb.AppendLine($"  \"cover_blocks_count\": {coverBlocksCount},");
         sb.AppendLine("  \"sniper_autostance\": [");
         var sniperList = new List<Stage9AInfantrySquads.SoldierVisual>();
         foreach (int id in new[] { sOpenId, sCoverId })
@@ -753,6 +828,26 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         sb.AppendLine($"  \"sniper_kneel_count\": {kneelCnt},");
         sb.AppendLine($"  \"combined_sim_hash\": \"{combatHash:X16}\"");
         sb.AppendLine("}");
+
+        // 6) Rain shadows shot: Blue tanks, soldiers, and parked E-Motos under Rain preset
+        bootstrap.InitializeFromGridAndUnits(grid, tape, includeInfantry: true);
+        bootstrap.SetSelection(new List<int>(), false);
+        bootstrap.stage8Controller?.SetState("rain");
+        bootstrap.SyncVisuals(1f, 0.05f);
+        if (camCtrl.cam != null)
+        {
+            float gyR = Stage9ARtsBootstrap.SampleTerrainY(-44f, -72f);
+            Vector3 rLook = new Vector3(-47f, gyR + 0.9f, -72f);
+            Vector3 rCam = new Vector3(-37f, gyR + 7.2f, -89f);
+            camCtrl.cam.transform.SetPositionAndRotation(rCam, Quaternion.LookRotation((rLook - rCam).normalized, Vector3.up));
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", rCam);
+        }
+        yield return null;
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "unity_rain_shadows.png"));
+        bootstrap.stage8Controller?.SetState("noon");
+
         File.WriteAllText(Path.Combine(outDir, "infantry_showcase_unity.json"), sb.ToString(), new UTF8Encoding(false));
         Debug.Log($"[Stage9A] Infantry Showcase PASS: {outDir}");
         Application.Quit(0);

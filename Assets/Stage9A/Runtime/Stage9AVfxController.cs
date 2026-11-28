@@ -515,6 +515,11 @@ public class Stage9AVfxController : MonoBehaviour
         SpawnSimpleFx(pos, sphereMesh, new Color(2.2f, 1.65f, 0.55f, 0.92f), 0.22f, 0.55f, 0.14f, Vector3.up * 0.85f);
     }
 
+    public void SpawnCoverSpark(Vector3 pos)
+    {
+        SpawnSimpleFx(pos, sphereMesh, new Color(0.35f, 0.92f, 1.0f, 0.95f), 0.18f, 0.48f, 0.16f, Vector3.up * 0.65f);
+    }
+
     public void SpawnExplosion(Vector3 pos, float scale)
     {
         bool isWreck = scale >= 1.6f;

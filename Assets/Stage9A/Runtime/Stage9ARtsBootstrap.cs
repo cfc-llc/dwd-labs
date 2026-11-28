@@ -52,6 +52,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
     public readonly HashSet<int> SelectedUnitIds = new HashSet<int>();
     public readonly List<TankVisual> TankVisuals = new List<TankVisual>();
+    public readonly List<Stage9AInfantrySquads.BikeVisual> BikeVisuals = new List<Stage9AInfantrySquads.BikeVisual>();
+    public int CoverBlocksCount { get; private set; }
     public FixVec2 LastMoveOrderPos { get; private set; }
     public bool HasLastMoveOrder { get; private set; }
     public bool AutoBattleEnabled { get; private set; }
@@ -208,7 +210,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             if (TankVisuals[i].Root != null) Destroy(TankVisuals[i].Root);
         }
         TankVisuals.Clear();
+        BikeVisuals.Clear();
         SelectedUnitIds.Clear();
+        CoverBlocksCount = 0;
         simAccumulator = 0f;
         SimStepSamplesMs.Clear();
         simMsAccum = 0;
@@ -249,6 +253,19 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 };
                 TankVisuals.Add(tv);
                 ApplyTankPose(tv, World.CurrTankSnapshots[i], World.CurrTankSnapshots[i], 1f, 0f);
+            }
+        }
+
+        if (infantrySquads != null)
+        {
+            for (int i = 0; i < World.BikeCount; i++)
+            {
+                var bv = infantrySquads.CreateBikeVisual(i, container.transform);
+                if (bv != null)
+                {
+                    BikeVisuals.Add(bv);
+                    infantrySquads.UpdateBikeVisual(bv, World.CurrBikeSnapshots[i], World.CurrBikeSnapshots[i], 1f);
+                }
             }
         }
     }
@@ -578,12 +595,23 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                     else
                         vfxController.SpawnBulletImpact(new Vector3(wp.x, wp.y + 0.9f, wp.z));
                 }
+                else if (ev.Type == SimEventType.CoverBlock)
+                {
+                    CoverBlocksCount++;
+                    vfxController.SpawnCoverSpark(new Vector3(wp.x, wp.y + 1.05f, wp.z));
+                }
             }
         }
     }
 
     public void SyncVisuals(float alpha, float frameDt)
     {
+        if (infantrySquads != null)
+        {
+            for (int i = 0; i < BikeVisuals.Count && i < World.BikeCount; i++)
+                infantrySquads.UpdateBikeVisual(BikeVisuals[i], World.PrevBikeSnapshots[i], World.CurrBikeSnapshots[i], alpha);
+        }
+
         for (int i = 0; i < TankVisuals.Count; i++)
         {
             ApplyTankPose(TankVisuals[i], World.PrevTankSnapshots[i], World.CurrTankSnapshots[i], alpha, frameDt);
@@ -775,8 +803,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 ref readonly TankSnapshot snap = ref World.CurrTankSnapshots[i];
                 if (snap.Alive == 0) continue;
 
+                bool showCover = tv.Kind != UnitKind.Tank && snap.Cover != CoverKind.None;
                 bool showBar = SelectedUnitIds.Contains(tv.UnitId) || snap.Hp < snap.MaxHp;
-                if (!showBar) continue;
+                if (!showBar && !showCover) continue;
 
                 Vector3 worldTop = tv.Root.transform.position + new Vector3(0f, tv.Kind == UnitKind.Tank ? 3.0f : 2.35f, 0f);
                 Vector3 sp = cam.WorldToScreenPoint(worldTop);
@@ -784,14 +813,25 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
                 float guiX = sp.x;
                 float guiY = Screen.height - sp.y;
-                float bw = tv.Kind == UnitKind.Tank ? 34f : 24f;
-                float bh = 4f;
-                float frac = Mathf.Clamp01((float)snap.Hp / Mathf.Max(1, snap.MaxHp));
+                if (showBar)
+                {
+                    float bw = tv.Kind == UnitKind.Tank ? 34f : 24f;
+                    float bh = 4f;
+                    float frac = Mathf.Clamp01((float)snap.Hp / Mathf.Max(1, snap.MaxHp));
 
-                GUI.color = new Color(0f, 0f, 0f, 0.72f);
-                GUI.DrawTexture(new Rect(guiX - bw * 0.5f - 1f, guiY - 1f, bw + 2f, bh + 2f), whiteTex);
-                GUI.color = snap.Team == Team.Blue ? new Color(0.25f, 0.85f, 1f, 0.95f) : new Color(1f, 0.35f, 0.28f, 0.95f);
-                GUI.DrawTexture(new Rect(guiX - bw * 0.5f, guiY, bw * frac, bh), whiteTex);
+                    GUI.color = new Color(0f, 0f, 0f, 0.72f);
+                    GUI.DrawTexture(new Rect(guiX - bw * 0.5f - 1f, guiY - 1f, bw + 2f, bh + 2f), whiteTex);
+                    GUI.color = snap.Team == Team.Blue ? new Color(0.25f, 0.85f, 1f, 0.95f) : new Color(1f, 0.35f, 0.28f, 0.95f);
+                    GUI.DrawTexture(new Rect(guiX - bw * 0.5f, guiY, bw * frac, bh), whiteTex);
+                }
+                if (showCover)
+                {
+                    string tag = snap.Cover == CoverKind.Prone ? "P" : "C";
+                    GUI.color = snap.Cover == CoverKind.Prone
+                        ? new Color(1f, 0.86f, 0.25f, 0.98f)
+                        : new Color(0.28f, 0.94f, 1f, 0.98f);
+                    GUI.Label(new Rect(guiX + 14f, guiY - 8f, 22f, 18f), tag);
+                }
                 GUI.color = Color.white;
             }
         }

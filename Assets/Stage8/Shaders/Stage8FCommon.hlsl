@@ -613,7 +613,7 @@ half Stage8SampleCloudShadowTransmittance(float3 posWS, float3 sunDir)
 
     float thresh = 1.0 - clamp(cov, 0.0, 0.98);
     float occ = smoothstep(thresh - 0.12, thresh + 0.16, cloudVal);
-    return (half)(1.0 - occ * lerp(0.58, 0.72, saturate(_Stage8Wetness)));
+    return (half)(1.0 - occ * lerp(0.58, 0.36, saturate(_Stage8Wetness)));
 }
 
 // Rotated Vogel-disk Main Light soft shadow filter (smooth natural penumbra without hard razor edges)

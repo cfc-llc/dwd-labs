@@ -15,6 +15,14 @@ namespace Dwd.SimCore
         Sniper = 2
     }
 
+    public enum CoverKind : byte
+    {
+        None = 0,
+        Tank = 1,
+        Terrain = 2,
+        Prone = 3
+    }
+
     public enum ProjectileKind : byte
     {
         TankShell = 0,
@@ -43,7 +51,8 @@ namespace Dwd.SimCore
     {
         Fired = 0,
         Hit = 1,
-        Destroyed = 2
+        Destroyed = 2,
+        CoverBlock = 3
     }
 
     public struct SimConfig
@@ -136,6 +145,24 @@ namespace Dwd.SimCore
         public Fix32 BestSlotDist;
         public byte IsFiring;
         public FixVec2 AimTargetPos;
+        public CoverKind Cover;
+        public byte IsProne;
+        public int MountedBikeId;
+        public int TargetBikeId;
+        public FixVec2 CoverGoalPos;
+        public byte HasCoverGoal;
+        public int CoverEvalCooldown;
+    }
+
+    public struct BikeState
+    {
+        public int Id;
+        public byte Active;
+        public FixVec2 Pos;
+        public Fix32 Yaw;
+        public int RiderUnitId;
+        public int ReservedByUnitId;
+        public Fix32 WheelDist;
     }
 
     public struct ProjectileState
@@ -147,6 +174,7 @@ namespace Dwd.SimCore
         public int OwnerId;
         public FixVec2 Pos;
         public FixVec2 PrevPos;
+        public FixVec2 OriginPos;
         public FixVec2 Vel;
         public int Damage;
         public int RemainingTicks;
@@ -193,6 +221,19 @@ namespace Dwd.SimCore
         public FixVec2 AssignedGoalPos;
         public byte IsFiring;
         public FixVec2 AimTargetPos;
+        public CoverKind Cover;
+        public byte IsProne;
+        public int MountedBikeId;
+    }
+
+    public struct BikeSnapshot
+    {
+        public int Id;
+        public byte Active;
+        public FixVec2 Pos;
+        public Fix32 Yaw;
+        public int RiderUnitId;
+        public Fix32 WheelDist;
     }
 
     public struct ProjectileSnapshot

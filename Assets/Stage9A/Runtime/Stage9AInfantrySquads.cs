@@ -23,6 +23,8 @@ public class Stage9AInfantrySquads : MonoBehaviour
     public GameObject infantryLod1Prefab;
     public GameObject sniperLod0Prefab;
     public GameObject sniperLod1Prefab;
+    public GameObject emotoLod0Prefab;
+    public GameObject emotoLod1Prefab;
 
     [Header("Materials")]
     public Material blueInfantryUniformMat;
@@ -36,6 +38,13 @@ public class Stage9AInfantrySquads : MonoBehaviour
     public Material opticsMat;
     public Material coverRockMat;
     public Material unlitFxMaterial;
+    public Material emotoBodyMat;
+    public Material emotoFrameMat;
+    public Material emotoTireMat;
+    public Material emotoSeatMat;
+    public Material emotoMetalMat;
+    public Material emotoAccentMat;
+    public Material emotoOpticsMat;
 
     [Header("Animation Clips")]
     public AnimationClip infIdleClip;
@@ -84,6 +93,7 @@ public class Stage9AInfantrySquads : MonoBehaviour
         public Vector3 AimWorldPos;
         public bool WasAlive = true;
         public bool WasFiring;
+        public bool WasMounted;
         public bool ShotPlaying;
         public float ShotTime;
         public float LoopTime;
@@ -100,9 +110,22 @@ public class Stage9AInfantrySquads : MonoBehaviour
         public bool LastKneelLos;
         internal LodMixer Lod0;
         internal LodMixer Lod1;
+        internal Stage9AProceduralRider.SoldierRigBindings BindingsLod0;
+        internal Stage9AProceduralRider.SoldierRigBindings BindingsLod1;
+    }
+
+    public sealed class BikeVisual
+    {
+        public int BikeId;
+        public GameObject Root;
+        public Vector3 GroundPos;
+        public float LastWheelDist;
+        public Stage9AProceduralRider.VehicleRideSockets Sockets;
     }
 
     readonly List<SoldierVisual> soldiers = new List<SoldierVisual>();
+    readonly List<BikeVisual> bikes = new List<BikeVisual>();
+    readonly Dictionary<int, BikeVisual> bikeById = new Dictionary<int, BikeVisual>();
     readonly List<GameObject> coverBoulders = new List<GameObject>();
     readonly Dictionary<Mesh, Mesh> restPosMeshCache = new Dictionary<Mesh, Mesh>();
     Transform bouldersContainer;
@@ -116,6 +139,13 @@ public class Stage9AInfantrySquads : MonoBehaviour
             if (sv.Lod1 != null && sv.Lod1.Graph.IsValid()) sv.Lod1.Graph.Destroy();
         }
         soldiers.Clear();
+
+        for (int i = 0; i < bikes.Count; i++)
+        {
+            if (bikes[i].Root != null) Destroy(bikes[i].Root);
+        }
+        bikes.Clear();
+        bikeById.Clear();
 
         for (int i = 0; i < coverBoulders.Count; i++)
         {
@@ -265,9 +295,11 @@ public class Stage9AInfantrySquads : MonoBehaviour
         GameObject lod0 = Instantiate(lod0Prefab, root.transform, false);
         lod0.name = "LOD0";
         ApplySoldierMaterials(lod0, kind, team);
+        var bind0 = Stage9AProceduralRider.BindSoldierRig(lod0);
         LodMixer m0 = CreateMixerGraph(lod0, isRifle);
 
         LodMixer m1 = null;
+        Stage9AProceduralRider.SoldierRigBindings bind1 = null;
         var lodGroup = root.AddComponent<LODGroup>();
         var r0 = lod0.GetComponentsInChildren<Renderer>(true);
         if (lod1Prefab != null)
@@ -275,6 +307,7 @@ public class Stage9AInfantrySquads : MonoBehaviour
             GameObject lod1 = Instantiate(lod1Prefab, root.transform, false);
             lod1.name = "LOD1";
             ApplySoldierMaterials(lod1, kind, team);
+            bind1 = Stage9AProceduralRider.BindSoldierRig(lod1);
             m1 = CreateMixerGraph(lod1, isRifle);
             var r1 = lod1.GetComponentsInChildren<Renderer>(true);
             lodGroup.SetLODs(new[]
@@ -301,10 +334,107 @@ public class Stage9AInfantrySquads : MonoBehaviour
             LoopTime = (unitId * 0.17f) % 1.0f,
             Lod0 = m0,
             Lod1 = m1,
+            BindingsLod0 = bind0,
+            BindingsLod1 = bind1,
         };
         soldiers.Add(sv);
         ApplyPoseToMixers(sv, "Idle", sv.LoopTime);
         return sv;
+    }
+
+    public BikeVisual CreateBikeVisual(int bikeId, Transform parent)
+    {
+        if (emotoLod0Prefab == null) return null;
+        var root = new GameObject($"EMoto_{bikeId:D2}");
+        root.transform.SetParent(parent, false);
+        root.transform.localScale = Vector3.one * infantryScale;
+        root.layer = Stage8Layers.Solid;
+
+        var visualYaw = new GameObject("VisualYaw");
+        visualYaw.transform.SetParent(root.transform, false);
+        visualYaw.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+
+        GameObject lod0 = Instantiate(emotoLod0Prefab, visualYaw.transform, false);
+        lod0.name = "LOD0";
+        ApplyEMotoMaterials(lod0);
+        var lodGroup = root.AddComponent<LODGroup>();
+        var r0 = lod0.GetComponentsInChildren<Renderer>(true);
+        if (emotoLod1Prefab != null)
+        {
+            GameObject lod1 = Instantiate(emotoLod1Prefab, visualYaw.transform, false);
+            lod1.name = "LOD1";
+            ApplyEMotoMaterials(lod1);
+            var r1 = lod1.GetComponentsInChildren<Renderer>(true);
+            lodGroup.SetLODs(new[] { new LOD(0.06f, r0), new LOD(0.004f, r1) });
+        }
+        else
+        {
+            lodGroup.SetLODs(new[] { new LOD(0.004f, r0) });
+        }
+        lodGroup.RecalculateBounds();
+
+        Transform MakeSocket(string n, Vector3 lp)
+        {
+            var g = new GameObject(n).transform;
+            g.SetParent(root.transform, false);
+            g.localPosition = lp;
+            return g;
+        }
+        var sockets = new Stage9AProceduralRider.VehicleRideSockets
+        {
+            VehicleRoot = root.transform,
+            Seat = MakeSocket("Seat", new Vector3(0f, 0.85f, -0.22f)),
+            GripL = MakeSocket("GripL", new Vector3(-0.34f, 1.03f, 0.40f)),
+            GripR = MakeSocket("GripR", new Vector3(0.34f, 1.03f, 0.40f)),
+            PegL = MakeSocket("PegL", new Vector3(-0.21f, 0.34f, -0.05f)),
+            PegR = MakeSocket("PegR", new Vector3(0.21f, 0.34f, -0.05f)),
+        };
+        var bv = new BikeVisual { BikeId = bikeId, Root = root, Sockets = sockets };
+        bikes.Add(bv);
+        bikeById[bikeId] = bv;
+        return bv;
+    }
+
+    public void UpdateBikeVisual(BikeVisual bv, in BikeSnapshot prev, in BikeSnapshot curr, float alpha)
+    {
+        if (bv == null || bv.Root == null) return;
+        float x = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.X), Stage9ARtsBootstrap.ToFloat(curr.Pos.X), alpha);
+        float z = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.Z), Stage9ARtsBootstrap.ToFloat(curr.Pos.Z), alpha);
+        float yawRad = Mathf.LerpAngle(Stage9ARtsBootstrap.ToFloat(prev.Yaw) * Mathf.Rad2Deg, Stage9ARtsBootstrap.ToFloat(curr.Yaw) * Mathf.Rad2Deg, alpha) * Mathf.Deg2Rad;
+        Vector3 fwd = new Vector3(Mathf.Cos(yawRad), 0f, Mathf.Sin(yawRad));
+        if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
+        float gy = Stage9ARtsBootstrap.SampleTerrainY(x, z);
+        float leanDeg = curr.RiderUnitId < 0 ? 7f : 0f;
+        bv.Root.transform.SetPositionAndRotation(
+            new Vector3(x, gy, z),
+            Quaternion.LookRotation(fwd, Vector3.up) * Quaternion.Euler(0f, 0f, leanDeg));
+        bv.GroundPos = bv.Root.transform.position;
+        bv.LastWheelDist = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.WheelDist), Stage9ARtsBootstrap.ToFloat(curr.WheelDist), alpha);
+    }
+
+    void ApplyEMotoMaterials(GameObject go)
+    {
+        var mrs = go.GetComponentsInChildren<MeshRenderer>(true);
+        for (int i = 0; i < mrs.Length; i++)
+        {
+            var mr = mrs[i];
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+            mr.receiveShadows = true;
+            var orig = mr.sharedMaterials;
+            var mapped = new Material[orig.Length];
+            for (int m = 0; m < orig.Length; m++)
+            {
+                string mn = orig[m] != null ? orig[m].name : "";
+                if (mn.Contains("Frame")) mapped[m] = emotoFrameMat;
+                else if (mn.Contains("Tire")) mapped[m] = emotoTireMat;
+                else if (mn.Contains("Seat")) mapped[m] = emotoSeatMat;
+                else if (mn.Contains("Metal")) mapped[m] = emotoMetalMat;
+                else if (mn.Contains("Accent")) mapped[m] = emotoAccentMat;
+                else if (mn.Contains("Optics")) mapped[m] = emotoOpticsMat;
+                else mapped[m] = emotoBodyMat;
+            }
+            mr.sharedMaterials = mapped;
+        }
     }
 
     LodMixer CreateMixerGraph(GameObject targetGo, bool isRifle)
@@ -354,7 +484,10 @@ public class Stage9AInfantrySquads : MonoBehaviour
 
         float x = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.X), Stage9ARtsBootstrap.ToFloat(curr.Pos.X), alpha);
         float z = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.Z), Stage9ARtsBootstrap.ToFloat(curr.Pos.Z), alpha);
-        float yaw = Mathf.LerpAngle(Stage9ARtsBootstrap.SimAngleToUnityYaw(prev.HullAngle), Stage9ARtsBootstrap.SimAngleToUnityYaw(curr.HullAngle), alpha);
+        float hullRad = Mathf.LerpAngle(Stage9ARtsBootstrap.ToFloat(prev.HullAngle) * Mathf.Rad2Deg, Stage9ARtsBootstrap.ToFloat(curr.HullAngle) * Mathf.Rad2Deg, alpha) * Mathf.Deg2Rad;
+        Vector3 facingFwd = new Vector3(Mathf.Cos(hullRad), 0f, Mathf.Sin(hullRad));
+        if (facingFwd.sqrMagnitude < 1e-4f) facingFwd = Vector3.forward;
+        Quaternion facingRot = Quaternion.LookRotation(facingFwd, Vector3.up) * Quaternion.Euler(0f, modelYawOffsetDeg, 0f);
         float gy = Stage9ARtsBootstrap.SampleTerrainY(x, z);
 
         sv.Root.transform.position = new Vector3(x, gy, z);
@@ -368,6 +501,12 @@ public class Stage9AInfantrySquads : MonoBehaviour
         bool alive = curr.Alive != 0;
         if (!alive)
         {
+            if (sv.WasMounted)
+            {
+                sv.WasMounted = false;
+                Stage9AProceduralRider.RestoreAfterDismount(sv.BindingsLod0);
+                Stage9AProceduralRider.RestoreAfterDismount(sv.BindingsLod1);
+            }
             if (sv.WasAlive)
             {
                 sv.WasAlive = false;
@@ -380,7 +519,7 @@ public class Stage9AInfantrySquads : MonoBehaviour
             if (!sv.DeathDone)
                 sv.DeathTime += Mathf.Max(0f, frameDt);
 
-            sv.Root.transform.rotation = Quaternion.Euler(0f, yaw + modelYawOffsetDeg, 0f);
+            sv.Root.transform.rotation = facingRot;
             float dLen = GetClipLength(sv.Lod0, "Death");
             if (sv.DeathTime >= dLen - 0.02f)
             {
@@ -391,11 +530,36 @@ public class Stage9AInfantrySquads : MonoBehaviour
             return;
         }
 
+        if (curr.MountedBikeId >= 0 && bikeById.TryGetValue(curr.MountedBikeId, out BikeVisual bv))
+        {
+            sv.WasMounted = true;
+            sv.WasFiring = false;
+            sv.ShotPlaying = false;
+            sv.Root.transform.SetPositionAndRotation(
+                bv.Root.transform.position,
+                bv.Root.transform.rotation * Quaternion.Euler(0f, modelYawOffsetDeg, 0f));
+            sv.GroundPos = sv.Root.transform.position;
+            ApplyPoseToMixers(sv, "Idle", 0f);
+            Vector3 bFwd = bv.Root.transform.forward;
+            Vector3 bRight = bv.Root.transform.right;
+            Vector3 bUp = bv.Root.transform.up;
+            bool isGhillie = sv.Kind == UnitKind.Sniper;
+            Stage9AProceduralRider.ApplyRidePose(sv.BindingsLod0, bv.Sockets, bFwd, bRight, bUp, infantryScale, bv.LastWheelDist, isGhillie);
+            Stage9AProceduralRider.ApplyRidePose(sv.BindingsLod1, bv.Sockets, bFwd, bRight, bUp, infantryScale, bv.LastWheelDist, isGhillie);
+            return;
+        }
+        else if (sv.WasMounted)
+        {
+            sv.WasMounted = false;
+            Stage9AProceduralRider.RestoreAfterDismount(sv.BindingsLod0);
+            Stage9AProceduralRider.RestoreAfterDismount(sv.BindingsLod1);
+        }
+
         if (speed > 0.35f)
         {
             sv.WasFiring = false;
             sv.ShotPlaying = false;
-            sv.Root.transform.rotation = Quaternion.Euler(0f, yaw + modelYawOffsetDeg, 0f);
+            sv.Root.transform.rotation = facingRot;
             float runRate = Mathf.Clamp(speed / 4.8f, 0.75f, 1.45f);
             sv.LoopTime += Mathf.Max(0f, frameDt) * runRate;
             float rLen = GetClipLength(sv.Lod0, "Run");
@@ -410,7 +574,7 @@ public class Stage9AInfantrySquads : MonoBehaviour
             float aimZ = Stage9ARtsBootstrap.ToFloat(curr.AimTargetPos.Z);
             sv.AimWorldPos = new Vector3(aimX, Stage9ARtsBootstrap.SampleTerrainY(aimX, aimZ), aimZ);
             Vector3 aimDir = new Vector3(aimX - x, 0f, aimZ - z);
-            if (aimDir.sqrMagnitude < 1e-4f) aimDir = Quaternion.Euler(0f, yaw, 0f) * Vector3.forward;
+            if (aimDir.sqrMagnitude < 1e-4f) aimDir = facingFwd;
             else aimDir.Normalize();
             float aimYaw = Mathf.Atan2(aimDir.x, aimDir.z) * Mathf.Rad2Deg;
 
@@ -472,7 +636,7 @@ public class Stage9AInfantrySquads : MonoBehaviour
         // Idle
         sv.WasFiring = false;
         sv.ShotPlaying = false;
-        sv.Root.transform.rotation = Quaternion.Euler(0f, yaw + modelYawOffsetDeg, 0f);
+        sv.Root.transform.rotation = facingRot;
         sv.LoopTime += Mathf.Max(0f, frameDt);
         float iLen = GetClipLength(sv.Lod0, "Idle");
         if (iLen > 0.01f) sv.LoopTime %= iLen;

@@ -21,11 +21,24 @@ namespace Dwd.SimCore
         public TankState[] Tanks { get; private set; }
         public int TankCount { get; private set; }
 
+        public const int MaxBikes = 32;
+        public BikeState[] Bikes { get; private set; }
+        public int BikeCount { get; private set; }
+
+        public struct CoverObstacle
+        {
+            public FixVec2 Pos;
+            public Fix32 Radius;
+        }
+        private readonly List<CoverObstacle> coverObstacles = new List<CoverObstacle>(16);
+
         public ProjectileState[] Projectiles { get; private set; }
         public int MaxProjectiles => Projectiles.Length;
 
         public TankSnapshot[] PrevTankSnapshots { get; private set; }
         public TankSnapshot[] CurrTankSnapshots { get; private set; }
+        public BikeSnapshot[] PrevBikeSnapshots { get; private set; }
+        public BikeSnapshot[] CurrBikeSnapshots { get; private set; }
         public ProjectileSnapshot[] PrevProjectileSnapshots { get; private set; }
         public ProjectileSnapshot[] CurrProjectileSnapshots { get; private set; }
 
@@ -53,6 +66,16 @@ namespace Dwd.SimCore
             preStepPos = new FixVec2[maxTanks];
             PrevTankSnapshots = new TankSnapshot[maxTanks];
             CurrTankSnapshots = new TankSnapshot[maxTanks];
+
+            Bikes = new BikeState[MaxBikes];
+            PrevBikeSnapshots = new BikeSnapshot[MaxBikes];
+            CurrBikeSnapshots = new BikeSnapshot[MaxBikes];
+            for (int i = 0; i < MaxBikes; i++)
+            {
+                Bikes[i].Id = i;
+                Bikes[i].RiderUnitId = -1;
+                Bikes[i].ReservedByUnitId = -1;
+            }
 
             Projectiles = new ProjectileState[maxProjectiles];
             PrevProjectileSnapshots = new ProjectileSnapshot[maxProjectiles];
@@ -110,7 +133,14 @@ namespace Dwd.SimCore
                 LastProgressPos = pos,
                 ProgressCheckTicks = 0,
                 IsFiring = 0,
-                AimTargetPos = pos
+                AimTargetPos = pos,
+                Cover = CoverKind.None,
+                IsProne = 0,
+                MountedBikeId = -1,
+                TargetBikeId = -1,
+                CoverGoalPos = pos,
+                HasCoverGoal = 0,
+                CoverEvalCooldown = 0
             };
 
             CaptureSnapshot(id, ref PrevTankSnapshots[id]);
@@ -119,8 +149,105 @@ namespace Dwd.SimCore
             return id;
         }
 
+        public void RegisterCoverObstacle(FixVec2 pos, Fix32 radius)
+        {
+            coverObstacles.Add(new CoverObstacle { Pos = pos, Radius = radius });
+        }
+
+        public void RegisterDefaultCoverBoulders()
+        {
+            coverObstacles.Clear();
+            coverObstacles.Add(new CoverObstacle { Pos = new FixVec2(Fix32.FromMilli(-30400), Fix32.FromMilli(-46800)), Radius = Fix32.FromMilli(850) });
+            coverObstacles.Add(new CoverObstacle { Pos = new FixVec2(Fix32.FromMilli(-22500), Fix32.FromMilli(-46800)), Radius = Fix32.FromMilli(850) });
+            coverObstacles.Add(new CoverObstacle { Pos = new FixVec2(Fix32.FromMilli(-22200), Fix32.FromMilli(-68200)), Radius = Fix32.FromMilli(850) });
+            coverObstacles.Add(new CoverObstacle { Pos = new FixVec2(Fix32.FromMilli(12200),  Fix32.FromMilli(7200)),   Radius = Fix32.FromMilli(850) });
+        }
+
+        public int SpawnBike(FixVec2 pos, Fix32 yaw)
+        {
+            if (BikeCount >= MaxBikes) return -1;
+            int cx = Map.WorldToCellX(pos.X);
+            int cz = Map.WorldToCellZ(pos.Z);
+            if (Map.IsBlocked(cx, cz) && Map.FindNearestWalkableCell(cx, cz, 12, out int wx, out int wz))
+                pos = Map.CellCenterWorld(wx, wz);
+
+            int id = BikeCount++;
+            Bikes[id] = new BikeState
+            {
+                Id = id,
+                Active = 1,
+                Pos = pos,
+                Yaw = Fix32.NormalizeAngle(yaw),
+                RiderUnitId = -1,
+                ReservedByUnitId = -1,
+                WheelDist = Fix32.Zero
+            };
+            CaptureBikeSnapshot(id, ref PrevBikeSnapshots[id]);
+            CaptureBikeSnapshot(id, ref CurrBikeSnapshots[id]);
+            LastStateHash = ComputeStateHash();
+            return id;
+        }
+
+        public void SpawnMapEMotos(int midCount = 10)
+        {
+            var bikeRng = new SimRng(Rng.State ^ 0x517CC1B7u);
+            Fix32 blueFacing = Fix32.FromRaw(51471);
+            Fix32 redFacing = Fix32.FromRaw(-154415);
+
+            FixVec2[] blueStaging =
+            {
+                new FixVec2(Fix32.FromInt(-56), Fix32.FromInt(-78)),
+                new FixVec2(Fix32.FromInt(-36), Fix32.FromInt(-78)),
+                new FixVec2(Fix32.FromInt(-22), Fix32.FromInt(-66)),
+                new FixVec2(Fix32.FromInt(-62), Fix32.FromInt(-66)),
+            };
+            for (int i = 0; i < blueStaging.Length; i++)
+                SpawnBike(blueStaging[i], blueFacing);
+
+            FixVec2[] redStaging =
+            {
+                new FixVec2(Fix32.FromInt(20), Fix32.FromInt(13)),
+                new FixVec2(Fix32.FromInt(40), Fix32.FromInt(13)),
+                new FixVec2(Fix32.FromInt(12), Fix32.FromInt(1)),
+                new FixVec2(Fix32.FromInt(52), Fix32.FromInt(1)),
+            };
+            for (int i = 0; i < redStaging.Length; i++)
+                SpawnBike(redStaging[i], redFacing);
+
+            int spawned = 0;
+            int attempts = 0;
+            while (spawned < midCount && BikeCount < MaxBikes && attempts < 240)
+            {
+                attempts++;
+                int rx = -80 + bikeRng.NextInt(0, 156);
+                int rz = -85 + bikeRng.NextInt(0, 125);
+                FixVec2 cand = FixVec2.FromInts(rx, rz);
+                int cx = Map.WorldToCellX(cand.X);
+                int cz = Map.WorldToCellZ(cand.Z);
+                if (Map.IsBlocked(cx, cz)) continue;
+
+                bool tooClose = false;
+                for (int b = 0; b < BikeCount; b++)
+                {
+                    if (FixVec2.Distance(cand, Bikes[b].Pos) < Fix32.FromInt(11)) { tooClose = true; break; }
+                }
+                if (tooClose) continue;
+                for (int u = 0; u < TankCount; u++)
+                {
+                    if (FixVec2.Distance(cand, Tanks[u].Pos) < Fix32.FromInt(5)) { tooClose = true; break; }
+                }
+                if (tooClose) continue;
+
+                Fix32 yaw = Fix32.FromMilli(bikeRng.NextInt(0, 6283) - 3141);
+                SpawnBike(cand, yaw);
+                spawned++;
+            }
+        }
+
         public void SpawnCombinedArmsInfantry()
         {
+            RegisterDefaultCoverBoulders();
+
             // Blue SW staging alongside Blue Object 279 tanks (facing NE +45 deg)
             Fix32 blueFacing = Fix32.FromRaw(51471);
             int[] bx1 = { -58, -50, -42, -34 };
@@ -148,11 +275,13 @@ namespace Dwd.SimCore
             SpawnUnit(UnitKind.Sniper, Team.Red, new FixVec2(Fix32.FromInt(14), Fix32.FromInt(4)), redFacing);
             SpawnUnit(UnitKind.Sniper, Team.Red, new FixVec2(Fix32.FromInt(50), Fix32.FromInt(9)), redFacing);
             SpawnUnit(UnitKind.Sniper, Team.Red, new FixVec2(Fix32.FromInt(48), Fix32.FromInt(5)), redFacing);
+
+            SpawnMapEMotos(10);
         }
 
         Fix32 GetUnitRadius(UnitKind k) => k == UnitKind.Tank ? Config.TankRadius : Fix32.FromMilli(850);
-        Fix32 GetUnitSpeed(UnitKind k) => k == UnitKind.Tank ? Config.TankSpeed : (k == UnitKind.Rifleman ? Fix32.FromMilli(5800) : Fix32.FromMilli(5200));
-        Fix32 GetForestSpeedMul(UnitKind k) => k == UnitKind.Tank ? Config.ForestSpeedMultiplier : (k == UnitKind.Rifleman ? Fix32.FromMilli(820) : Fix32.FromMilli(850));
+        Fix32 GetUnitSpeed(UnitKind k) => k == UnitKind.Tank ? Config.TankSpeed : (k == UnitKind.Rifleman ? Fix32.FromMilli(3600) : Fix32.FromMilli(2700));
+        Fix32 GetForestSpeedMul(UnitKind k) => k == UnitKind.Tank ? Config.ForestSpeedMultiplier : (k == UnitKind.Rifleman ? Fix32.FromMilli(850) : Fix32.FromMilli(880));
         Fix32 GetAttackRange(UnitKind k) => k == UnitKind.Tank ? Config.AttackRange : (k == UnitKind.Rifleman ? Fix32.FromInt(38) : Fix32.FromInt(66));
         int GetReloadTicks(UnitKind k) => k == UnitKind.Tank ? Config.ReloadTicks : (k == UnitKind.Rifleman ? 10 : 44);
         Fix32 GetProjectileSpeed(UnitKind k) => k == UnitKind.Tank ? Config.ProjectileSpeed : (k == UnitKind.Rifleman ? Fix32.FromInt(105) : Fix32.FromInt(155));
@@ -213,6 +342,8 @@ namespace Dwd.SimCore
             // Save previous snapshots for frame interpolation
             for (int i = 0; i < TankCount; i++)
                 PrevTankSnapshots[i] = CurrTankSnapshots[i];
+            for (int i = 0; i < BikeCount; i++)
+                PrevBikeSnapshots[i] = CurrBikeSnapshots[i];
             for (int i = 0; i < Projectiles.Length; i++)
                 PrevProjectileSnapshots[i] = CurrProjectileSnapshots[i];
 
@@ -224,12 +355,23 @@ namespace Dwd.SimCore
             UpdateTanks();
             ResolveCollisions();
             EnforceMaxTickDisplacement();
+            for (int i = 0; i < TankCount; i++)
+            {
+                int mbid = Tanks[i].MountedBikeId;
+                if (Tanks[i].Alive != 0 && mbid >= 0 && mbid < BikeCount)
+                {
+                    Bikes[mbid].Pos = Tanks[i].Pos;
+                    Bikes[mbid].Yaw = Tanks[i].HullAngle;
+                }
+            }
             UpdateProjectiles();
 
             CurrentTick++;
 
             for (int i = 0; i < TankCount; i++)
                 CaptureSnapshot(i, ref CurrTankSnapshots[i]);
+            for (int i = 0; i < BikeCount; i++)
+                CaptureBikeSnapshot(i, ref CurrBikeSnapshots[i]);
             for (int i = 0; i < Projectiles.Length; i++)
                 CaptureProjectileSnapshot(i, ref CurrProjectileSnapshots[i]);
 
@@ -297,6 +439,9 @@ namespace Dwd.SimCore
                     {
                         int uid = queryBuffer[i];
                         ref TankState t = ref Tanks[uid];
+                        t.HasCoverGoal = 0;
+                        t.CoverEvalCooldown = 0;
+                        if (t.MountedBikeId < 0) ReleaseBikeReservation(ref t);
                         t.OrderType = assignedOrder;
                         t.OrderTargetPos = usedEncirclement ? enemyAnchor : cmd.TargetPos;
                         t.AssignedGoalPos = slotBuffer[i];
@@ -363,6 +508,9 @@ namespace Dwd.SimCore
                     {
                         int uid = queryBuffer[i];
                         ref TankState t = ref Tanks[uid];
+                        t.HasCoverGoal = 0;
+                        t.CoverEvalCooldown = 0;
+                        if (t.MountedBikeId < 0) ReleaseBikeReservation(ref t);
                         t.OrderType = OrderType.AttackUnit;
                         t.OrderTargetId = targetId;
                         t.LastAttackerId = -1;
@@ -400,6 +548,10 @@ namespace Dwd.SimCore
                         int uid = cmd.UnitIds[i];
                         if (uid < 0 || uid >= TankCount || Tanks[uid].Alive == 0 || Tanks[uid].Team != cmd.Team) continue;
                         ref TankState t = ref Tanks[uid];
+                        t.HasCoverGoal = 0;
+                        t.CoverEvalCooldown = 0;
+                        ReleaseBikeReservation(ref t);
+                        if (t.MountedBikeId >= 0) DismountBike(ref t);
                         t.OrderType = OrderType.None;
                         t.OrderTargetPos = t.Pos;
                         t.AssignedGoalPos = t.Pos;
@@ -601,6 +753,147 @@ namespace Dwd.SimCore
             }
         }
 
+        private void ReleaseBikeReservation(ref TankState t)
+        {
+            int bid = t.TargetBikeId;
+            if (bid >= 0 && bid < BikeCount && Bikes[bid].ReservedByUnitId == t.Id)
+                Bikes[bid].ReservedByUnitId = -1;
+            t.TargetBikeId = -1;
+        }
+
+        private void DismountBike(ref TankState t)
+        {
+            int bid = t.MountedBikeId;
+            if (bid >= 0 && bid < BikeCount)
+            {
+                ref BikeState b = ref Bikes[bid];
+                FixVec2 right = new FixVec2(-Fix32.Sin(b.Yaw), Fix32.Cos(b.Yaw));
+                FixVec2 parkPos = t.Pos + right * Fix32.FromMilli(950);
+                int cx = Map.WorldToCellX(parkPos.X);
+                int cz = Map.WorldToCellZ(parkPos.Z);
+                b.Pos = !Map.IsBlocked(cx, cz) ? parkPos : t.Pos;
+                b.Yaw = t.HullAngle;
+                b.RiderUnitId = -1;
+                b.ReservedByUnitId = -1;
+            }
+            t.MountedBikeId = -1;
+            t.TargetBikeId = -1;
+        }
+
+        private bool TryFindCoverSpot(int selfId, in TankState t, FixVec2 enemyPos, out FixVec2 bestSpot)
+        {
+            bestSpot = t.Pos;
+            Fix32 bestScore = Fix32.FromInt(9999);
+            bool found = false;
+            Fix32 maxSearchDist = Fix32.FromInt(16);
+            Fix32 atkRange = GetAttackRange(t.Kind) - Fix32.FromInt(2);
+            Fix32 curEnemyDist = FixVec2.Distance(t.Pos, enemyPos);
+            int latSlot = (selfId % 5) - 2; // -2..+2 spread so squadmates don't stack
+
+            int nCount = Spatial.QueryRadius(t.Pos, maxSearchDist, Tanks, queryBuffer, queryBuffer.Length);
+            for (int k = 0; k < nCount; k++)
+            {
+                int oid = queryBuffer[k];
+                if (oid == selfId) continue;
+                ref readonly TankState ot = ref Tanks[oid];
+                if (ot.Kind != UnitKind.Tank) continue;
+                if (ot.Alive != 0 && ot.Team != t.Team) continue;
+
+                FixVec2 awayFromEnemy = (ot.Pos - enemyPos).Normalized();
+                if (awayFromEnemy.LengthSqRaw() == 0) continue;
+                FixVec2 side = new FixVec2(-awayFromEnemy.Z, awayFromEnemy.X);
+                FixVec2 cand = ot.Pos + awayFromEnemy * Fix32.FromMilli(5400) + side * (Fix32.FromMilli(1150) * latSlot);
+                int cx = Map.WorldToCellX(cand.X);
+                int cz = Map.WorldToCellZ(cand.Z);
+                if (Map.IsBlocked(cx, cz)) continue;
+                Fix32 dEnemy = FixVec2.Distance(cand, enemyPos);
+                if (dEnemy > atkRange && dEnemy > curEnemyDist) continue;
+                Fix32 dMove = FixVec2.Distance(t.Pos, cand);
+                if (dMove > maxSearchDist) continue;
+                if (dMove < bestScore)
+                {
+                    bestScore = dMove;
+                    bestSpot = cand;
+                    found = true;
+                }
+            }
+
+            for (int i = 0; i < coverObstacles.Count; i++)
+            {
+                CoverObstacle obs = coverObstacles[i];
+                if (FixVec2.Distance(t.Pos, obs.Pos) > maxSearchDist) continue;
+                FixVec2 awayFromEnemy = (obs.Pos - enemyPos).Normalized();
+                if (awayFromEnemy.LengthSqRaw() == 0) continue;
+                FixVec2 side = new FixVec2(-awayFromEnemy.Z, awayFromEnemy.X);
+                FixVec2 cand = obs.Pos + awayFromEnemy * (obs.Radius + Fix32.FromMilli(1900)) + side * (Fix32.FromMilli(950) * (selfId % 3 - 1));
+                int cx = Map.WorldToCellX(cand.X);
+                int cz = Map.WorldToCellZ(cand.Z);
+                if (Map.IsBlocked(cx, cz)) continue;
+                Fix32 dEnemy = FixVec2.Distance(cand, enemyPos);
+                if (dEnemy > atkRange && dEnemy > curEnemyDist) continue;
+                Fix32 dMove = FixVec2.Distance(t.Pos, cand);
+                if (dMove <= maxSearchDist && dMove < bestScore)
+                {
+                    bestScore = dMove;
+                    bestSpot = cand;
+                    found = true;
+                }
+            }
+
+            return found;
+        }
+
+        private CoverKind EvaluateCoverAgainst(int selfId, in TankState t, FixVec2 threatPos, out int coverTankId, out int coverObsIdx)
+        {
+            coverTankId = -1;
+            coverObsIdx = -1;
+            if (t.MountedBikeId >= 0) return CoverKind.None;
+            FixVec2 toThreat = (threatPos - t.Pos).Normalized();
+            if (toThreat.LengthSqRaw() == 0) return CoverKind.None;
+
+            Fix32 tankCheckR = Fix32.FromMilli(8500);
+            int nCount = Spatial.QueryRadius(t.Pos, tankCheckR, Tanks, queryBuffer, queryBuffer.Length);
+            for (int k = 0; k < nCount; k++)
+            {
+                int oid = queryBuffer[k];
+                if (oid == selfId) continue;
+                ref readonly TankState ot = ref Tanks[oid];
+                if (ot.Kind != UnitKind.Tank) continue;
+                if (ot.Alive != 0 && ot.Team != t.Team) continue;
+                FixVec2 toObs = (ot.Pos - t.Pos).Normalized();
+                if (FixVec2.Dot(toThreat, toObs) >= Fix32.FromMilli(450))
+                {
+                    coverTankId = oid;
+                    return CoverKind.Tank;
+                }
+            }
+
+            for (int i = 0; i < coverObstacles.Count; i++)
+            {
+                CoverObstacle obs = coverObstacles[i];
+                Fix32 d = FixVec2.Distance(t.Pos, obs.Pos);
+                if (d <= obs.Radius + Fix32.FromMilli(3600))
+                {
+                    FixVec2 toObs = (obs.Pos - t.Pos).Normalized();
+                    if (FixVec2.Dot(toThreat, toObs) >= Fix32.FromMilli(400))
+                    {
+                        coverObsIdx = i;
+                        return CoverKind.Terrain;
+                    }
+                }
+            }
+
+            FixVec2 s1 = t.Pos + toThreat * Fix32.FromMilli(2500);
+            FixVec2 s2 = t.Pos + toThreat * Fix32.FromMilli(4500);
+            if (Map.BlocksSight(Map.WorldToCellX(s1.X), Map.WorldToCellZ(s1.Z)) ||
+                Map.BlocksSight(Map.WorldToCellX(s2.X), Map.WorldToCellZ(s2.Z)))
+            {
+                return CoverKind.Terrain;
+            }
+
+            return CoverKind.None;
+        }
+
         private void UpdateInfantryUnit(int selfId, ref TankState t, Fix32 dt, Fix32 directSwitchDist)
         {
             Fix32 atkRange = GetAttackRange(t.Kind);
@@ -608,6 +901,8 @@ namespace Dwd.SimCore
             FixVec2 moveDir = FixVec2.Zero;
             bool wantsMove = false;
             int fireTargetId = -1;
+            t.Cover = CoverKind.None;
+            t.IsProne = 0;
 
             if (t.OrderType == OrderType.Move)
             {
@@ -704,10 +999,127 @@ namespace Dwd.SimCore
                 }
             }
 
+            // E-Moto instant dismount on combat encounter or arrival
+            if (fireTargetId >= 0)
+            {
+                ReleaseBikeReservation(ref t);
+                if (t.MountedBikeId >= 0) DismountBike(ref t);
+            }
+            else if (t.MountedBikeId >= 0)
+            {
+                Fix32 goalDist = FixVec2.Distance(t.Pos, t.AssignedGoalPos);
+                if (!wantsMove || t.OrderType == OrderType.None || goalDist <= Fix32.FromMilli(2400))
+                {
+                    DismountBike(ref t);
+                }
+            }
+
+            // Long-distance E-Moto mounting when traveling dismounted
+            if (BikeCount > 0 && t.MountedBikeId < 0 && fireTargetId < 0 && wantsMove)
+            {
+                if (t.TargetBikeId >= 0)
+                {
+                    ref readonly BikeState rb = ref Bikes[t.TargetBikeId];
+                    if (rb.Active == 0 || rb.RiderUnitId >= 0 || (rb.ReservedByUnitId >= 0 && rb.ReservedByUnitId != selfId))
+                        t.TargetBikeId = -1;
+                }
+                if (t.TargetBikeId < 0)
+                {
+                    Fix32 tripDist = FixVec2.Distance(t.Pos, t.AssignedGoalPos);
+                    if (tripDist >= Fix32.FromInt(16))
+                    {
+                        int bestBid = -1;
+                        Fix32 bestDist = Fix32.FromInt(18);
+                        for (int b = 0; b < BikeCount; b++)
+                        {
+                            if (Bikes[b].Active == 0 || Bikes[b].RiderUnitId >= 0 || Bikes[b].ReservedByUnitId >= 0) continue;
+                            Fix32 bd = FixVec2.Distance(t.Pos, Bikes[b].Pos);
+                            if (bd < bestDist && bd < tripDist * Fix32.Half)
+                            {
+                                bestDist = bd;
+                                bestBid = b;
+                            }
+                        }
+                        if (bestBid >= 0)
+                        {
+                            Bikes[bestBid].ReservedByUnitId = selfId;
+                            t.TargetBikeId = bestBid;
+                        }
+                    }
+                }
+                if (t.TargetBikeId >= 0)
+                {
+                    FixVec2 bikePos = Bikes[t.TargetBikeId].Pos;
+                    Fix32 dBike = FixVec2.Distance(t.Pos, bikePos);
+                    if (dBike <= Fix32.FromMilli(1600))
+                    {
+                        int bid = t.TargetBikeId;
+                        t.MountedBikeId = bid;
+                        t.TargetBikeId = -1;
+                        Bikes[bid].RiderUnitId = selfId;
+                        Bikes[bid].ReservedByUnitId = selfId;
+                        t.Pos = Bikes[bid].Pos;
+                    }
+                    else
+                    {
+                        wantsMove = true;
+                        moveDir = (bikePos - t.Pos).Normalized();
+                    }
+                }
+            }
+
+            // Evaluate cover & Rifleman tactical cover seeking
+            if (t.CoverEvalCooldown > 0) t.CoverEvalCooldown--;
+            int threatId = fireTargetId >= 0 ? fireTargetId : FindNearestVisibleEnemy(selfId, t.Pos, t.Team, Fix32.FromInt(75));
+            if (t.MountedBikeId < 0 && threatId >= 0)
+            {
+                FixVec2 threatPos = Tanks[threatId].Pos;
+                t.Cover = EvaluateCoverAgainst(selfId, in t, threatPos, out _, out _);
+
+                if (t.Kind == UnitKind.Rifleman && t.TargetBikeId < 0 && fireTargetId >= 0 && t.OrderType != OrderType.Move)
+                {
+                    if (t.Cover != CoverKind.None)
+                    {
+                        t.HasCoverGoal = 0;
+                    }
+                    else
+                    {
+                        if (t.HasCoverGoal == 0 && t.CoverEvalCooldown == 0)
+                        {
+                            t.CoverEvalCooldown = 14;
+                            if (TryFindCoverSpot(selfId, in t, threatPos, out FixVec2 cSpot))
+                            {
+                                t.CoverGoalPos = cSpot;
+                                t.HasCoverGoal = 1;
+                            }
+                        }
+                        if (t.HasCoverGoal != 0)
+                        {
+                            Fix32 dCov = FixVec2.Distance(t.Pos, t.CoverGoalPos);
+                            if (dCov > Fix32.FromMilli(1350))
+                            {
+                                wantsMove = true;
+                                moveDir = (t.CoverGoalPos - t.Pos).Normalized();
+                                fireTargetId = -1;
+                            }
+                            else
+                            {
+                                t.HasCoverGoal = 0;
+                            }
+                        }
+                    }
+                }
+            }
+
             ApplyInfantrySteeringAndDrive(selfId, ref t, wantsMove, moveDir, fireTargetId, dt);
 
-            if (!wantsMove && fireTargetId >= 0)
+            if (t.MountedBikeId < 0 && !wantsMove && fireTargetId >= 0)
             {
+                if (t.Kind == UnitKind.Sniper)
+                {
+                    t.IsProne = 1;
+                    if (t.Cover == CoverKind.None) t.Cover = CoverKind.Prone;
+                }
                 FixVec2 tgtPos = Tanks[fireTargetId].Pos;
                 FixVec2 aimVec = tgtPos - t.Pos;
                 Fix32 desiredAim = Fix32.Atan2(aimVec.Z, aimVec.X);
@@ -732,12 +1144,15 @@ namespace Dwd.SimCore
 
         private void ApplyInfantrySteeringAndDrive(int selfId, ref TankState t, bool wantsMove, FixVec2 moveDir, int fireTargetId, Fix32 dt)
         {
+            bool mounted = t.MountedBikeId >= 0;
             bool inForest = Map.IsForestWorld(t.Pos);
-            Fix32 maxSpeed = GetUnitSpeed(t.Kind) * (inForest ? GetForestSpeedMul(t.Kind) : Fix32.One);
-            Fix32 accel = Fix32.FromInt(18);
-            Fix32 decel = Fix32.FromInt(24);
-            Fix32 turnRate = Fix32.FromInt(t.Kind == UnitKind.Rifleman ? 12 : 10);
-            Fix32 selfR = GetUnitRadius(t.Kind);
+            Fix32 maxSpeed = mounted
+                ? Fix32.FromMilli(11500) * (inForest ? Fix32.FromMilli(820) : Fix32.One)
+                : GetUnitSpeed(t.Kind) * (inForest ? GetForestSpeedMul(t.Kind) : Fix32.One);
+            Fix32 accel = Fix32.FromInt(mounted ? 20 : 18);
+            Fix32 decel = Fix32.FromInt(mounted ? 26 : 24);
+            Fix32 turnRate = Fix32.FromInt(mounted ? 8 : (t.Kind == UnitKind.Rifleman ? 12 : 10));
+            Fix32 selfR = mounted ? Fix32.FromMilli(1100) : GetUnitRadius(t.Kind);
 
             if (wantsMove && moveDir.LengthSqRaw() > 0)
             {
@@ -797,6 +1212,10 @@ namespace Dwd.SimCore
             FixVec2 stepMove = t.Vel * dt;
             t.Pos = t.Pos + stepMove;
             t.TrackDist = t.TrackDist + stepMove.Length();
+            if (mounted && t.MountedBikeId < BikeCount)
+            {
+                Bikes[t.MountedBikeId].WheelDist += stepMove.Length();
+            }
         }
 
         private void ApplyHullSteeringAndDrive(int selfId, ref TankState t, bool wantsMove, FixVec2 moveDir, int fireTargetId, Fix32 dt, Fix32 forestTurnScale)
@@ -1388,6 +1807,7 @@ namespace Dwd.SimCore
                 OwnerId = shooter.Id,
                 Pos = muzzle,
                 PrevPos = muzzle,
+                OriginPos = muzzle,
                 Vel = dir * GetProjectileSpeed(shooter.Kind),
                 Damage = GetProjectileDamage(shooter.Kind),
                 RemainingTicks = GetProjectileLifeTicks(shooter.Kind)
@@ -1490,9 +1910,11 @@ namespace Dwd.SimCore
 
                         bool isWreck = Tanks[j].Alive == 0;
                         bool bothTanks = Tanks[i].Kind == UnitKind.Tank && Tanks[j].Kind == UnitKind.Tank;
+                        Fix32 ri = Tanks[i].MountedBikeId >= 0 ? Fix32.FromMilli(1100) : GetUnitRadius(Tanks[i].Kind);
+                        Fix32 rj = isWreck ? Fix32.FromMilli(3800) : (Tanks[j].MountedBikeId >= 0 ? Fix32.FromMilli(1100) : GetUnitRadius(Tanks[j].Kind));
                         Fix32 pairMinDist = bothTanks
                             ? (isWreck ? wreckMinDist : minDist)
-                            : (GetUnitRadius(Tanks[i].Kind) + (isWreck ? Fix32.FromMilli(3800) : GetUnitRadius(Tanks[j].Kind)));
+                            : (ri + rj);
                         long pairMinDistSq = (long)pairMinDist.Raw * pairMinDist.Raw;
 
                         FixVec2 diff = Tanks[i].Pos - Tanks[j].Pos;
@@ -1718,6 +2140,13 @@ namespace Dwd.SimCore
             victim.OrderType = OrderType.None;
             victim.OrderTargetId = -1;
             victim.LastAttackerId = -1;
+            victim.Cover = CoverKind.None;
+            victim.IsProne = 0;
+            if (victim.Kind != UnitKind.Tank)
+            {
+                ReleaseBikeReservation(ref victim);
+                if (victim.MountedBikeId >= 0) DismountBike(ref victim);
+            }
 
             if (victim.Kind == UnitKind.Tank)
             {
@@ -1824,6 +2253,77 @@ namespace Dwd.SimCore
                 if (hitUnit >= 0)
                 {
                     ref TankState victim = ref Tanks[hitUnit];
+                    if (victim.Kind != UnitKind.Tank)
+                    {
+                        Fix32 shotDist = FixVec2.Distance(p.OriginPos, victim.Pos);
+                        int hitPermille;
+                        if (shotDist <= Fix32.FromInt(6))
+                        {
+                            hitPermille = 950;
+                        }
+                        else if (shotDist <= Fix32.FromInt(20))
+                        {
+                            hitPermille = 950 - ((shotDist - Fix32.FromInt(6)) * 130 / 14).ToIntFloor();
+                        }
+                        else if (shotDist <= Fix32.FromInt(45))
+                        {
+                            hitPermille = 820 - ((shotDist - Fix32.FromInt(20)) * 200 / 25).ToIntFloor();
+                        }
+                        else
+                        {
+                            int over = (shotDist - Fix32.FromInt(45)).ToIntFloor();
+                            hitPermille = 620 - over * 6;
+                            if (hitPermille < 420) hitPermille = 420;
+                        }
+                        if (p.Kind == ProjectileKind.SniperRound && shotDist > Fix32.FromInt(6))
+                        {
+                            hitPermille += 150;
+                            if (hitPermille > 920) hitPermille = 920;
+                        }
+
+                        bool coverApplied = false;
+                        if (shotDist > Fix32.FromInt(6))
+                        {
+                            CoverKind dirCover = EvaluateCoverAgainst(hitUnit, in victim, p.OriginPos, out _, out _);
+                            if (dirCover == CoverKind.Tank)
+                            {
+                                hitPermille = (hitPermille * 350) / 1000;
+                                coverApplied = true;
+                            }
+                            else if (dirCover == CoverKind.Terrain)
+                            {
+                                hitPermille = (hitPermille * 420) / 1000;
+                                coverApplied = true;
+                            }
+                            else if (victim.IsProne != 0 || victim.Cover == CoverKind.Prone)
+                            {
+                                hitPermille = (hitPermille * 380) / 1000;
+                                coverApplied = true;
+                            }
+                        }
+
+                        if (Rng.NextInt(0, 1000) >= hitPermille)
+                        {
+                            if (coverApplied)
+                            {
+                                eventBuffer.Add(new SimEvent
+                                {
+                                    Tick = CurrentTick,
+                                    Type = SimEventType.CoverBlock,
+                                    Team = victim.Team,
+                                    UnitKind = ownerKind,
+                                    OtherUnitKind = victim.Kind,
+                                    UnitId = p.OwnerId,
+                                    OtherUnitId = hitUnit,
+                                    Pos = victim.Pos,
+                                    Angle = Fix32.Zero
+                                });
+                            }
+                            p.Active = 0;
+                            continue;
+                        }
+                    }
+
                     victim.Hp -= p.Damage;
                     victim.LastAttackerId = p.OwnerId;
 
@@ -1924,6 +2424,20 @@ namespace Dwd.SimCore
             s.AssignedGoalPos = t.AssignedGoalPos;
             s.IsFiring = t.IsFiring;
             s.AimTargetPos = t.AimTargetPos;
+            s.Cover = t.Cover;
+            s.IsProne = t.IsProne;
+            s.MountedBikeId = t.MountedBikeId;
+        }
+
+        private void CaptureBikeSnapshot(int idx, ref BikeSnapshot s)
+        {
+            ref readonly BikeState b = ref Bikes[idx];
+            s.Id = b.Id;
+            s.Active = b.Active;
+            s.Pos = b.Pos;
+            s.Yaw = b.Yaw;
+            s.RiderUnitId = b.RiderUnitId;
+            s.WheelDist = b.WheelDist;
         }
 
         private void CaptureProjectileSnapshot(int idx, ref ProjectileSnapshot s)
@@ -1977,6 +2491,9 @@ namespace Dwd.SimCore
                 {
                     h = Fnv(h, (uint)t.Kind);
                     h = Fnv(h, t.IsFiring);
+                    h = Fnv(h, (uint)t.Cover);
+                    h = Fnv(h, t.IsProne);
+                    h = Fnv(h, (uint)t.MountedBikeId);
                 }
             }
 
@@ -2002,6 +2519,21 @@ namespace Dwd.SimCore
             {
                 if (Map.DynamicBlocked[i] != 0)
                     h = Fnv(h, (uint)i);
+            }
+
+            if (BikeCount > 0)
+            {
+                h = Fnv(h, (uint)BikeCount);
+                for (int i = 0; i < BikeCount; i++)
+                {
+                    ref readonly BikeState b = ref Bikes[i];
+                    h = Fnv(h, (uint)b.Id);
+                    h = Fnv(h, b.Active);
+                    h = Fnv(h, (uint)b.Pos.X.Raw);
+                    h = Fnv(h, (uint)b.Pos.Z.Raw);
+                    h = Fnv(h, (uint)b.Yaw.Raw);
+                    h = Fnv(h, (uint)b.RiderUnitId);
+                }
             }
 
             return h;

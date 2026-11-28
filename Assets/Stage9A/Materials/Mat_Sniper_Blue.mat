@@ -33,16 +33,16 @@ Material:
     - _DustStrength: 0.08
     - _EdgeWearStrength: 0
     - _EmissiveStrength: 1.1
-    - _GhillieMode: 1
+    - _GhillieMode: 0
     - _IgnoreVertexColor: 1
     - _IsHeadlight: 0
-    - _Metallic: 0.03
+    - _Metallic: 0.05
     - _PaintMode: 1
-    - _Roughness: 0.84
+    - _Roughness: 0.74
     - _TeamColorAlpha: 0.75
     - _UseRestPosUV: 1
     m_Colors:
-    - _BaseColor: {r: 0.48, g: 0.39, b: 0.22, a: 1}
+    - _BaseColor: {r: 0.65, g: 0.56, b: 0.42, a: 1}
     - _TeamColor: {r: 0.18, g: 0.44, b: 0.86, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

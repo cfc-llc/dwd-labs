@@ -78,6 +78,9 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[11] Tactical encirclement spread, zero sideways push & heavy-tank motion inertia");
             TestTacticalEncirclementAndPhysicsInertia();
+
+            Console.WriteLine("[12] Infantry speeds, tactical cover + distance/flank hit probability & E-Moto mount/combat-dismount");
+            TestCoverDistanceHitProbAndEMoto();
         }
 
         private static void TestFix32Math()
@@ -1244,6 +1247,106 @@ namespace Dwd.SimCore.Tests
             Assert(minCombatPair >= Fix32.FromMilli(4200), $"11B no deep hull stacking during combat ({minCombatPair}m)");
             Assert(tWorld.CountAlive(Team.Blue) == 0 || tWorld.CountAlive(Team.Red) == 0,
                 $"11B decisive tactical finish (blue={tWorld.CountAlive(Team.Blue)}, red={tWorld.CountAlive(Team.Red)})");
+        }
+
+        private static void TestCoverDistanceHitProbAndEMoto()
+        {
+            var map = new SimMapGrid(60, 60, Fix32.FromInt(-60), Fix32.FromInt(-60), Fix32.FromInt(2));
+            var cfg = SimConfig.CreateDefault();
+
+            // 12A: Speed hierarchy: E-Moto (11.5) > Tank (9.0) > Rifleman (3.6) > Sniper (2.7)
+            var sw = new SimWorld(map, cfg, seed: 0x9E01u);
+            int uTank = sw.SpawnUnit(UnitKind.Tank, Team.Blue, FixVec2.FromInts(-40, -20), Fix32.Zero);
+            int uRifle = sw.SpawnUnit(UnitKind.Rifleman, Team.Blue, FixVec2.FromInts(-40, -10), Fix32.Zero);
+            int uSniper = sw.SpawnUnit(UnitKind.Sniper, Team.Blue, FixVec2.FromInts(-40, 0), Fix32.Zero);
+            int uRider = sw.SpawnUnit(UnitKind.Rifleman, Team.Blue, FixVec2.FromInts(-40, 26), Fix32.Zero);
+            sw.SpawnBike(FixVec2.FromInts(-40, 26), Fix32.Zero);
+            sw.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.Move, Team = Team.Blue, TargetPos = FixVec2.FromInts(40, -20), UnitIds = new[] { uTank } });
+            sw.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.Move, Team = Team.Blue, TargetPos = FixVec2.FromInts(40, -10), UnitIds = new[] { uRifle } });
+            sw.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.Move, Team = Team.Blue, TargetPos = FixVec2.FromInts(40, 0), UnitIds = new[] { uSniper } });
+            sw.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.Move, Team = Team.Blue, TargetPos = FixVec2.FromInts(40, 26), UnitIds = new[] { uRider } });
+            bool riderMounted = false;
+            bool riderFiredWhileMounted = false;
+            for (int tick = 0; tick < 80; tick++)
+            {
+                sw.Step();
+                if (sw.Tanks[uRider].MountedBikeId >= 0)
+                {
+                    riderMounted = true;
+                    if (sw.Tanks[uRider].IsFiring != 0) riderFiredWhileMounted = true;
+                }
+            }
+            Fix32 dRider = sw.Tanks[uRider].Pos.X - Fix32.FromInt(-40);
+            Fix32 dTank = sw.Tanks[uTank].Pos.X - Fix32.FromInt(-40);
+            Fix32 dRifle = sw.Tanks[uRifle].Pos.X - Fix32.FromInt(-40);
+            Fix32 dSniper = sw.Tanks[uSniper].Pos.X - Fix32.FromInt(-40);
+            Assert(riderMounted, $"12A rider mounted adjacent E-Moto for long move (mb={sw.Tanks[uRider].MountedBikeId})");
+            Assert(!riderFiredWhileMounted, "12A rider never fires while mounted");
+            Assert(dRider > dTank && dTank > dRifle && dRifle > dSniper,
+                $"12A speed hierarchy Moto({dRider}) > Tank({dTank}) > Rifle({dRifle}) > Sniper({dSniper})");
+
+            // 12B: Instant combat dismount + bike reuse upon encountering enemy
+            var dw = new SimWorld(map, cfg, seed: 0x9E02u);
+            int r2 = dw.SpawnUnit(UnitKind.Rifleman, Team.Blue, FixVec2.FromInts(-45, 0), Fix32.Zero);
+            dw.SpawnBike(new FixVec2(Fix32.FromInt(-43), Fix32.Zero), Fix32.Zero);
+            int enemy = dw.SpawnUnit(UnitKind.Rifleman, Team.Red, FixVec2.FromInts(12, 0), Fix32.Pi);
+            dw.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.AttackMove, Team = Team.Blue, TargetPos = FixVec2.FromInts(30, 0), UnitIds = new[] { r2 } });
+            bool sawMounted = false;
+            bool sawDismounted = false;
+            bool sawCombatFireAfterDismount = false;
+            for (int tick = 0; tick < 220; tick++)
+            {
+                dw.Step();
+                if (dw.Tanks[r2].MountedBikeId >= 0) sawMounted = true;
+                else if (sawMounted)
+                {
+                    sawDismounted = true;
+                    if (dw.Tanks[r2].IsFiring != 0) sawCombatFireAfterDismount = true;
+                }
+            }
+            Assert(sawMounted && sawDismounted, "12B rider mounted E-Moto then dismounted on enemy contact");
+            Assert(sawCombatFireAfterDismount, "12B soldier opened fire immediately after dismount");
+            Assert(dw.Bikes[0].RiderUnitId == -1, "12B dismounted bike returned to free state for reuse");
+
+            // 12C: Directional tank/boulder cover & point-blank bypass & flanking
+            int MeasureSurvival(bool withCover, bool flank, bool pointBlank)
+            {
+                var cw = new SimWorld(map, cfg, seed: 0x9E03u);
+                int victim = cw.SpawnUnit(UnitKind.Rifleman, Team.Blue, FixVec2.Zero, Fix32.Zero);
+                if (withCover)
+                {
+                    var tk = cw.SpawnUnit(UnitKind.Tank, Team.Blue, new FixVec2(Fix32.FromMilli(4600), Fix32.Zero), Fix32.Zero);
+                    cw.ConvertTankToWreck(tk); // wreck shields from +X without firing back
+                }
+                FixVec2 shooterPos = pointBlank
+                    ? new FixVec2(Fix32.FromInt(4), Fix32.FromInt(1))
+                    : (flank ? new FixVec2(Fix32.Zero, Fix32.FromInt(28)) : new FixVec2(Fix32.FromInt(28), Fix32.Zero));
+                int attacker = cw.SpawnUnit(UnitKind.Rifleman, Team.Red, shooterPos, Fix32.Pi);
+                cw.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.AttackUnit, Team = Team.Red, TargetUnitId = victim, UnitIds = new[] { attacker } });
+                for (int tick = 0; tick < 180; tick++) cw.Step();
+                return cw.Tanks[victim].Alive != 0 ? cw.Tanks[victim].Hp : 0;
+            }
+            int hpCovered = MeasureSurvival(withCover: true, flank: false, pointBlank: false);
+            int hpOpen = MeasureSurvival(withCover: false, flank: false, pointBlank: false);
+            int hpFlanked = MeasureSurvival(withCover: true, flank: true, pointBlank: false);
+            int hpPointBlank = MeasureSurvival(withCover: true, flank: false, pointBlank: true);
+            Assert(hpCovered > hpOpen, $"12C cover protects rifleman vs frontal fire (coveredHp={hpCovered} > openHp={hpOpen})");
+            Assert(hpFlanked < hpCovered, $"12C flanking bypasses cover (flankedHp={hpFlanked} < coveredHp={hpCovered})");
+            Assert(hpPointBlank <= hpFlanked && hpPointBlank < hpCovered,
+                $"12C point-blank hits easily even near cover (pbHp={hpPointBlank} < coveredHp={hpCovered})");
+
+            // 12D: Sniper auto-prones on firing and gains prone stealth
+            var pw = new SimWorld(map, cfg, seed: 0x9E04u);
+            int blueSnip = pw.SpawnUnit(UnitKind.Sniper, Team.Blue, FixVec2.FromInts(-20, 0), Fix32.Zero);
+            int redTarget = pw.SpawnUnit(UnitKind.Rifleman, Team.Red, FixVec2.FromInts(30, 0), Fix32.Pi);
+            bool proneObserved = false;
+            for (int tick = 0; tick < 100; tick++)
+            {
+                pw.Step();
+                if (pw.Tanks[blueSnip].IsProne != 0 && pw.Tanks[blueSnip].Cover == CoverKind.Prone)
+                    proneObserved = true;
+            }
+            Assert(proneObserved, $"12D sniper entered CoverKind.Prone during firing (alive={pw.Tanks[redTarget].Alive})");
         }
     }
 }
