@@ -63,6 +63,7 @@ namespace Dwd.SimCore
         private readonly sbyte[] bypassSide;
         private readonly byte[] bypassHoldTicks;
         private readonly byte[] bikeSeekStuckTicks;
+        private readonly byte[] bikeIgnoreCooldown;
         public Func<Fix32, Fix32, Fix32> GroundHeightSampler;
         private int nextCommandSeq = 1;
 
@@ -89,6 +90,7 @@ namespace Dwd.SimCore
             bypassSide = new sbyte[maxTanks];
             bypassHoldTicks = new byte[maxTanks];
             bikeSeekStuckTicks = new byte[maxTanks];
+            bikeIgnoreCooldown = new byte[maxTanks];
             PrevTankSnapshots = new TankSnapshot[maxTanks];
             CurrTankSnapshots = new TankSnapshot[maxTanks];
 
@@ -132,6 +134,7 @@ namespace Dwd.SimCore
             bypassSide[id] = 0;
             bypassHoldTicks[id] = 0;
             bikeSeekStuckTicks[id] = 0;
+            bikeIgnoreCooldown[id] = 0;
             if (kind != UnitKind.Drone)
             {
                 int cx = Map.WorldToCellX(pos.X);
@@ -1662,8 +1665,11 @@ namespace Dwd.SimCore
                 }
             }
 
+            if (bikeIgnoreCooldown[selfId] > 0)
+                bikeIgnoreCooldown[selfId]--;
+
             // Long-distance E-Moto mounting when traveling dismounted
-            if (BikeCount > 0 && t.MountedBikeId < 0 && fireTargetId < 0 && wantsMove)
+            if (BikeCount > 0 && t.MountedBikeId < 0 && fireTargetId < 0 && wantsMove && bikeIgnoreCooldown[selfId] == 0)
             {
                 if (t.TargetBikeId >= 0)
                 {
@@ -1728,6 +1734,7 @@ namespace Dwd.SimCore
                         {
                             ReleaseBikeReservation(ref t);
                             bikeSeekStuckTicks[selfId] = 0;
+                            bikeIgnoreCooldown[selfId] = 60;
                         }
                         else
                         {
@@ -1844,6 +1851,73 @@ namespace Dwd.SimCore
             }
         }
 
+        private bool IsPointBlockedByTankOrWall(FixVec2 pt, Fix32 radius)
+        {
+            int cx = Map.WorldToCellX(pt.X);
+            int cz = Map.WorldToCellZ(pt.Z);
+            if (!Map.InBounds(cx, cz) || Map.IsRawStaticBlocked(cx, cz))
+                return true;
+
+            Fix32 radSqMargin = Fix32.FromMilli(2650) + radius + Fix32.FromMilli(550);
+            long minSq = (long)radSqMargin.Raw * radSqMargin.Raw;
+            for (int u = 0; u < TankCount; u++)
+            {
+                if (Tanks[u].Kind != UnitKind.Tank) continue;
+                if (FixVec2.DistSqRaw(pt, Tanks[u].Pos) < minSq)
+                    return true;
+            }
+            return false;
+        }
+
+        private bool IsForwardBlockedByTankOrWall(FixVec2 pos, FixVec2 refDir, Fix32 selfR, Fix32 lookDist)
+        {
+            if (IsPointBlockedByTankOrWall(pos + refDir * (lookDist / 2), selfR)) return true;
+            if (IsPointBlockedByTankOrWall(pos + refDir * lookDist, selfR)) return true;
+            return false;
+        }
+
+        private sbyte ChooseClearBypassSide(int selfId, FixVec2 pos, FixVec2 refDir, Fix32 selfR)
+        {
+            FixVec2 rightTang = new FixVec2(refDir.Z, -refDir.X);
+            FixVec2 leftTang = new FixVec2(-refDir.Z, refDir.X);
+
+            int ScoreSide(FixVec2 tang)
+            {
+                int score = 0;
+                FixVec2 diag = (refDir * Fix32.FromMilli(450) + tang * Fix32.FromMilli(880)).Normalized();
+                FixVec2 p1 = pos + tang * Fix32.FromMilli(3500);
+                FixVec2 p2 = pos + tang * Fix32.FromInt(7);
+                FixVec2 p3 = pos + diag * Fix32.FromInt(5);
+                FixVec2[] pts = { p1, p2, p3 };
+
+                Fix32 tankCheck = Fix32.FromMilli(2650) + selfR + Fix32.FromMilli(750);
+                long tankCheckSq = (long)tankCheck.Raw * tankCheck.Raw;
+
+                for (int idx = 0; idx < pts.Length; idx++)
+                {
+                    FixVec2 pt = pts[idx];
+                    int cx = Map.WorldToCellX(pt.X);
+                    int cz = Map.WorldToCellZ(pt.Z);
+                    if (!Map.InBounds(cx, cz) || Map.IsRawStaticBlocked(cx, cz))
+                        score += 100;
+
+                    for (int u = 0; u < TankCount; u++)
+                    {
+                        if (Tanks[u].Kind != UnitKind.Tank) continue;
+                        if (FixVec2.DistSqRaw(pt, Tanks[u].Pos) < tankCheckSq)
+                            score += 60;
+                    }
+                }
+                return score;
+            }
+
+            int rightScore = ScoreSide(rightTang);
+            int leftScore = ScoreSide(leftTang);
+            if (rightScore < leftScore) return 1;
+            if (leftScore < rightScore) return -1;
+            return (sbyte)(selfId % 2 == 0 ? 1 : -1);
+        }
+
         private void ApplyBikeSteeringAndDrive(int selfId, ref TankState t, bool wantsMove, FixVec2 moveDir, Fix32 dt)
         {
             int bid = t.MountedBikeId;
@@ -1861,6 +1935,8 @@ namespace Dwd.SimCore
             {
                 FixVec2 refDir = moveDir.Normalized();
                 FixVec2 sepForce = FixVec2.Zero;
+                Fix32 maxHeadBlock = Fix32.Zero;
+                FixVec2 blockerAway = FixVec2.Zero;
                 Fix32 queryRad = Fix32.FromInt(7);
                 int nCount = Spatial.QueryRadius(t.Pos, queryRad, Tanks, queryBuffer, queryBuffer.Length);
                 for (int k = 0; k < nCount; k++)
@@ -1886,31 +1962,31 @@ namespace Dwd.SimCore
                         continue;
                     }
 
+                    bool isTankObs = Tanks[otherId].Kind == UnitKind.Tank;
                     Fix32 otherR = Tanks[otherId].Alive == 0
-                        ? Fix32.FromMilli(3800)
-                        : (Tanks[otherId].MountedBikeId >= 0 ? Fix32.FromMilli(1100) : GetUnitRadius(Tanks[otherId].Kind));
-                    Fix32 comfort = (selfR + otherR) * Fix32.FromMilli(1250);
+                        ? Fix32.FromMilli(3200)
+                        : (isTankObs ? Fix32.FromMilli(2650) : Fix32.FromMilli(1100));
+                    Fix32 comfort = (selfR + otherR) * Fix32.FromMilli(1180);
+                    FixVec2 away = diff / d;
+                    Fix32 aheadDot = FixVec2.Dot(refDir, -away);
+
                     if (d < comfort)
                     {
-                        FixVec2 away = diff / d;
                         Fix32 w = (comfort - d) / comfort;
-                        Fix32 aheadDot = FixVec2.Dot(refDir, -away);
-                        sepForce = sepForce + away * (w * Fix32.FromMilli(900));
-                        if (aheadDot > Fix32.FromMilli(500))
+                        sepForce = sepForce + away * (w * Fix32.FromMilli(850));
+                    }
+
+                    bool blocksHead = isTankObs || Tanks[otherId].Vel.LengthSqRaw() < Fix32.FromInt(1).Raw;
+                    Fix32 blockRange = comfort + Fix32.FromMilli(800);
+                    if (blocksHead && aheadDot > Fix32.FromMilli(280) && d < blockRange)
+                    {
+                        Fix32 hardD = selfR + otherR;
+                        Fix32 denom = Fix32.Max(Fix32.Half, blockRange - hardD);
+                        Fix32 block = Fix32.Clamp((blockRange - d) / denom, Fix32.Zero, Fix32.One);
+                        if (block > maxHeadBlock)
                         {
-                            if (bypassHoldTicks[selfId] == 0 || bypassSide[selfId] == 0)
-                            {
-                                Fix32 cross = refDir.X * (-away.Z) - refDir.Z * (-away.X);
-                                if (Fix32.Abs(cross) < Fix32.FromMilli(100))
-                                    bypassSide[selfId] = (sbyte)(otherId < selfId ? 1 : -1);
-                                else
-                                    bypassSide[selfId] = (sbyte)(cross >= Fix32.Zero ? 1 : -1);
-                                bypassHoldTicks[selfId] = 18;
-                            }
-                            FixVec2 tang = bypassSide[selfId] >= 0
-                                ? new FixVec2(refDir.Z, -refDir.X)
-                                : new FixVec2(-refDir.Z, refDir.X);
-                            sepForce = sepForce + tang * (w * Fix32.FromMilli(1150));
+                            maxHeadBlock = block;
+                            blockerAway = away;
                         }
                     }
                 }
@@ -1918,17 +1994,42 @@ namespace Dwd.SimCore
                 if (Map.HasBuildings && wallContactTicks[selfId] > 0)
                     sepForce = sepForce * Fix32.FromMilli(400);
 
-                Fix32 backComp = FixVec2.Dot(sepForce, refDir);
-                Fix32 maxBack = -Fix32.FromMilli(350);
-                if (backComp < maxBack)
-                    sepForce = sepForce - refDir * (backComp - maxBack);
+                FixVec2 steerDir;
+                bool forwardBlocked = maxHeadBlock > Fix32.FromMilli(150) ||
+                    (bypassHoldTicks[selfId] > 0 && IsForwardBlockedByTankOrWall(t.Pos, refDir, selfR, Fix32.FromMilli(4800)));
 
-                Fix32 maxSepMag = Fix32.One;
-                if (sepForce.LengthSqRaw() > (long)maxSepMag.Raw * maxSepMag.Raw)
-                    sepForce = sepForce.Normalized() * maxSepMag;
+                if (forwardBlocked)
+                {
+                    if (bypassHoldTicks[selfId] == 0 || bypassSide[selfId] == 0)
+                    {
+                        bypassSide[selfId] = ChooseClearBypassSide(selfId, t.Pos, refDir, selfR);
+                        bypassHoldTicks[selfId] = 24;
+                    }
+                    FixVec2 tang = bypassSide[selfId] >= 0
+                        ? new FixVec2(refDir.Z, -refDir.X)
+                        : new FixVec2(-refDir.Z, refDir.X);
+                    Fix32 wrapW = Fix32.Clamp(Fix32.Max(maxHeadBlock, Fix32.FromMilli(780)), Fix32.FromMilli(780), Fix32.One);
+                    FixVec2 wrapVec = refDir * (Fix32.One - wrapW) + tang * wrapW;
+                    if (maxHeadBlock >= Fix32.FromMilli(750))
+                        wrapVec = wrapVec + blockerAway * Fix32.FromMilli(400);
+                    wrapVec = wrapVec + sepForce * Fix32.FromMilli(250);
+                    steerDir = wrapVec.LengthSqRaw() > 0 ? wrapVec.Normalized() : tang;
+                }
+                else
+                {
+                    Fix32 backComp = FixVec2.Dot(sepForce, refDir);
+                    Fix32 maxBack = -Fix32.FromMilli(350);
+                    if (backComp < maxBack)
+                        sepForce = sepForce - refDir * (backComp - maxBack);
 
-                FixVec2 steer = refDir + sepForce;
-                FixVec2 steerDir = steer.LengthSqRaw() > 0 ? steer.Normalized() : refDir;
+                    Fix32 maxSepMag = Fix32.One;
+                    if (sepForce.LengthSqRaw() > (long)maxSepMag.Raw * maxSepMag.Raw)
+                        sepForce = sepForce.Normalized() * maxSepMag;
+
+                    FixVec2 steer = refDir + sepForce;
+                    steerDir = steer.LengthSqRaw() > 0 ? steer.Normalized() : refDir;
+                }
+
                 Fix32 targetYaw = Fix32.Atan2(steerDir.Z, steerDir.X);
                 Fix32 angErr = Fix32.DeltaAngle(t.HullAngle, targetYaw);
                 Fix32 absAngErr = Fix32.Abs(angErr);
@@ -1999,6 +2100,8 @@ namespace Dwd.SimCore
             {
                 FixVec2 refDir = moveDir.Normalized();
                 FixVec2 sepForce = FixVec2.Zero;
+                Fix32 maxHeadBlock = Fix32.Zero;
+                FixVec2 blockerAway = FixVec2.Zero;
                 Fix32 queryRad = Fix32.FromInt(7);
                 int nCount = Spatial.QueryRadius(t.Pos, queryRad, Tanks, queryBuffer, queryBuffer.Length);
                 for (int k = 0; k < nCount; k++)
@@ -2010,31 +2113,32 @@ namespace Dwd.SimCore
 
                     FixVec2 diff = t.Pos - Tanks[otherId].Pos;
                     Fix32 d = diff.Length();
+                    if (d <= Fix32.Epsilon) continue;
+
+                    bool isTankObs = Tanks[otherId].Kind == UnitKind.Tank;
                     Fix32 otherR = Tanks[otherId].Alive == 0
-                        ? Fix32.FromMilli(3800)
-                        : (Tanks[otherId].MountedBikeId >= 0 ? Fix32.FromMilli(1100) : GetUnitRadius(Tanks[otherId].Kind));
-                    Fix32 comfort = (selfR + otherR) * Fix32.FromMilli(1250);
-                    if (d > Fix32.Epsilon && d < comfort)
+                        ? Fix32.FromMilli(3200)
+                        : (isTankObs ? Fix32.FromMilli(2650) : (Tanks[otherId].MountedBikeId >= 0 ? Fix32.FromMilli(1100) : GetUnitRadius(Tanks[otherId].Kind)));
+                    Fix32 comfort = (selfR + otherR) * Fix32.FromMilli(1180);
+                    FixVec2 away = diff / d;
+                    Fix32 aheadDot = FixVec2.Dot(refDir, -away);
+
+                    if (d < comfort)
                     {
-                        FixVec2 away = diff / d;
                         Fix32 w = (comfort - d) / comfort;
-                        Fix32 aheadDot = FixVec2.Dot(refDir, -away);
-                        sepForce = sepForce + away * (w * Fix32.FromMilli(950));
-                        if (aheadDot > Fix32.FromMilli(550))
+                        sepForce = sepForce + away * (w * Fix32.FromMilli(850));
+                    }
+
+                    Fix32 blockRange = comfort + Fix32.FromMilli(800);
+                    if (isTankObs && aheadDot > Fix32.FromMilli(280) && d < blockRange)
+                    {
+                        Fix32 hardD = selfR + otherR;
+                        Fix32 denom = Fix32.Max(Fix32.Half, blockRange - hardD);
+                        Fix32 block = Fix32.Clamp((blockRange - d) / denom, Fix32.Zero, Fix32.One);
+                        if (block > maxHeadBlock)
                         {
-                            if (bypassHoldTicks[selfId] == 0 || bypassSide[selfId] == 0)
-                            {
-                                Fix32 cross = refDir.X * (-away.Z) - refDir.Z * (-away.X);
-                                if (Fix32.Abs(cross) < Fix32.FromMilli(100))
-                                    bypassSide[selfId] = (sbyte)(otherId < selfId ? 1 : -1);
-                                else
-                                    bypassSide[selfId] = (sbyte)(cross >= Fix32.Zero ? 1 : -1);
-                                bypassHoldTicks[selfId] = 18;
-                            }
-                            FixVec2 tang = bypassSide[selfId] >= 0
-                                ? new FixVec2(refDir.Z, -refDir.X)
-                                : new FixVec2(-refDir.Z, refDir.X);
-                            sepForce = sepForce + tang * (w * Fix32.FromMilli(900));
+                            maxHeadBlock = block;
+                            blockerAway = away;
                         }
                     }
                 }
@@ -2045,17 +2149,41 @@ namespace Dwd.SimCore
                     turnRate = turnRate * Fix32.FromMilli(650);
                 }
 
-                Fix32 backComp = FixVec2.Dot(sepForce, refDir);
-                Fix32 maxBack = -Fix32.FromMilli(450);
-                if (backComp < maxBack)
-                    sepForce = sepForce - refDir * (backComp - maxBack);
+                FixVec2 steerDir;
+                bool forwardBlocked = maxHeadBlock > Fix32.FromMilli(150) ||
+                    (bypassHoldTicks[selfId] > 0 && IsForwardBlockedByTankOrWall(t.Pos, refDir, selfR, Fix32.FromMilli(4400)));
 
-                Fix32 maxSepMag = Fix32.FromMilli(1050);
-                if (sepForce.LengthSqRaw() > (long)maxSepMag.Raw * maxSepMag.Raw)
-                    sepForce = sepForce.Normalized() * maxSepMag;
+                if (forwardBlocked)
+                {
+                    if (bypassHoldTicks[selfId] == 0 || bypassSide[selfId] == 0)
+                    {
+                        bypassSide[selfId] = ChooseClearBypassSide(selfId, t.Pos, refDir, selfR);
+                        bypassHoldTicks[selfId] = 24;
+                    }
+                    FixVec2 tang = bypassSide[selfId] >= 0
+                        ? new FixVec2(refDir.Z, -refDir.X)
+                        : new FixVec2(-refDir.Z, refDir.X);
+                    Fix32 wrapW = Fix32.Clamp(Fix32.Max(maxHeadBlock, Fix32.FromMilli(780)), Fix32.FromMilli(780), Fix32.One);
+                    FixVec2 wrapVec = refDir * (Fix32.One - wrapW) + tang * wrapW;
+                    if (maxHeadBlock >= Fix32.FromMilli(750))
+                        wrapVec = wrapVec + blockerAway * Fix32.FromMilli(400);
+                    wrapVec = wrapVec + sepForce * Fix32.FromMilli(250);
+                    steerDir = wrapVec.LengthSqRaw() > 0 ? wrapVec.Normalized() : tang;
+                }
+                else
+                {
+                    Fix32 backComp = FixVec2.Dot(sepForce, refDir);
+                    Fix32 maxBack = -Fix32.FromMilli(450);
+                    if (backComp < maxBack)
+                        sepForce = sepForce - refDir * (backComp - maxBack);
 
-                FixVec2 steer = refDir + sepForce;
-                FixVec2 steerDir = steer.LengthSqRaw() > 0 ? steer.Normalized() : refDir;
+                    Fix32 maxSepMag = Fix32.FromMilli(1050);
+                    if (sepForce.LengthSqRaw() > (long)maxSepMag.Raw * maxSepMag.Raw)
+                        sepForce = sepForce.Normalized() * maxSepMag;
+
+                    FixVec2 steer = refDir + sepForce;
+                    steerDir = steer.LengthSqRaw() > 0 ? steer.Normalized() : refDir;
+                }
 
                 Fix32 desiredSpeed = maxSpeed;
                 Fix32 distToSlot = FixVec2.Distance(t.Pos, t.AssignedGoalPos);
@@ -2857,8 +2985,12 @@ namespace Dwd.SimCore
 
                         bool isWreck = Tanks[j].Alive == 0;
                         bool bothTanks = Tanks[i].Kind == UnitKind.Tank && Tanks[j].Kind == UnitKind.Tank;
-                        Fix32 ri = Tanks[i].MountedBikeId >= 0 ? Fix32.FromMilli(1100) : GetUnitRadius(Tanks[i].Kind);
-                        Fix32 rj = isWreck ? Fix32.FromMilli(3800) : (Tanks[j].MountedBikeId >= 0 ? Fix32.FromMilli(1100) : GetUnitRadius(Tanks[j].Kind));
+                        Fix32 ri = bothTanks
+                            ? GetUnitRadius(Tanks[i].Kind)
+                            : (Tanks[i].Kind == UnitKind.Tank ? Fix32.FromMilli(2650) : (Tanks[i].MountedBikeId >= 0 ? Fix32.FromMilli(1100) : GetUnitRadius(Tanks[i].Kind)));
+                        Fix32 rj = bothTanks
+                            ? (isWreck ? Fix32.FromMilli(3800) : GetUnitRadius(Tanks[j].Kind))
+                            : (isWreck ? Fix32.FromMilli(3200) : (Tanks[j].Kind == UnitKind.Tank ? Fix32.FromMilli(2650) : (Tanks[j].MountedBikeId >= 0 ? Fix32.FromMilli(1100) : GetUnitRadius(Tanks[j].Kind))));
                         Fix32 pairMinDist = bothTanks
                             ? (isWreck ? wreckMinDist : minDist)
                             : (ri + rj);
@@ -3655,14 +3787,19 @@ namespace Dwd.SimCore
                 if (oscWindowTick[i] >= 8)
                 {
                     Fix32 netDisp = FixVec2.Distance(t.Pos, oscWindowAnchor[i]);
+                    Fix32 distToSlot = FixVec2.Distance(t.Pos, t.AssignedGoalPos);
+                    Fix32 distToOrder = FixVec2.Distance(t.Pos, t.OrderTargetPos);
                     bool isOscillating = oscReversalCount[i] >= 2 ||
                         (oscPathAccum[i] > Fix32.FromMilli(900) && (netDisp * 4) < oscPathAccum[i]);
+                    bool isPinned = !isOscillating &&
+                        t.Kind != UnitKind.Tank &&
+                        t.OrderType != OrderType.None &&
+                        calmHoldTicks[i] == 0 &&
+                        netDisp < Fix32.FromMilli(350) &&
+                        distToSlot > Fix32.FromInt(3);
 
-                    if (isOscillating && t.OrderType != OrderType.None && calmHoldTicks[i] == 0)
+                    if ((isOscillating || isPinned) && t.OrderType != OrderType.None && calmHoldTicks[i] == 0)
                     {
-                        Fix32 distToSlot = FixVec2.Distance(t.Pos, t.AssignedGoalPos);
-                        Fix32 distToOrder = FixVec2.Distance(t.Pos, t.OrderTargetPos);
-
                         if (t.MountedBikeId >= 0)
                         {
                             if (distToSlot <= Fix32.FromInt(12) || distToOrder <= Fix32.FromInt(14))
@@ -3670,6 +3807,15 @@ namespace Dwd.SimCore
                                 DismountBike(ref t);
                                 t.Vel = FixVec2.Zero;
                                 t.HullAngVel = Fix32.Zero;
+                                bikeIgnoreCooldown[i] = 60;
+                            }
+                            else if (isPinned)
+                            {
+                                FixVec2 toGoal = t.AssignedGoalPos - t.Pos;
+                                FixVec2 gDir = toGoal.LengthSqRaw() > 0 ? toGoal.Normalized() : FixVec2.FromDirAngle(t.HullAngle);
+                                sbyte bestSide = ChooseClearBypassSide(i, t.Pos, gDir, Fix32.FromMilli(1100));
+                                bypassSide[i] = (bypassSide[i] == bestSide) ? (sbyte)(-bypassSide[i]) : bestSide;
+                                bypassHoldTicks[i] = 36;
                             }
                             else
                             {
@@ -3691,6 +3837,14 @@ namespace Dwd.SimCore
                                 t.Arrived = 1;
                                 t.Vel = FixVec2.Zero;
                                 t.HullAngVel = Fix32.Zero;
+                            }
+                            else if (isPinned)
+                            {
+                                FixVec2 toGoal = t.AssignedGoalPos - t.Pos;
+                                FixVec2 gDir = toGoal.LengthSqRaw() > 0 ? toGoal.Normalized() : FixVec2.FromDirAngle(t.HullAngle);
+                                sbyte bestSide = ChooseClearBypassSide(i, t.Pos, gDir, GetUnitRadius(t.Kind));
+                                bypassSide[i] = (bypassSide[i] == bestSide) ? (sbyte)(-bypassSide[i]) : bestSide;
+                                bypassHoldTicks[i] = 36;
                             }
                             else
                             {
