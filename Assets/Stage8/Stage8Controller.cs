@@ -889,12 +889,8 @@ public class Stage8Controller : MonoBehaviour
                 || currentState != lastPlanarState
                 || Mathf.Abs(flash - lastPlanarLightning) > 0.01f;
             planarFrameCounter++;
-            if (moved)
-            {
-                if ((planarFrameCounter & 1) != 0)
-                    return;
-            }
-            else if ((planarFrameCounter & 3) != 0)
+            // Always update every frame while camera moves (prevents 1-frame-lag panning jitter); throttle to every 4th frame when stationary
+            if (!moved && (planarFrameCounter & 3) != 0)
             {
                 return;
             }
