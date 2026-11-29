@@ -1097,13 +1097,14 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         yield return new WaitForEndOfFrame();
         CaptureScreenPng(Path.Combine(outDir, "city_seed1_noon.png"));
 
-        // 2) Seed 104729 — Street-level close-up
+        // 2) Seed 104729 — Unobstructed Street-level Hero Close-up
+        stage8?.SetState("noon");
         if (camCtrl?.cam != null)
         {
-            Vector3 cp = c1 + new Vector3(-24f, 15.5f, -26f);
-            camCtrl.cam.transform.SetPositionAndRotation(cp, Quaternion.LookRotation((c1 + new Vector3(8f, 6.5f, 8f) - cp).normalized, Vector3.up));
-            camCtrl.cam.fieldOfView = 48f;
-            Shader.SetGlobalVector("_Stage8ActiveCamPos", cp);
+            var focusPt = FindHeroCityVantage(bootstrap.CityDistrict, out Vector3 heroCp);
+            camCtrl.cam.transform.SetPositionAndRotation(heroCp, Quaternion.LookRotation((focusPt - heroCp).normalized, Vector3.up));
+            camCtrl.cam.fieldOfView = 46f;
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", heroCp);
         }
         yield return null;
         yield return new WaitForEndOfFrame();
@@ -1184,6 +1185,53 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         Vector3 sum = Vector3.zero;
         for (int i = 0; i < d.Buildings.Count; i++) sum += d.Buildings[i].Center;
         return sum / d.Buildings.Count;
+    }
+
+    static Vector3 FindHeroCityVantage(Stage9FCityDistrict d, out Vector3 outCamPos)
+    {
+        Vector3 fallbackCenter = ComputeCityCenter(d);
+        outCamPos = fallbackCenter + new Vector3(-34f, 16f, -34f);
+        if (d == null || d.Buildings.Count == 0) return fallbackCenter + Vector3.up * 7f;
+
+        // Pick a richly detailed foreground cluster building (Kabuki/Kitsch/PipeWorks) and find an unobstructed vantage >= 14m clear of every footprint
+        var blds = d.Buildings;
+        int bestTarget = 0;
+        float bestScore = float.MinValue;
+        for (int i = 0; i < blds.Count; i++)
+        {
+            var b = blds[i];
+            float styleBonus = (b.Archetype == Stage9FCityDistrict.BuildingArchetype.KabukiNeonSlum || b.Archetype == Stage9FCityDistrict.BuildingArchetype.KitschMarketArcade) ? 12f : 0f;
+            float score = styleBonus - Vector2.Distance(new Vector2(b.Center.x, b.Center.z), new Vector2(fallbackCenter.x - 18f, fallbackCenter.z - 16f)) * 0.4f;
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestTarget = i;
+            }
+        }
+
+        Vector3 target = blds[bestTarget].Center + Vector3.up * 7.5f;
+        for (int step = 0; step < 24; step++)
+        {
+            float ang = (-135f + step * 15f) * Mathf.Deg2Rad;
+            for (float dist = 24f; dist <= 34f; dist += 4f)
+            {
+                Vector3 cand = new Vector3(target.x + Mathf.Cos(ang) * dist, blds[bestTarget].Center.y + 10.5f, target.z + Mathf.Sin(ang) * dist);
+                bool blocked = false;
+                for (int j = 0; j < blds.Count; j++)
+                {
+                    float dx = cand.x - blds[j].Center.x;
+                    float dz = cand.z - blds[j].Center.z;
+                    float clearR = Mathf.Max(blds[j].HalfW, blds[j].HalfD) + 9.0f;
+                    if (dx * dx + dz * dz < clearR * clearR) { blocked = true; break; }
+                }
+                if (!blocked)
+                {
+                    outCamPos = cand;
+                    return target;
+                }
+            }
+        }
+        return target;
     }
 
     static void PlaceTankShowcasePose(Stage9ARtsBootstrap.TankVisual tv, float x, float z, float simYawDeg)

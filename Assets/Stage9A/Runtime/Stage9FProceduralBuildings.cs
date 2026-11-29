@@ -5,26 +5,25 @@ using UnityEngine;
 using UnityEngine.Rendering;
 
 /// <summary>
-/// Stage 9F: Runtime shape-grammar procedural Low-Poly CYBERPUNK building & city district generator.
-/// Generates arbitrary numbers of richly detailed, cohesive cyberpunk megastructures:
-///   0. MegaArcology  — Tapered brutalist monolith, mechanical floor, diagonal exoskeleton, neon billboards
-///   1. NeonHabBlock  — Stacked cantilevered housing pods, steel catwalk balconies, riser pipes, shop awnings
-///   2. CorpSpire     — Chamfered glass curtain-wall tower, glowing crown ring, sky-deck pad, twin spires
-///   3. CyberRefinery — Armored industrial reactor hall, glowing coolant condensers, pipe bridges, exhaust stacks
-///   4. MarketBazaar  — Stepped neon street-market block, overhanging glowing canopies, rooftop holo-billboard
-///   5. DataCitadel   — Armored server fortress, vertical glowing status slits, heavy buttresses, radar dome
-/// Every building bakes into 1 static Mesh (1 Draw Call) and stamps its footprint into SimMapGrid.
+/// Stage 9F v3: Runtime Cyberpunk 2077 architectural generator (Entropism + Kitsch + Neo-Militarism).
+/// Features:
+///   - Asymmetrical compound massing (no symmetric wedding cakes)
+///   - Real CJK/EN neon signage atlas (32 dark-boxed neon signs on steel brackets)
+///   - Externalized infrastructure (multi-bend pipe forests with elbows/flanges, pressure tanks,
+///     corrugated rain awnings, catwalk balconies, facade catenary cables, AC clusters, louvers)
+///   - District-level overhead inter-building power cables, pipe bridges & street utility poles
+///   - 1 static Mesh per building + 1 shared DistrictConnections Mesh; full SimMapGrid footprint stamping.
 /// </summary>
 public sealed class Stage9FCityDistrict
 {
     public enum BuildingArchetype
     {
-        MegaArcology = 0,
-        NeonHabBlock = 1,
-        CorpSpire = 2,
-        CyberRefinery = 3,
-        MarketBazaar = 4,
-        DataCitadel = 5
+        EntropismPipeWorks = 0,
+        KabukiNeonSlum = 1,
+        MegabuildingHBlock = 2,
+        NeoMilitaristCitadel = 3,
+        KitschMarketArcade = 4,
+        BadlandsRelayTower = 5
     }
 
     public struct BuildingRecord
@@ -60,75 +59,118 @@ public sealed class Stage9FCityDistrict
         public bool Chance(float p) => NextF() < p;
     }
 
+    // MatCode constants matching Stage8F_Building.shader uv0.x
+    const float MatConcrete = 0f;
+    const float MatSteel = 1f;
+    const float MatCorrugated = 2f;
+    const float MatLouver = 3f;
+    const float MatWindow = 4f;
+    const float MatSignAtlas = 5f;
+
+    // EmCode constants matching Stage8F_Building.shader uv0.y
+    const float EmOff = 0f;
+    const float EmBeacon = 2f;
+    const float EmSignAtlas = 3f;
+    const float EmDirectNeon = 4f;
+
     sealed class FlatMeshBuilder
     {
-        readonly List<Vector3> verts = new List<Vector3>(4096);
-        readonly List<Vector3> norms = new List<Vector3>(4096);
-        readonly List<Color32> cols = new List<Color32>(4096);
-        readonly List<Vector4> uvs = new List<Vector4>(4096);
-        readonly List<int> tris = new List<int>(4096);
+        readonly List<Vector3> verts = new List<Vector3>(8192);
+        readonly List<Vector3> norms = new List<Vector3>(8192);
+        readonly List<Color32> cols = new List<Color32>(8192);
+        readonly List<Vector4> uvs = new List<Vector4>(8192);
+        readonly List<Vector2> uv1s = new List<Vector2>(8192);
+        readonly List<int> tris = new List<int>(8192);
 
         public int TriCount => tris.Count / 3;
 
         public void Clear()
         {
-            verts.Clear(); norms.Clear(); cols.Clear(); uvs.Clear(); tris.Clear();
+            verts.Clear(); norms.Clear(); cols.Clear(); uvs.Clear(); uv1s.Clear(); tris.Clear();
         }
 
-        public void AddQuad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color col, float winMask = 0f, float emCode = 0f, float metallic = 0f)
+        static Color32 PackColorAO(Color col, float ao)
+        {
+            Color32 c = col;
+            c.a = (byte)Mathf.Clamp(Mathf.RoundToInt(ao * 255f), 40, 255);
+            return c;
+        }
+
+        public void AddQuadEx(
+            Vector3 a, Vector3 b, Vector3 c, Vector3 d,
+            Color col,
+            float aoA, float aoB, float aoC, float aoD,
+            float matCode, float emCode, float metallic,
+            Vector2 uvA, Vector2 uvB, Vector2 uvC, Vector2 uvD)
         {
             Vector3 n = Vector3.Cross(b - a, c - a);
             if (n.sqrMagnitude < 1e-10f) return;
             n.Normalize();
-            Color32 c32 = col;
             int i = verts.Count;
             verts.Add(a); verts.Add(b); verts.Add(c); verts.Add(d);
             norms.Add(n); norms.Add(n); norms.Add(n); norms.Add(n);
-            cols.Add(c32); cols.Add(c32); cols.Add(c32); cols.Add(c32);
-            uvs.Add(new Vector4(winMask, emCode, a.y, metallic));
-            uvs.Add(new Vector4(winMask, emCode, b.y, metallic));
-            uvs.Add(new Vector4(winMask, emCode, c.y, metallic));
-            uvs.Add(new Vector4(winMask, emCode, d.y, metallic));
+            cols.Add(PackColorAO(col, aoA));
+            cols.Add(PackColorAO(col, aoB));
+            cols.Add(PackColorAO(col, aoC));
+            cols.Add(PackColorAO(col, aoD));
+            uvs.Add(new Vector4(matCode, emCode, a.y, metallic));
+            uvs.Add(new Vector4(matCode, emCode, b.y, metallic));
+            uvs.Add(new Vector4(matCode, emCode, c.y, metallic));
+            uvs.Add(new Vector4(matCode, emCode, d.y, metallic));
+            uv1s.Add(uvA); uv1s.Add(uvB); uv1s.Add(uvC); uv1s.Add(uvD);
             tris.Add(i); tris.Add(i + 1); tris.Add(i + 2);
             tris.Add(i); tris.Add(i + 2); tris.Add(i + 3);
         }
 
-        public void AddTri(Vector3 a, Vector3 b, Vector3 c, Color col, float winMask = 0f, float emCode = 0f, float metallic = 0f)
+        public void AddQuad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color col, float matCode = 0f, float emCode = 0f, float metallic = 0f, float ao = 0.92f)
+        {
+            AddQuadEx(a, b, c, d, col, ao, ao, ao, ao, matCode, emCode, metallic, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+        }
+
+        public void AddTri(Vector3 a, Vector3 b, Vector3 c, Color col, float matCode = 0f, float emCode = 0f, float metallic = 0f, float ao = 0.92f)
         {
             Vector3 n = Vector3.Cross(b - a, c - a);
             if (n.sqrMagnitude < 1e-10f) return;
             n.Normalize();
-            Color32 c32 = col;
+            Color32 c32 = PackColorAO(col, ao);
             int i = verts.Count;
             verts.Add(a); verts.Add(b); verts.Add(c);
             norms.Add(n); norms.Add(n); norms.Add(n);
             cols.Add(c32); cols.Add(c32); cols.Add(c32);
-            uvs.Add(new Vector4(winMask, emCode, a.y, metallic));
-            uvs.Add(new Vector4(winMask, emCode, b.y, metallic));
-            uvs.Add(new Vector4(winMask, emCode, c.y, metallic));
+            uvs.Add(new Vector4(matCode, emCode, a.y, metallic));
+            uvs.Add(new Vector4(matCode, emCode, b.y, metallic));
+            uvs.Add(new Vector4(matCode, emCode, c.y, metallic));
+            uv1s.Add(Vector2.zero); uv1s.Add(Vector2.zero); uv1s.Add(Vector2.zero);
             tris.Add(i); tris.Add(i + 1); tris.Add(i + 2);
         }
 
-        public void AddBox(Vector3 center, Vector3 size, Color col, float winMask = 0f, float emCode = 0f, float metallic = 0f, bool skipBottom = true)
+        public void AddBoxAO(Vector3 center, Vector3 size, Color col, float matCode = 0f, float emCode = 0f, float metallic = 0.2f, float aoTop = 0.98f, float aoBot = 0.56f, bool skipBottom = true)
         {
             float hx = size.x * 0.5f, hy = size.y * 0.5f, hz = size.z * 0.5f;
             float x0 = center.x - hx, x1 = center.x + hx;
             float y0 = center.y - hy, y1 = center.y + hy;
             float z0 = center.z - hz, z1 = center.z + hz;
 
-            AddQuad(new Vector3(x0, y1, z0), new Vector3(x0, y1, z1), new Vector3(x1, y1, z1), new Vector3(x1, y1, z0), col, winMask, emCode, metallic);
+            AddQuadEx(new Vector3(x0, y1, z0), new Vector3(x0, y1, z1), new Vector3(x1, y1, z1), new Vector3(x1, y1, z0),
+                col, aoTop, aoTop, aoTop, aoTop, matCode, emCode, metallic, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
             if (!skipBottom)
-                AddQuad(new Vector3(x0, y0, z1), new Vector3(x0, y0, z0), new Vector3(x1, y0, z0), new Vector3(x1, y0, z1), col, winMask, emCode, metallic);
-            AddQuad(new Vector3(x1, y0, z1), new Vector3(x1, y1, z1), new Vector3(x0, y1, z1), new Vector3(x0, y0, z1), col, winMask, emCode, metallic);
-            AddQuad(new Vector3(x0, y0, z0), new Vector3(x0, y1, z0), new Vector3(x1, y1, z0), new Vector3(x1, y0, z0), col, winMask, emCode, metallic);
-            AddQuad(new Vector3(x1, y0, z0), new Vector3(x1, y1, z0), new Vector3(x1, y1, z1), new Vector3(x1, y0, z1), col, winMask, emCode, metallic);
-            AddQuad(new Vector3(x0, y0, z1), new Vector3(x0, y1, z1), new Vector3(x0, y1, z0), new Vector3(x0, y0, z0), col, winMask, emCode, metallic);
+            {
+                float bAo = aoBot * 0.72f;
+                AddQuadEx(new Vector3(x0, y0, z1), new Vector3(x0, y0, z0), new Vector3(x1, y0, z0), new Vector3(x1, y0, z1),
+                    col, bAo, bAo, bAo, bAo, matCode, emCode, metallic, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+            }
+            // Side faces graded from aoBot (bottom) to aoTop (top)
+            AddQuadEx(new Vector3(x1, y0, z1), new Vector3(x1, y1, z1), new Vector3(x0, y1, z1), new Vector3(x0, y0, z1),
+                col, aoBot, aoTop, aoTop, aoBot, matCode, emCode, metallic, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+            AddQuadEx(new Vector3(x0, y0, z0), new Vector3(x0, y1, z0), new Vector3(x1, y1, z0), new Vector3(x1, y0, z0),
+                col, aoBot, aoTop, aoTop, aoBot, matCode, emCode, metallic, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+            AddQuadEx(new Vector3(x1, y0, z0), new Vector3(x1, y1, z0), new Vector3(x1, y1, z1), new Vector3(x1, y0, z1),
+                col, aoBot, aoTop, aoTop, aoBot, matCode, emCode, metallic, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+            AddQuadEx(new Vector3(x0, y0, z1), new Vector3(x0, y1, z1), new Vector3(x0, y1, z0), new Vector3(x0, y0, z0),
+                col, aoBot, aoTop, aoTop, aoBot, matCode, emCode, metallic, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
         }
 
-        /// <summary>
-        /// Adds a tapered frustum (brutalist / arcology sloped massing) from y0 to y1.
-        /// </summary>
-        public void AddFrustum(Vector3 baseCenter, float botW, float botD, float topW, float topD, float height, Color col, float metallic = 0.2f)
+        public void AddFrustum(Vector3 baseCenter, float botW, float botD, float topW, float topD, float height, Color col, float matCode = 0f, float metallic = 0.2f, float aoTop = 0.96f, float aoBot = 0.54f)
         {
             float y0 = baseCenter.y, y1 = baseCenter.y + height;
             float bx0 = baseCenter.x - botW * 0.5f, bx1 = baseCenter.x + botW * 0.5f;
@@ -136,22 +178,19 @@ public sealed class Stage9FCityDistrict
             float tx0 = baseCenter.x - topW * 0.5f, tx1 = baseCenter.x + topW * 0.5f;
             float tz0 = baseCenter.z - topD * 0.5f, tz1 = baseCenter.z + topD * 0.5f;
 
-            // Top
-            AddQuad(new Vector3(tx0, y1, tz0), new Vector3(tx0, y1, tz1), new Vector3(tx1, y1, tz1), new Vector3(tx1, y1, tz0), col, 0f, 0f, metallic);
-            // +Z
-            AddQuad(new Vector3(bx1, y0, bz1), new Vector3(tx1, y1, tz1), new Vector3(tx0, y1, tz1), new Vector3(bx0, y0, bz1), col, 0f, 0f, metallic);
-            // -Z
-            AddQuad(new Vector3(bx0, y0, bz0), new Vector3(tx0, y1, tz0), new Vector3(tx1, y1, tz0), new Vector3(bx1, y0, bz0), col, 0f, 0f, metallic);
-            // +X
-            AddQuad(new Vector3(bx1, y0, bz0), new Vector3(tx1, y1, tz0), new Vector3(tx1, y1, tz1), new Vector3(bx1, y0, bz1), col, 0f, 0f, metallic);
-            // -X
-            AddQuad(new Vector3(bx0, y0, bz1), new Vector3(tx0, y1, tz1), new Vector3(tx0, y1, tz0), new Vector3(bx0, y0, bz0), col, 0f, 0f, metallic);
+            AddQuadEx(new Vector3(tx0, y1, tz0), new Vector3(tx0, y1, tz1), new Vector3(tx1, y1, tz1), new Vector3(tx1, y1, tz0),
+                col, aoTop, aoTop, aoTop, aoTop, matCode, 0f, metallic, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+            AddQuadEx(new Vector3(bx1, y0, bz1), new Vector3(tx1, y1, tz1), new Vector3(tx0, y1, tz1), new Vector3(bx0, y0, bz1),
+                col, aoBot, aoTop, aoTop, aoBot, matCode, 0f, metallic, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+            AddQuadEx(new Vector3(bx0, y0, bz0), new Vector3(tx0, y1, tz0), new Vector3(tx1, y1, tz0), new Vector3(bx1, y0, bz0),
+                col, aoBot, aoTop, aoTop, aoBot, matCode, 0f, metallic, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+            AddQuadEx(new Vector3(bx1, y0, bz0), new Vector3(tx1, y1, tz0), new Vector3(tx1, y1, tz1), new Vector3(bx1, y0, bz1),
+                col, aoBot, aoTop, aoTop, aoBot, matCode, 0f, metallic, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+            AddQuadEx(new Vector3(bx0, y0, bz1), new Vector3(tx0, y1, tz1), new Vector3(tx0, y1, tz0), new Vector3(bx0, y0, bz0),
+                col, aoBot, aoTop, aoTop, aoBot, matCode, 0f, metallic, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
         }
 
-        /// <summary>
-        /// Adds an octagonal chamfered prism (signature cyberpunk corp-tower silhouette).
-        /// </summary>
-        public void AddChamferedBox(Vector3 baseCenter, float w, float d, float height, float chamfer, Color col, float winMask = 0f, float emCode = 0f, float metallic = 0.35f)
+        public void AddChamferedBox(Vector3 baseCenter, float w, float d, float height, float chamfer, Color col, float matCode = 1f, float emCode = 0f, float metallic = 0.4f, float aoTop = 0.96f, float aoBot = 0.60f)
         {
             float hx = w * 0.5f, hz = d * 0.5f;
             float c = Mathf.Min(chamfer, Mathf.Min(hx, hz) * 0.45f);
@@ -176,12 +215,12 @@ public sealed class Stage9FCityDistrict
                 Vector3 b1 = new Vector3(baseCenter.x + p1.x, y0, baseCenter.z + p1.y);
                 Vector3 t0 = new Vector3(baseCenter.x + p0.x, y1, baseCenter.z + p0.y);
                 Vector3 t1 = new Vector3(baseCenter.x + p1.x, y1, baseCenter.z + p1.y);
-                AddQuad(b0, t0, t1, b1, col, winMask, emCode, metallic);
-                AddTri(topC, t0, t1, col, winMask, emCode, metallic);
+                AddQuadEx(b0, t0, t1, b1, col, aoBot, aoTop, aoTop, aoBot, matCode, emCode, metallic, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+                AddTri(topC, t0, t1, col, matCode, emCode, metallic, aoTop);
             }
         }
 
-        public void AddCylinder(Vector3 baseCenter, float radiusBottom, float radiusTop, float height, int segs, Color col, float metallic = 0.45f, float emCode = 0f, bool capTop = true)
+        public void AddCylinder(Vector3 baseCenter, float radiusBottom, float radiusTop, float height, int segs, Color col, float matCode = 1f, float metallic = 0.55f, float emCode = 0f, bool capTop = true, float aoTop = 0.96f, float aoBot = 0.58f)
         {
             float y0 = baseCenter.y;
             float y1 = baseCenter.y + height;
@@ -196,19 +235,20 @@ public sealed class Stage9FCityDistrict
                 Vector3 b1 = new Vector3(baseCenter.x + c1 * radiusBottom, y0, baseCenter.z + s1 * radiusBottom);
                 Vector3 t0 = new Vector3(baseCenter.x + c0 * radiusTop, y1, baseCenter.z + s0 * radiusTop);
                 Vector3 t1 = new Vector3(baseCenter.x + c1 * radiusTop, y1, baseCenter.z + s1 * radiusTop);
-                AddQuad(b1, t1, t0, b0, col, 0f, emCode, metallic);
+                AddQuadEx(b1, t1, t0, b0, col, aoBot, aoTop, aoTop, aoBot, matCode, emCode, metallic, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
                 if (capTop && radiusTop > 0.01f)
-                    AddTri(topCenter, t1, t0, col, 0f, emCode, metallic);
+                    AddTri(topCenter, t1, t0, col, matCode, emCode, metallic, aoTop);
             }
         }
 
-        public void AddStrut(Vector3 p0, Vector3 p1, float radius, Color col, float metallic = 0.6f)
+        public void AddStrut(Vector3 p0, Vector3 p1, float radius, Color col, float metallic = 0.65f, float ao = 0.68f)
         {
             Vector3 d = p1 - p0;
             float len = d.magnitude;
             if (len < 1e-4f) return;
             Vector3 fwd = d / len;
-            Vector3 side = Vector3.Cross(fwd, Mathf.Abs(fwd.y) > 0.95f ? Vector3.right : Vector3.up).normalized * radius;
+            Vector3 refUp = Mathf.Abs(fwd.y) > 0.95f ? Vector3.right : Vector3.up;
+            Vector3 side = Vector3.Cross(fwd, refUp).normalized * radius;
             Vector3 up = Vector3.Cross(side, fwd).normalized * radius;
 
             Vector3[] r0 = { p0 + side + up, p0 - side + up, p0 - side - up, p0 + side - up };
@@ -216,17 +256,338 @@ public sealed class Stage9FCityDistrict
             for (int i = 0; i < 4; i++)
             {
                 int ni = (i + 1) % 4;
-                AddQuad(r0[i], r1[i], r1[ni], r0[ni], col, 0f, 0f, metallic);
+                AddQuad(r0[i], r1[i], r1[ni], r0[ni], col, MatSteel, EmOff, metallic, ao);
             }
         }
 
-        public void AddRecessedWindow(Vector3 wallCenter, Vector3 faceNormal, Vector3 rightDir, float winW, float winH, float recessDepth, Color frameCol, Color glassCol, float litSeed, bool addDivider = false)
+        public void AddTubeRing(Vector3 center, Vector3 tangent, float radius, int segs, Vector3[] outRing)
+        {
+            Vector3 refUp = Mathf.Abs(tangent.y) > 0.94f ? Vector3.right : Vector3.up;
+            Vector3 u = Vector3.Cross(tangent, refUp).normalized;
+            Vector3 v = Vector3.Cross(tangent, u).normalized;
+            for (int i = 0; i < segs; i++)
+            {
+                float a = (i / (float)segs) * Mathf.PI * 2f;
+                outRing[i] = center + (u * Mathf.Cos(a) + v * Mathf.Sin(a)) * radius;
+            }
+        }
+
+        /// <summary>
+        /// Continuous industrial pipe along arbitrary 3D waypoints with elbow rings & bolted flanges.
+        /// </summary>
+        public void AddPipePath(Vector3[] pts, float radius, int segs, Color col, Color flangeCol, float metallic = 0.68f, bool addFlanges = true)
+        {
+            if (pts == null || pts.Length < 2) return;
+            var ringA = new Vector3[segs];
+            var ringB = new Vector3[segs];
+            var rings = new Vector3[pts.Length][];
+
+            for (int p = 0; p < pts.Length; p++)
+            {
+                Vector3 dir;
+                if (p == 0) dir = (pts[1] - pts[0]).normalized;
+                else if (p == pts.Length - 1) dir = (pts[p] - pts[p - 1]).normalized;
+                else
+                {
+                    Vector3 d0 = (pts[p] - pts[p - 1]).normalized;
+                    Vector3 d1 = (pts[p + 1] - pts[p]).normalized;
+                    dir = (d0 + d1);
+                    dir = dir.sqrMagnitude > 1e-4f ? dir.normalized : d0;
+                }
+                rings[p] = new Vector3[segs];
+                AddTubeRing(pts[p], dir, radius, segs, rings[p]);
+            }
+
+            for (int p = 0; p < pts.Length - 1; p++)
+            {
+                for (int i = 0; i < segs; i++)
+                {
+                    int ni = (i + 1) % segs;
+                    AddQuad(rings[p][i], rings[p + 1][i], rings[p + 1][ni], rings[p][ni], col, MatSteel, EmOff, metallic, 0.72f);
+                }
+
+                // Mid-span bolted flanges every ~4m on long straight sections
+                if (addFlanges)
+                {
+                    float segLen = Vector3.Distance(pts[p], pts[p + 1]);
+                    if (segLen > 3.6f)
+                    {
+                        Vector3 d = (pts[p + 1] - pts[p]) / segLen;
+                        int flangeCount = Mathf.Min(3, Mathf.FloorToInt(segLen / 4.2f));
+                        for (int fc = 1; fc <= flangeCount; fc++)
+                        {
+                            float t = fc / (float)(flangeCount + 1);
+                            Vector3 fcPos = Vector3.Lerp(pts[p], pts[p + 1], t);
+                            AddTubeRing(fcPos - d * 0.08f, d, radius * 1.34f, segs, ringA);
+                            AddTubeRing(fcPos + d * 0.08f, d, radius * 1.34f, segs, ringB);
+                            for (int i = 0; i < segs; i++)
+                            {
+                                int ni = (i + 1) % segs;
+                                AddQuad(ringA[i], ringB[i], ringB[ni], ringA[ni], flangeCol, MatSteel, EmOff, 0.8f, 0.55f);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Elbow flange collars
+            if (addFlanges && pts.Length > 2)
+            {
+                for (int p = 1; p < pts.Length - 1; p++)
+                {
+                    Vector3 d = (pts[p] - pts[p - 1]).normalized;
+                    AddTubeRing(pts[p] - d * 0.10f, d, radius * 1.36f, segs, ringA);
+                    AddTubeRing(pts[p] + d * 0.10f, d, radius * 1.36f, segs, ringB);
+                    for (int i = 0; i < segs; i++)
+                    {
+                        int ni = (i + 1) % segs;
+                        AddQuad(ringA[i], ringB[i], ringB[ni], ringA[ni], flangeCol, MatSteel, EmOff, 0.8f, 0.55f);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// 3D parabolic sagging catenary power/data cable (3-sided prism, 36 tris per cable).
+        /// </summary>
+        public void AddCatenaryCable(Vector3 p0, Vector3 p1, float sag, float radius, int segs, Color col)
+        {
+            const int sides = 3;
+            Vector3[][] rings = new Vector3[segs + 1][];
+            for (int s = 0; s <= segs; s++)
+            {
+                float t = s / (float)segs;
+                Vector3 pos = Vector3.Lerp(p0, p1, t);
+                pos.y -= 4f * sag * t * (1f - t);
+
+                float tNext = Mathf.Min(1f, t + 0.05f);
+                float tPrev = Mathf.Max(0f, t - 0.05f);
+                Vector3 pPrev = Vector3.Lerp(p0, p1, tPrev); pPrev.y -= 4f * sag * tPrev * (1f - tPrev);
+                Vector3 pNext = Vector3.Lerp(p0, p1, tNext); pNext.y -= 4f * sag * tNext * (1f - tNext);
+                Vector3 dir = (pNext - pPrev);
+                dir = dir.sqrMagnitude > 1e-6f ? dir.normalized : Vector3.forward;
+
+                rings[s] = new Vector3[sides];
+                AddTubeRing(pos, dir, radius, sides, rings[s]);
+            }
+
+            for (int s = 0; s < segs; s++)
+            {
+                for (int i = 0; i < sides; i++)
+                {
+                    int ni = (i + 1) % sides;
+                    AddQuad(rings[s][i], rings[s + 1][i], rings[s + 1][ni], rings[s][ni], col, MatSteel, EmOff, 0.25f, 0.45f);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Dark-boxed real-typography Cyberpunk neon sign panel from Stage9F_CyberSigns.png atlas.
+        /// CRITICAL UV MATH: rightDir = Cross(faceNormal, Vector3.up).normalized ensures upright, non-mirrored CJK/EN text.
+        /// </summary>
+        public void AddSignPanel(
+            Vector3 center,
+            Vector3 faceNormal,
+            float width,
+            float height,
+            bool isVertical,
+            int atlasIdx,
+            Color frameSteel,
+            bool doubleSided,
+            bool withWallBrackets,
+            Vector3 wallDir)
+        {
+            Vector3 n = faceNormal.normalized;
+            Vector3 rightDir = Vector3.Cross(n, Vector3.up).normalized;
+            Vector3 up = Vector3.up;
+
+            // Compute exact cell UV rect in 2048x2048 atlas (Unity V=0 bottom, V=1 top)
+            atlasIdx = Mathf.Abs(atlasIdx) % 16;
+            float u0, u1, v0, v1;
+            const float padU = 0.002f;
+            const float padV = 0.002f;
+            if (isVertical)
+            {
+                int col = atlasIdx % 8;
+                int row = atlasIdx / 8; // 0 or 1 in top half (V = 0.5..1.0)
+                u0 = col / 8f + padU;
+                u1 = (col + 1) / 8f - padU;
+                v1 = 1f - row * 0.25f - padV;
+                v0 = v1 - 0.25f + padV * 2f;
+            }
+            else
+            {
+                int col = atlasIdx % 4;
+                int row = atlasIdx / 4; // 0..3 in bottom half (V = 0.0..0.5)
+                u0 = col / 4f + padU;
+                u1 = (col + 1) / 4f - padU;
+                v1 = 0.5f - row * 0.125f - padV;
+                v0 = v1 - 0.125f + padV * 2f;
+            }
+
+            float hw = width * 0.5f;
+            float hh = height * 0.5f;
+            float boxHalfDepth = 0.13f;
+
+            // Steel mounting brackets connecting signbox to wall
+            if (withWallBrackets)
+            {
+                Vector3 wNorm = wallDir.normalized;
+                float armLen = 0.72f;
+                AddStrut(center + up * (hh * 0.65f), center + up * (hh * 0.65f) + wNorm * armLen, 0.07f, frameSteel, 0.75f, 0.55f);
+                AddStrut(center - up * (hh * 0.65f), center - up * (hh * 0.65f) + wNorm * armLen, 0.07f, frameSteel, 0.75f, 0.55f);
+                // Diagonal brace strut
+                AddStrut(center - up * (hh * 0.25f), center + up * (hh * 0.45f) + wNorm * armLen, 0.055f, frameSteel, 0.75f, 0.55f);
+            }
+
+            // Dark metallic 3D sign housing box aligned to (rightDir, up, n)
+            Vector3 fBL = center + n * boxHalfDepth - rightDir * (hw + 0.06f) - up * (hh + 0.06f);
+            Vector3 fBR = center + n * boxHalfDepth + rightDir * (hw + 0.06f) - up * (hh + 0.06f);
+            Vector3 fTR = center + n * boxHalfDepth + rightDir * (hw + 0.06f) + up * (hh + 0.06f);
+            Vector3 fTL = center + n * boxHalfDepth - rightDir * (hw + 0.06f) + up * (hh + 0.06f);
+
+            Vector3 bBL = center - n * boxHalfDepth - rightDir * (hw + 0.06f) - up * (hh + 0.06f);
+            Vector3 bBR = center - n * boxHalfDepth + rightDir * (hw + 0.06f) - up * (hh + 0.06f);
+            Vector3 bTR = center - n * boxHalfDepth + rightDir * (hw + 0.06f) + up * (hh + 0.06f);
+            Vector3 bTL = center - n * boxHalfDepth - rightDir * (hw + 0.06f) + up * (hh + 0.06f);
+
+            // Top, Bottom, Left, Right frame rims + back cover
+            AddQuad(bTL, bTR, fTR, fTL, frameSteel, MatSteel, EmOff, 0.7f, 0.90f);
+            AddQuad(fBL, fBR, bBR, bBL, frameSteel, MatSteel, EmOff, 0.7f, 0.42f);
+            AddQuad(bBL, bTL, fTL, fBL, frameSteel, MatSteel, EmOff, 0.7f, 0.65f);
+            AddQuad(fBR, fTR, bTR, bBR, frameSteel, MatSteel, EmOff, 0.7f, 0.65f);
+            AddQuad(bBR, bTR, bTL, bBL, frameSteel, MatSteel, EmOff, 0.7f, 0.55f);
+            AddQuad(fBL, fTL, fTR, fBR, frameSteel, MatSteel, EmOff, 0.7f, 0.55f);
+
+            // Front glowing sign face
+            Vector3 pC = center + n * (boxHalfDepth + 0.018f);
+            Vector3 pBL = pC - rightDir * hw - up * hh;
+            Vector3 pTL = pC - rightDir * hw + up * hh;
+            Vector3 pTR = pC + rightDir * hw + up * hh;
+            Vector3 pBR = pC + rightDir * hw - up * hh;
+            AddQuadEx(pBL, pTL, pTR, pBR, Color.white, 1f, 1f, 1f, 1f, MatSignAtlas, EmSignAtlas, 0f,
+                new Vector2(u0, v0), new Vector2(u0, v1), new Vector2(u1, v1), new Vector2(u1, v0));
+
+            // Back glowing sign face (for projecting blade signs, flipped rightDir so both sides read left-to-right!)
+            if (doubleSided)
+            {
+                Vector3 bn = -n;
+                Vector3 br = -rightDir;
+                Vector3 qC = center + bn * (boxHalfDepth + 0.018f);
+                Vector3 qBL = qC - br * hw - up * hh;
+                Vector3 qTL = qC - br * hw + up * hh;
+                Vector3 qTR = qC + br * hw + up * hh;
+                Vector3 qBR = qC + br * hw - up * hh;
+                AddQuadEx(qBL, qTL, qTR, qBR, Color.white, 1f, 1f, 1f, 1f, MatSignAtlas, EmSignAtlas, 0f,
+                    new Vector2(u0, v0), new Vector2(u0, v1), new Vector2(u1, v1), new Vector2(u1, v0));
+            }
+        }
+
+        /// <summary>
+        /// Sloped corrugated sheet-metal street awning with steel underside beams and wall tie-rods.
+        /// </summary>
+        public void AddSlopedAwning(Vector3 wallTopPos, Vector3 faceNormal, float width, float depth, float drop, Color corrCol, Color steelCol)
+        {
+            Vector3 n = faceNormal.normalized;
+            Vector3 r = Vector3.Cross(n, Vector3.up).normalized;
+            float hw = width * 0.5f;
+            float thick = 0.11f;
+
+            Vector3 inL = wallTopPos - r * hw;
+            Vector3 inR = wallTopPos + r * hw;
+            Vector3 outL = wallTopPos + n * depth - Vector3.up * drop - r * hw;
+            Vector3 outR = wallTopPos + n * depth - Vector3.up * drop + r * hw;
+
+            Vector3 bInL = inL - Vector3.up * thick;
+            Vector3 bInR = inR - Vector3.up * thick;
+            Vector3 bOutL = outL - Vector3.up * thick;
+            Vector3 bOutR = outR - Vector3.up * thick;
+
+            // Corrugated top sheet + shadowed underside
+            AddQuadEx(inL, inR, outR, outL, corrCol, 0.90f, 0.90f, 0.95f, 0.95f, MatCorrugated, EmOff, 0.45f, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+            AddQuadEx(bOutL, bOutR, bInR, bInL, steelCol, 0.45f, 0.45f, 0.32f, 0.32f, MatSteel, EmOff, 0.6f, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+            // Front fascia lip
+            AddQuad(bOutL, outL, outR, bOutR, steelCol, MatSteel, EmOff, 0.65f, 0.72f);
+            // Side fascia caps
+            AddQuad(bInL, inL, outL, bOutL, steelCol, MatSteel, EmOff, 0.65f, 0.68f);
+            AddQuad(bOutR, outR, inR, bInR, steelCol, MatSteel, EmOff, 0.65f, 0.68f);
+
+            // Diagonal steel tension tie-rods anchored up to facade
+            int ties = width > 5.0f ? 3 : 2;
+            for (int i = 0; i < ties; i++)
+            {
+                float x = (ties == 1) ? 0f : Mathf.Lerp(-hw * 0.78f, hw * 0.78f, i / (float)(ties - 1));
+                Vector3 aOut = wallTopPos + r * x + n * (depth * 0.85f) - Vector3.up * (drop * 0.85f);
+                Vector3 aWall = wallTopPos + r * x + Vector3.up * 1.35f;
+                AddStrut(aOut, aWall, 0.045f, steelCol, 0.75f, 0.65f);
+            }
+        }
+
+        /// <summary>
+        /// Exterior steel catwalk balcony with underside I-beam brackets & guardrails.
+        /// </summary>
+        public void AddCatwalkBalcony(Vector3 wallPos, Vector3 faceNormal, float width, float depth, Color steelCol, Color accentCol)
+        {
+            Vector3 n = faceNormal.normalized;
+            Vector3 r = Vector3.Cross(n, Vector3.up).normalized;
+            Vector3 deckCenter = wallPos + n * (depth * 0.5f);
+            Vector3 deckSize = new Vector3(
+                Mathf.Abs(r.x) * width + Mathf.Abs(n.x) * depth,
+                0.20f,
+                Mathf.Abs(r.z) * width + Mathf.Abs(n.z) * depth);
+            AddBoxAO(deckCenter, deckSize, steelCol, MatSteel, EmOff, 0.7f, 0.90f, 0.36f, skipBottom: false);
+
+            // Underside angled steel brackets
+            float hw = width * 0.5f;
+            int brackets = width > 5.2f ? 3 : 2;
+            for (int i = 0; i < brackets; i++)
+            {
+                float x = Mathf.Lerp(-hw * 0.8f, hw * 0.8f, i / (float)(brackets - 1));
+                AddStrut(wallPos + r * x - Vector3.up * 1.1f, wallPos + r * x + n * (depth * 0.9f) - Vector3.up * 0.1f, 0.075f, steelCol, 0.7f, 0.45f);
+            }
+
+            // Railing posts + top/mid rails along front & sides
+            float railH = 0.98f;
+            int posts = Mathf.Max(3, Mathf.FloorToInt(width / 1.8f) + 1);
+            for (int i = 0; i < posts; i++)
+            {
+                float x = Mathf.Lerp(-hw + 0.08f, hw - 0.08f, i / (float)(posts - 1));
+                Vector3 pBase = wallPos + r * x + n * (depth - 0.08f);
+                AddStrut(pBase, pBase + Vector3.up * railH, 0.042f, steelCol, 0.7f, 0.75f);
+            }
+            Vector3 fL = wallPos - r * (hw - 0.08f) + n * (depth - 0.08f);
+            Vector3 fR = wallPos + r * (hw - 0.08f) + n * (depth - 0.08f);
+            Vector3 bL = wallPos - r * (hw - 0.08f);
+            Vector3 bR = wallPos + r * (hw - 0.08f);
+            // Front rails
+            AddStrut(fL + Vector3.up * railH, fR + Vector3.up * railH, 0.045f, accentCol, 0.6f, 0.85f);
+            AddStrut(fL + Vector3.up * (railH * 0.52f), fR + Vector3.up * (railH * 0.52f), 0.032f, steelCol, 0.7f, 0.75f);
+            // Side rails
+            AddStrut(bL + Vector3.up * railH, fL + Vector3.up * railH, 0.045f, accentCol, 0.6f, 0.85f);
+            AddStrut(bR + Vector3.up * railH, fR + Vector3.up * railH, 0.045f, accentCol, 0.6f, 0.85f);
+        }
+
+        /// <summary>
+        /// Recessed armored slit window with slanted metal rain-hood and optional AC unit beneath.
+        /// </summary>
+        public void AddSlitWindowWithHood(
+            Vector3 wallCenter,
+            Vector3 faceNormal,
+            Vector3 rightDir,
+            float winW,
+            float winH,
+            Color frameCol,
+            Color glassCol,
+            float litSeed,
+            bool addRainHood,
+            bool addACBelow,
+            Color acCol)
         {
             Vector3 up = Vector3.up;
             float hw = winW * 0.5f, hh = winH * 0.5f;
-            float ft = 0.10f;
-            Vector3 cIn = wallCenter + faceNormal * 0.045f;
-            Vector3 cOut = wallCenter + faceNormal * (0.045f + Mathf.Max(0.12f, recessDepth));
+            float ft = 0.09f;
+            Vector3 cIn = wallCenter + faceNormal * 0.04f;
+            Vector3 cOut = wallCenter + faceNormal * 0.22f;
 
             Vector3 oBL = cOut - rightDir * (hw + ft) - up * (hh + ft);
             Vector3 oBR = cOut + rightDir * (hw + ft) - up * (hh + ft);
@@ -243,24 +604,51 @@ public sealed class Stage9FCityDistrict
             Vector3 iTR = cIn + rightDir * hw + up * hh;
             Vector3 iTL = cIn - rightDir * hw + up * hh;
 
-            AddQuad(iBL, iTL, iTR, iBR, glassCol, 1.0f, litSeed, 0.25f);
-            AddQuad(fTL, iTL, iTR, fTR, frameCol, 0f, 0f, 0.35f);
-            AddQuad(iBL, fBL, fBR, iBR, frameCol, 0f, 0f, 0.35f);
-            AddQuad(fBL, fTL, iTL, iBL, frameCol, 0f, 0f, 0.35f);
-            AddQuad(iBR, iTR, fTR, fBR, frameCol, 0f, 0f, 0.35f);
+            AddQuad(iBL, iTL, iTR, iBR, glassCol, MatWindow, litSeed, 0.25f, 0.92f);
+            // Deeply shadowed inner jambs (crevice AO!)
+            AddQuadEx(fTL, iTL, iTR, fTR, frameCol, 0.65f, 0.30f, 0.30f, 0.65f, MatSteel, EmOff, 0.45f, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+            AddQuadEx(iBL, fBL, fBR, iBR, frameCol, 0.35f, 0.72f, 0.72f, 0.35f, MatSteel, EmOff, 0.45f, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+            AddQuadEx(fBL, fTL, iTL, iBL, frameCol, 0.65f, 0.65f, 0.32f, 0.32f, MatSteel, EmOff, 0.45f, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+            AddQuadEx(iBR, iTR, fTR, fBR, frameCol, 0.32f, 0.32f, 0.65f, 0.65f, MatSteel, EmOff, 0.45f, Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
 
-            AddQuad(oTL, fTL, fTR, oTR, frameCol, 0f, 0f, 0.35f);
-            AddQuad(fBL, oBL, oBR, fBR, frameCol, 0f, 0f, 0.35f);
-            AddQuad(oBL, oTL, fTL, fBL, frameCol, 0f, 0f, 0.35f);
-            AddQuad(fBR, fTR, oTR, oBR, frameCol, 0f, 0f, 0.35f);
+            AddQuad(oTL, fTL, fTR, oTR, frameCol, MatSteel, EmOff, 0.5f, 0.85f);
+            AddQuad(fBL, oBL, oBR, fBR, frameCol, MatSteel, EmOff, 0.5f, 0.55f);
+            AddQuad(oBL, oTL, fTL, fBL, frameCol, MatSteel, EmOff, 0.5f, 0.72f);
+            AddQuad(fBR, fTR, oTR, oBR, frameCol, MatSteel, EmOff, 0.5f, 0.72f);
 
-            if (addDivider)
+            // Slanted metal sun/acid-rain visor hood over window
+            if (addRainHood)
             {
-                Vector3 mulSize = new Vector3(
-                    Mathf.Abs(rightDir.x) * 0.09f + Mathf.Abs(faceNormal.x) * 0.14f,
-                    winH,
-                    Mathf.Abs(rightDir.z) * 0.09f + Mathf.Abs(faceNormal.z) * 0.14f);
-                AddBox(wallCenter + faceNormal * 0.11f, mulSize, frameCol, 0f, 0f, 0.45f);
+                Vector3 hInL = cOut - rightDir * (hw + 0.14f) + up * (hh + 0.16f);
+                Vector3 hInR = cOut + rightDir * (hw + 0.14f) + up * (hh + 0.16f);
+                Vector3 hOutL = hInL + faceNormal * 0.46f - up * 0.16f;
+                Vector3 hOutR = hInR + faceNormal * 0.46f - up * 0.16f;
+                AddQuad(hInL, hInR, hOutR, hOutL, frameCol, MatCorrugated, EmOff, 0.5f, 0.90f);
+                AddQuad(hOutL, hOutR, hInR, hInL, frameCol, MatSteel, EmOff, 0.5f, 0.35f);
+            }
+
+            if (addACBelow)
+            {
+                Vector3 acPos = wallCenter + faceNormal * 0.30f + rightDir * (hw * 0.45f) - up * (hh + 0.44f);
+                Vector3 acSize = new Vector3(
+                    Mathf.Abs(rightDir.x) * 0.76f + Mathf.Abs(faceNormal.x) * 0.46f,
+                    0.50f,
+                    Mathf.Abs(rightDir.z) * 0.76f + Mathf.Abs(faceNormal.z) * 0.46f);
+                AddBoxAO(acPos, acSize, acCol, MatLouver, EmOff, 0.45f, 0.88f, 0.42f, skipBottom: false);
+            }
+        }
+
+        public void AddExteriorLadder(Vector3 wallPos, Vector3 faceNormal, float height, Color steelCol)
+        {
+            Vector3 n = faceNormal.normalized;
+            Vector3 r = Vector3.Cross(n, Vector3.up).normalized;
+            Vector3 cL = wallPos + n * 0.24f - r * 0.24f;
+            Vector3 cR = wallPos + n * 0.24f + r * 0.24f;
+            AddStrut(cL, cL + Vector3.up * height, 0.036f, steelCol, 0.75f, 0.70f);
+            AddStrut(cR, cR + Vector3.up * height, 0.036f, steelCol, 0.75f, 0.70f);
+            for (float y = 0.45f; y < height - 0.15f; y += 0.55f)
+            {
+                AddStrut(cL + Vector3.up * y, cR + Vector3.up * y, 0.025f, steelCol, 0.75f, 0.70f);
             }
         }
 
@@ -272,52 +660,61 @@ public sealed class Stage9FCityDistrict
             m.SetNormals(norms);
             m.SetColors(cols);
             m.SetUVs(0, uvs);
+            m.SetUVs(1, uv1s);
             m.SetTriangles(tris, 0, true);
             m.RecalculateBounds();
             return m;
         }
     }
 
-    // Blade Runner 2049 / Desert Cyberpunk monolithic color palettes (linear PBR calibrated)
+    // Calibrated Moody Linear PBR Palettes matching Night City / J's Reference Image
     static readonly Color[] HullPalettes =
     {
-        new Color(0.14f, 0.16f, 0.19f), // dark gunmetal concrete
-        new Color(0.19f, 0.21f, 0.24f), // charcoal alloy
-        new Color(0.24f, 0.22f, 0.20f), // dark brutalist basalt
-        new Color(0.16f, 0.21f, 0.24f), // deep cyber slate-blue
-        new Color(0.28f, 0.24f, 0.20f), // weathered desert monolith
-        new Color(0.22f, 0.18f, 0.18f), // oxidized dark iron
+        new Color(0.11f, 0.13f, 0.16f), // dark blue-charcoal concrete
+        new Color(0.14f, 0.15f, 0.17f), // weathered gunmetal concrete
+        new Color(0.12f, 0.15f, 0.18f), // deep industrial slate
+        new Color(0.17f, 0.17f, 0.16f), // brutalist damp concrete
+        new Color(0.16f, 0.13f, 0.12f), // oxidized dark iron concrete
+        new Color(0.08f, 0.09f, 0.11f), // obsidian corpo composite
     };
 
-    static readonly Color[] TrimPalettes =
+    static readonly Color[] SteelTrimPalettes =
     {
-        new Color(0.09f, 0.10f, 0.12f), // obsidian exoskeleton steel
-        new Color(0.32f, 0.35f, 0.38f), // brushed titanium rib
-        new Color(0.46f, 0.24f, 0.12f), // industrial hazard rust-orange
-        new Color(0.18f, 0.26f, 0.28f), // dark cyber teal armor
+        new Color(0.07f, 0.08f, 0.09f), // dark oil-stained iron
+        new Color(0.20f, 0.22f, 0.25f), // weathered titanium steel
+        new Color(0.26f, 0.14f, 0.09f), // rusted corrugated iron
+        new Color(0.11f, 0.18f, 0.20f), // oxidized industrial teal
     };
 
     static readonly Color[] AccentPalettes =
     {
-        new Color(0.58f, 0.26f, 0.08f), // warning amber stripe
-        new Color(0.14f, 0.42f, 0.48f), // corp cyan panel
-        new Color(0.48f, 0.14f, 0.24f), // syndicate crimson
-        new Color(0.36f, 0.40f, 0.44f), // chrome alloy band
+        new Color(0.42f, 0.21f, 0.07f), // hazard rust-amber
+        new Color(0.34f, 0.09f, 0.12f), // syndicate dark crimson
+        new Color(0.28f, 0.17f, 0.11f), // weathered industrial copper
+        new Color(0.15f, 0.30f, 0.34f), // dark cyber teal plate
     };
 
-    // Emissive codes matching Stage8F_Building.shader: 3=cyan, 4=magenta, 5=amber, 6=acid-teal
-    static readonly float[] NeonCodes = { 3.0f, 4.0f, 5.0f, 6.0f };
-    static readonly Color[] NeonColors =
+    static readonly Color[] DirectNeonColors =
     {
-        new Color(0.10f, 0.85f, 1.00f),
-        new Color(1.00f, 0.16f, 0.62f),
-        new Color(1.00f, 0.58f, 0.10f),
-        new Color(0.14f, 0.95f, 0.56f),
+        new Color(0.08f, 0.86f, 1.00f), // electric cyan
+        new Color(1.00f, 0.14f, 0.62f), // hot magenta
+        new Color(1.00f, 0.55f, 0.08f), // cyber amber
+        new Color(0.14f, 0.96f, 0.56f), // acid mint green
     };
+
+    // Atlas indices grouped by district tone (matching Stage9F_CyberSigns.png)
+    static readonly int[] VertMarketSigns = { 0, 1, 2, 4, 5, 6, 9, 10, 11, 14, 15 };
+    static readonly int[] VertIndSigns = { 3, 6, 7, 8, 12, 13 };
+    static readonly int[] HorizMarketSigns = { 0, 1, 2, 3, 4, 8, 11, 12, 13, 15 };
+    static readonly int[] HorizIndSigns = { 5, 6, 7, 9, 13, 14 };
+    static readonly int[] HorizCorpoSigns = { 4, 5, 7, 9, 10, 14 };
 
     readonly List<BuildingRecord> buildings = new List<BuildingRecord>(256);
     readonly FlatMeshBuilder builder = new FlatMeshBuilder();
+    readonly FlatMeshBuilder districtConnBuilder = new FlatMeshBuilder();
     GameObject districtRoot;
+    GameObject connectionsGo;
+    Mesh connectionsMesh;
     Material sharedMaterial;
 
     public bool IsActive => buildings.Count > 0;
@@ -334,6 +731,15 @@ public sealed class Stage9FCityDistrict
             ?? Shader.Find("Stage8F/Building")
             ?? Shader.Find("Universal Render Pipeline/Lit");
         sharedMaterial = new Material(sh) { name = "Mat_Stage8F_Building_Cyberpunk", enableInstancing = true };
+
+        Texture2D signTex = Resources.Load<Texture2D>("Stage9F_CyberSigns");
+        if (signTex != null)
+        {
+            signTex.anisoLevel = 8;
+            signTex.filterMode = FilterMode.Trilinear;
+            signTex.wrapMode = TextureWrapMode.Clamp;
+            sharedMaterial.SetTexture("_SignAtlas", signTex);
+        }
         return sharedMaterial;
     }
 
@@ -345,6 +751,18 @@ public sealed class Stage9FCityDistrict
             if (buildings[i].Go != null) UnityEngine.Object.Destroy(buildings[i].Go);
         }
         buildings.Clear();
+
+        if (connectionsMesh != null)
+        {
+            UnityEngine.Object.Destroy(connectionsMesh);
+            connectionsMesh = null;
+        }
+        if (connectionsGo != null)
+        {
+            UnityEngine.Object.Destroy(connectionsGo);
+            connectionsGo = null;
+        }
+
         TotalTriangles = 0;
 
         if (grid != null && cleanGridSnapshot != null && cleanGridSnapshot.Length == grid.StaticFlags.Length)
@@ -374,26 +792,26 @@ public sealed class Stage9FCityDistrict
         var mat = GetOrCreateMaterial();
         var rng = new DetRng(seed);
 
-        float blockPitchX = targetCount <= 40 ? 27f : (targetCount <= 100 ? 23f : 20f);
-        float blockPitchZ = targetCount <= 40 ? 27f : (targetCount <= 100 ? 23f : 20f);
+        // Tighter urban clustering (matches dense streetscapes while preserving paved roads & alleys)
+        float blockPitch = targetCount <= 40 ? 22.0f : (targetCount <= 100 ? 19.5f : 17.5f);
         float avenueEvery = 3f;
 
         var candidates = new List<(Vector2 pos, float maxW, float maxD, float yaw, float distScore)>(512);
-        Vector2 cityCenter = new Vector2(28f + rng.Range(-10f, 10f), -68f + rng.Range(-8f, 8f));
+        Vector2 cityCenter = new Vector2(28f + rng.Range(-8f, 8f), -68f + rng.Range(-6f, 6f));
         float gridAngleDeg = rng.Range(-14f, 14f);
         float rad = gridAngleDeg * Mathf.Deg2Rad;
         Vector2 axX = new Vector2(Mathf.Cos(rad), Mathf.Sin(rad));
         Vector2 axZ = new Vector2(-axX.y, axX.x);
 
-        int halfSpan = targetCount <= 40 ? 5 : (targetCount <= 100 ? 7 : 10);
+        int halfSpan = targetCount <= 40 ? 6 : (targetCount <= 100 ? 8 : 11);
         for (int gz = -halfSpan; gz <= halfSpan; gz++)
         {
             for (int gx = -halfSpan; gx <= halfSpan; gx++)
             {
-                float aveOffX = Mathf.Floor(gx / avenueEvery) * 7.5f;
-                float aveOffZ = Mathf.Floor(gz / avenueEvery) * 7.5f;
-                float lx = gx * blockPitchX + aveOffX + rng.Range(-2.0f, 2.0f);
-                float lz = gz * blockPitchZ + aveOffZ + rng.Range(-2.0f, 2.0f);
+                float aveOffX = Mathf.Floor(gx / avenueEvery) * 8.5f;
+                float aveOffZ = Mathf.Floor(gz / avenueEvery) * 8.5f;
+                float lx = gx * blockPitch + aveOffX + rng.Range(-1.8f, 1.8f);
+                float lz = gz * blockPitch + aveOffZ + rng.Range(-1.8f, 1.8f);
                 Vector2 wp = cityCenter + axX * lx + axZ * lz;
 
                 if (wp.x < -135f || wp.x > 135f || wp.y < -148f || wp.y > 95f) continue;
@@ -425,7 +843,7 @@ public sealed class Stage9FCityDistrict
                 {
                     for (int rz = -1; rz <= 1 && !hitsRoad; rz++)
                     {
-                        Stage9ARtsBootstrap.SampleGroundSurface(wp.x + rx * 7.5f, wp.y + rz * 7.5f, out _, out _, out bool isRoad);
+                        Stage9ARtsBootstrap.SampleGroundSurface(wp.x + rx * 6.8f, wp.y + rz * 6.8f, out _, out _, out bool isRoad);
                         if (isRoad) hitsRoad = true;
                     }
                 }
@@ -436,10 +854,10 @@ public sealed class Stage9FCityDistrict
                 float yZ = sampleTerrainY(wp.x, wp.y + 5f);
                 if (Mathf.Abs(yX - y0) > 2.4f || Mathf.Abs(yZ - y0) > 2.4f) continue;
 
-                float maxW = Mathf.Clamp(blockPitchX - 10.5f, 8.0f, 15.5f);
-                float maxD = Mathf.Clamp(blockPitchZ - 10.5f, 8.0f, 15.5f);
+                float maxW = Mathf.Clamp(blockPitch - 6.8f, 8.2f, 14.8f);
+                float maxD = Mathf.Clamp(blockPitch - 6.8f, 8.2f, 14.8f);
                 float yaw = gridAngleDeg + rng.RangeInt(0, 4) * 90f;
-                float dist = Vector2.Distance(wp, cityCenter) + rng.Range(0f, 16f);
+                float dist = Vector2.Distance(wp, cityCenter) + rng.Range(0f, 14f);
                 candidates.Add((wp, maxW, maxD, yaw, dist));
             }
         }
@@ -454,7 +872,7 @@ public sealed class Stage9FCityDistrict
             for (int j = 0; j < buildings.Count; j++)
             {
                 var eb = buildings[j];
-                float minDist = Mathf.Max(cand.maxW, cand.maxD) * 0.55f + Mathf.Max(eb.HalfW, eb.HalfD) + 4.2f;
+                float minDist = Mathf.Max(cand.maxW, cand.maxD) * 0.52f + Mathf.Max(eb.HalfW, eb.HalfD) + 2.0f;
                 float dx = cand.pos.x - eb.Center.x;
                 float dz = cand.pos.y - eb.Center.z;
                 if (dx * dx + dz * dz < minDist * minDist)
@@ -475,6 +893,9 @@ public sealed class Stage9FCityDistrict
             if (grid != null) StampBuildingToGrid(grid, rec);
             placed++;
         }
+
+        // Build district-level inter-building catenary cables, overhead pipe bridges, and street utility poles
+        BuildDistrictConnections(ref rng, sampleTerrainY, mat);
     }
 
     static BuildingArchetype PickArchetype(ref DetRng rng, float normDist)
@@ -482,19 +903,19 @@ public sealed class Stage9FCityDistrict
         float r = rng.NextF();
         if (normDist < 0.45f)
         {
-            if (r < 0.24f) return BuildingArchetype.MegaArcology;
-            if (r < 0.48f) return BuildingArchetype.CorpSpire;
-            if (r < 0.72f) return BuildingArchetype.NeonHabBlock;
-            if (r < 0.88f) return BuildingArchetype.MarketBazaar;
-            return BuildingArchetype.DataCitadel;
+            if (r < 0.24f) return BuildingArchetype.KabukiNeonSlum;
+            if (r < 0.46f) return BuildingArchetype.MegabuildingHBlock;
+            if (r < 0.66f) return BuildingArchetype.KitschMarketArcade;
+            if (r < 0.84f) return BuildingArchetype.NeoMilitaristCitadel;
+            return BuildingArchetype.EntropismPipeWorks;
         }
         else
         {
-            if (r < 0.24f) return BuildingArchetype.CyberRefinery;
-            if (r < 0.46f) return BuildingArchetype.NeonHabBlock;
-            if (r < 0.66f) return BuildingArchetype.MarketBazaar;
-            if (r < 0.84f) return BuildingArchetype.DataCitadel;
-            return BuildingArchetype.MegaArcology;
+            if (r < 0.25f) return BuildingArchetype.EntropismPipeWorks;
+            if (r < 0.48f) return BuildingArchetype.KabukiNeonSlum;
+            if (r < 0.68f) return BuildingArchetype.KitschMarketArcade;
+            if (r < 0.85f) return BuildingArchetype.BadlandsRelayTower;
+            return BuildingArchetype.MegabuildingHBlock;
         }
     }
 
@@ -512,44 +933,47 @@ public sealed class Stage9FCityDistrict
         var rng = new DetRng(seed);
         builder.Clear();
 
-        Color hullCol = TintColor(HullPalettes[rng.RangeInt(0, HullPalettes.Length)], ref rng, 0.03f);
-        Color trimCol = TintColor(TrimPalettes[rng.RangeInt(0, TrimPalettes.Length)], ref rng, 0.03f);
-        Color accentCol = TintColor(AccentPalettes[rng.RangeInt(0, AccentPalettes.Length)], ref rng, 0.04f);
-        Color glassCol = Color.Lerp(new Color(0.03f, 0.06f, 0.11f), new Color(0.06f, 0.10f, 0.14f), rng.NextF());
-        Color darkSteel = new Color(0.11f, 0.12f, 0.14f);
+        Color hullCol = TintColor(HullPalettes[rng.RangeInt(0, HullPalettes.Length)], ref rng, 0.025f);
+        Color steelCol = TintColor(SteelTrimPalettes[rng.RangeInt(0, SteelTrimPalettes.Length)], ref rng, 0.025f);
+        Color accentCol = TintColor(AccentPalettes[rng.RangeInt(0, AccentPalettes.Length)], ref rng, 0.03f);
+        Color darkSteel = new Color(0.065f, 0.072f, 0.082f);
+        Color cableCol = new Color(0.04f, 0.042f, 0.052f);
+        Color glassCol = Color.Lerp(new Color(0.02f, 0.04f, 0.07f), new Color(0.04f, 0.06f, 0.09f), rng.NextF());
+        Color corrCol = TintColor(new Color(0.18f, 0.14f, 0.12f), ref rng, 0.05f);
 
-        int neonIdx = rng.RangeInt(0, NeonCodes.Length);
-        int neonIdx2 = (neonIdx + rng.RangeInt(1, NeonCodes.Length)) % NeonCodes.Length;
-        float neonA = NeonCodes[neonIdx], neonB = NeonCodes[neonIdx2];
-        Color neonColA = NeonColors[neonIdx], neonColB = NeonColors[neonIdx2];
+        Color neonColA = DirectNeonColors[rng.RangeInt(0, DirectNeonColors.Length)];
+        Color neonColB = DirectNeonColors[rng.RangeInt(0, DirectNeonColors.Length)];
 
-        float w = Mathf.Clamp(rng.Range(maxW * 0.72f, maxW * 0.98f), 7.2f, maxW);
-        float d = Mathf.Clamp(rng.Range(maxD * 0.72f, maxD * 0.98f), 7.2f, maxD);
-        float skirt = 2.2f;
+        float w = Mathf.Clamp(rng.Range(maxW * 0.72f, maxW * 0.96f), 7.4f, maxW);
+        float d = Mathf.Clamp(rng.Range(maxD * 0.72f, maxD * 0.96f), 7.4f, maxD);
+        float skirt = 2.4f;
         float totalH = 12f;
         int floors = 4;
 
         switch (arch)
         {
-            case BuildingArchetype.MegaArcology:
-                BuildMegaArcology(ref rng, w, d, skirt, hullCol, trimCol, accentCol, glassCol, darkSteel, neonA, neonColA, neonB, neonColB, out floors, out totalH);
+            case BuildingArchetype.EntropismPipeWorks:
+                BuildEntropismPipeWorks(ref rng, w, d, skirt, hullCol, steelCol, accentCol, darkSteel, cableCol, glassCol, corrCol, neonColA, out floors, out totalH);
                 break;
-            case BuildingArchetype.NeonHabBlock:
-                BuildNeonHabBlock(ref rng, w, d, skirt, hullCol, trimCol, accentCol, glassCol, darkSteel, neonA, neonColA, neonB, neonColB, out floors, out totalH);
+            case BuildingArchetype.KabukiNeonSlum:
+                BuildKabukiNeonSlum(ref rng, w, d, skirt, hullCol, steelCol, accentCol, darkSteel, cableCol, glassCol, corrCol, neonColA, neonColB, out floors, out totalH);
                 break;
-            case BuildingArchetype.CorpSpire:
-                BuildCorpSpire(ref rng, w, d, skirt, hullCol, trimCol, accentCol, glassCol, darkSteel, neonA, neonColA, neonB, neonColB, out floors, out totalH);
+            case BuildingArchetype.MegabuildingHBlock:
+                BuildMegabuildingHBlock(ref rng, w, d, skirt, hullCol, steelCol, accentCol, darkSteel, cableCol, glassCol, corrCol, neonColA, neonColB, out floors, out totalH);
                 break;
-            case BuildingArchetype.CyberRefinery:
-                BuildCyberRefinery(ref rng, w, d, skirt, hullCol, trimCol, accentCol, glassCol, darkSteel, neonA, neonColA, out floors, out totalH);
+            case BuildingArchetype.NeoMilitaristCitadel:
+                BuildNeoMilitaristCitadel(ref rng, w, d, skirt, darkSteel, steelCol, accentCol, glassCol, neonColA, out floors, out totalH);
                 break;
-            case BuildingArchetype.MarketBazaar:
-                BuildMarketBazaar(ref rng, w, d, skirt, hullCol, trimCol, accentCol, glassCol, darkSteel, neonA, neonColA, neonB, neonColB, out floors, out totalH);
+            case BuildingArchetype.KitschMarketArcade:
+                BuildKitschMarketArcade(ref rng, w, d, skirt, hullCol, steelCol, accentCol, darkSteel, cableCol, glassCol, corrCol, neonColA, neonColB, out floors, out totalH);
                 break;
             default:
-                BuildDataCitadel(ref rng, w, d, skirt, hullCol, trimCol, accentCol, darkSteel, neonA, neonColA, neonB, neonColB, out floors, out totalH);
+                BuildBadlandsRelayTower(ref rng, w, d, skirt, hullCol, steelCol, accentCol, darkSteel, cableCol, glassCol, corrCol, neonColA, out floors, out totalH);
                 break;
         }
+
+        // Ground concrete street-curb plinth skirt around footprint base
+        builder.AddBoxAO(new Vector3(0f, -skirt * 0.5f + 0.16f, 0f), new Vector3(w + 0.9f, skirt + 0.32f, d + 0.9f), darkSteel, MatConcrete, EmOff, 0.1f, 0.72f, 0.42f);
 
         float yC = sampleTerrainY(xz.x, xz.y);
         float y0 = sampleTerrainY(xz.x - w * 0.4f, xz.y - d * 0.4f);
@@ -591,457 +1015,699 @@ public sealed class Stage9FCityDistrict
     }
 
     // -------------------------------------------------------------------------
-    // 1) MegaArcology: Tapered brutalist monolith + recessed mech floor + exo-bracing + giant vertical neon fins
+    // 1) EntropismPipeWorks: Asymmetric concrete reactor core + 8–14 staggered bent pipe forest + side tanks + catwalks
     // -------------------------------------------------------------------------
-    void BuildMegaArcology(ref DetRng rng, float w, float d, float skirt, Color hullCol, Color trimCol, Color accentCol, Color glassCol, Color darkSteel, float neonA, Color neonColA, float neonB, Color neonColB, out int floors, out float totalH)
+    void BuildEntropismPipeWorks(ref DetRng rng, float w, float d, float skirt, Color hullCol, Color steelCol, Color accentCol, Color darkSteel, Color cableCol, Color glassCol, Color corrCol, Color neonA, out int floors, out float totalH)
     {
-        int lowFloors = rng.RangeInt(3, 5);
-        int topFloors = rng.RangeInt(3, 6);
-        floors = lowFloors + topFloors + 1;
-        float floorH = 3.0f;
+        floors = 3;
+        float hallW = w * 0.62f, hallD = d * 0.78f;
+        float hallH = rng.Range(8.5f, 12.0f);
+        float hx = -w * 0.12f;
 
-        // Heavy sloped brutalist podium base
-        float podH = 4.2f;
-        builder.AddFrustum(new Vector3(0f, -skirt, 0f), w * 1.06f, d * 1.06f, w * 0.94f, d * 0.94f, podH + skirt, trimCol, 0.25f);
-        AddStreetArcade(ref rng, w * 0.94f, d * 0.94f, podH, darkSteel, accentCol, neonA, neonColA);
+        // Asymmetric primary brutalist hall + louvered vent lower skirt
+        builder.AddBoxAO(new Vector3(hx, (hallH - skirt) * 0.5f, 0f), new Vector3(hallW, hallH + skirt, hallD), hullCol, MatConcrete, EmOff, 0.25f, 0.96f, 0.52f);
+        builder.AddBoxAO(new Vector3(hx, 2.0f, 0f), new Vector3(hallW + 0.22f, 2.4f, hallD + 0.22f), darkSteel, MatLouver, EmOff, 0.55f, 0.85f, 0.45f);
 
-        // Lower tier with floor-slab ledges & corner exoskeleton columns
-        float lowW = w * 0.88f, lowD = d * 0.88f;
-        float lowH = lowFloors * floorH;
-        float lowY = podH;
-        builder.AddBox(new Vector3(0f, lowY + lowH * 0.5f, 0f), new Vector3(lowW, lowH, lowD), hullCol, 0f, 0f, 0.2f);
-        AddFloorLedgesAndCorners(Vector3.zero, lowW, lowD, lowY, floorH, lowFloors, darkSteel, accentCol);
-        PopulateCyberWindows(ref rng, Vector3.zero, lowW, lowD, lowY, floorH, lowFloors, darkSteel, glassCol, neonA, neonColA, hasACBoxes: true);
+        // Offset stepped industrial annex on +X/-Z corner
+        float axW = w * 0.36f, axD = d * 0.52f, axH = hallH * 0.62f;
+        float axX = hx + hallW * 0.5f + axW * 0.42f;
+        float axZ = -d * 0.14f;
+        builder.AddBoxAO(new Vector3(axX, (axH - skirt) * 0.5f, axZ), new Vector3(axW, axH + skirt, axD), steelCol, MatSteel, EmOff, 0.55f, 0.92f, 0.50f);
 
-        // Recessed mechanical/ventilation floor with glowing neon strip ring
-        float mechY = lowY + lowH;
-        float mechH = 2.4f;
-        builder.AddBox(new Vector3(0f, mechY + mechH * 0.5f, 0f), new Vector3(lowW * 0.78f, mechH, lowD * 0.78f), darkSteel, 0f, 0f, 0.6f);
-        AddNeonBeltRing(Vector3.zero, lowW * 0.82f, lowD * 0.82f, mechY + mechH * 0.5f, 0.28f, neonA, neonColA);
-        // Diagonal steel exoskeleton X-braces across mechanical floor
-        for (int s = -1; s <= 1; s += 2)
+        // Heavy exterior vertical steel ribs
+        for (int i = 0; i < 3; i++)
         {
-            float zf = s * lowD * 0.44f;
-            builder.AddStrut(new Vector3(-lowW * 0.42f, mechY, zf), new Vector3(0f, mechY + mechH, zf), 0.20f, trimCol, 0.65f);
-            builder.AddStrut(new Vector3( lowW * 0.42f, mechY, zf), new Vector3(0f, mechY + mechH, zf), 0.20f, trimCol, 0.65f);
+            float rz = -hallD * 0.34f + i * hallD * 0.34f;
+            builder.AddBoxAO(new Vector3(hx, hallH * 0.5f, rz), new Vector3(hallW + 0.52f, hallH * 0.96f, 0.42f), darkSteel, MatSteel, EmOff, 0.7f, 0.94f, 0.48f);
         }
 
-        // Upper stepped & chamfered monolith tier
-        float upY = mechY + mechH;
-        float upW = lowW * rng.Range(0.72f, 0.84f), upD = lowD * rng.Range(0.72f, 0.84f);
-        float upH = topFloors * floorH;
-        builder.AddBox(new Vector3(0f, upY + upH * 0.5f, 0f), new Vector3(upW, upH, upD), hullCol, 0f, 0f, 0.28f);
-        AddFloorLedgesAndCorners(Vector3.zero, upW, upD, upY, floorH, topFloors, darkSteel, accentCol);
-        PopulateCyberWindows(ref rng, Vector3.zero, upW, upD, upY, floorH, topFloors, darkSteel, glassCol, neonB, neonColB, hasACBoxes: false);
-
-        // Sloped cyberpunk crown cap
-        float crownY = upY + upH;
-        float crownH = rng.Range(2.4f, 4.0f);
-        builder.AddFrustum(new Vector3(0f, crownY, 0f), upW + 0.4f, upD + 0.4f, upW * 0.65f, upD * 0.65f, crownH, trimCol, 0.45f);
-        AddNeonBeltRing(Vector3.zero, upW * 0.72f, upD * 0.72f, crownY + crownH - 0.35f, 0.26f, neonB, neonColB);
-
-        // Giant vertical hanging cyberpunk neon signboard fin on 2 faces
-        AddVerticalNeonSign(new Vector3(lowW * 0.5f + 0.55f, lowY + lowH * 0.65f, rng.Range(-lowD * 0.25f, lowD * 0.25f)), Vector3.right, 1.15f, lowH * 0.75f, darkSteel, neonA, neonColA);
-        AddVerticalNeonSign(new Vector3(rng.Range(-upW * 0.25f, upW * 0.25f), upY + upH * 0.55f, upD * 0.5f + 0.55f), Vector3.forward, 1.05f, upH * 0.65f, darkSteel, neonB, neonColB);
-
-        // Exterior riser conduit bundle
-        AddExteriorPipeBundle(new Vector3(-lowW * 0.5f - 0.22f, 0f, 0f), lowY + lowH, darkSteel, accentCol);
-
-        // Rooftop communications array & HVAC deck
-        totalH = crownY + crownH;
-        AddCyberRooftopCluster(ref rng, new Vector3(0f, totalH, 0f), upW * 0.58f, upD * 0.58f, darkSteel, trimCol, accentCol, neonA, neonColA, includeSpire: true, includeHoloBillboard: rng.Chance(0.6f));
-    }
-
-    // -------------------------------------------------------------------------
-    // 2) NeonHabBlock: Stacked modular cantilevered pods + steel catwalk balconies + dense pipes & awnings
-    // -------------------------------------------------------------------------
-    void BuildNeonHabBlock(ref DetRng rng, float w, float d, float skirt, Color hullCol, Color trimCol, Color accentCol, Color glassCol, Color darkSteel, float neonA, Color neonColA, float neonB, Color neonColB, out int floors, out float totalH)
-    {
-        floors = rng.RangeInt(4, 7);
-        float floorH = 2.9f;
-        float groundH = 3.8f;
-        totalH = groundH + (floors - 1) * floorH;
-
-        float coreW = w * 0.80f, coreD = d * 0.78f;
-        // Ground shopfront plinth + overhanging glowing street awning
-        builder.AddBox(new Vector3(0f, (groundH - skirt) * 0.5f, 0f), new Vector3(coreW + 0.6f, groundH + skirt, coreD + 0.6f), trimCol, 0f, 0f, 0.25f);
-        AddStreetArcade(ref rng, coreW + 0.6f, coreD + 0.6f, groundH, darkSteel, accentCol, neonA, neonColA);
-
-        // Core structural shaft
-        builder.AddBox(new Vector3(0f, groundH + (totalH - groundH) * 0.5f, 0f), new Vector3(coreW, totalH - groundH, coreD), hullCol, 0f, 0f, 0.22f);
-        AddFloorLedgesAndCorners(Vector3.zero, coreW, coreD, groundH, floorH, floors - 1, darkSteel, accentCol);
-        PopulateCyberWindows(ref rng, Vector3.zero, coreW, coreD, groundH, floorH, floors - 1, darkSteel, glassCol, neonA, neonColA, hasACBoxes: true);
-
-        // 3–5 Protruding cantilevered modular residential pods (signature Kowloon / Cyberpunk silhouette!)
-        int podCnt = rng.RangeInt(3, 6);
-        for (int p = 0; p < podCnt; p++)
+        // Dense forest of 9–14 staggered-height bent industrial pipes rising above roof with elbows & flanges
+        int pipeCount = rng.RangeInt(9, 14);
+        totalH = hallH + 2.0f;
+        for (int p = 0; p < pipeCount; p++)
         {
-            int pf = rng.RangeInt(0, floors - 1);
-            float py = groundH + pf * floorH + floorH * 0.5f;
-            int side = p % 4;
-            float pw = rng.Range(2.8f, 4.4f);
-            float pd = rng.Range(1.4f, 2.3f);
-            float ph = floorH * rng.Range(0.84f, 0.94f);
-            Vector3 pc;
-            Vector3 pSize;
-            Vector3 faceN, rightD;
-            if (side == 0) { pc = new Vector3(rng.Range(-coreW * 0.25f, coreW * 0.25f), py, coreD * 0.5f + pd * 0.45f); pSize = new Vector3(pw, ph, pd); faceN = Vector3.forward; rightD = Vector3.left; }
-            else if (side == 1) { pc = new Vector3(rng.Range(-coreW * 0.25f, coreW * 0.25f), py, -coreD * 0.5f - pd * 0.45f); pSize = new Vector3(pw, ph, pd); faceN = Vector3.back; rightD = Vector3.right; }
-            else if (side == 2) { pc = new Vector3(coreW * 0.5f + pd * 0.45f, py, rng.Range(-coreD * 0.25f, coreD * 0.25f)); pSize = new Vector3(pd, ph, pw); faceN = Vector3.right; rightD = Vector3.forward; }
-            else { pc = new Vector3(-coreW * 0.5f - pd * 0.45f, py, rng.Range(-coreD * 0.25f, coreD * 0.25f)); pSize = new Vector3(pd, ph, pw); faceN = Vector3.left; rightD = Vector3.back; }
+            float px = hx + rng.Range(-hallW * 0.44f, hallW * 0.44f);
+            float pz = rng.Range(-hallD * 0.44f, hallD * 0.44f);
+            float pr = rng.Range(0.22f, 0.58f);
+            float topY = hallH + rng.Range(2.2f, 8.8f);
+            totalH = Mathf.Max(totalH, topY);
+            Color pCol = (p % 3 == 0) ? accentCol : ((p % 2 == 0) ? steelCol : darkSteel);
 
-            Color podCol = (p % 2 == 0) ? trimCol : accentCol;
-            builder.AddBox(pc, pSize, podCol, 0f, 0f, 0.35f, skipBottom: false);
-            // Underside steel support struts
-            builder.AddBox(pc - Vector3.up * (ph * 0.5f + 0.12f), new Vector3(pSize.x * 0.85f, 0.24f, pSize.z * 0.85f), darkSteel, 0f, 0f, 0.6f, skipBottom: false);
-            // Wide horizontal window on cantilevered pod
-            float lit = rng.Chance(0.65f) ? rng.Range(0.18f, 0.96f) : 0f;
-            builder.AddRecessedWindow(pc + faceN * (pd * 0.5f), faceN, rightD, pw * 0.72f, ph * 0.52f, 0.16f, darkSteel, glassCol, lit, addDivider: true);
-        }
-
-        // Exterior catwalk balcony railings + hanging neon signs + vertical riser pipes
-        AddVerticalNeonSign(new Vector3(coreW * 0.5f + 0.65f, groundH + 4.5f, coreD * 0.25f), Vector3.right, 0.95f, 6.2f, darkSteel, neonB, neonColB);
-        AddExteriorPipeBundle(new Vector3(-coreW * 0.5f - 0.25f, 0f, -coreD * 0.25f), totalH, darkSteel, accentCol);
-        AddExteriorPipeBundle(new Vector3(coreW * 0.25f, 0f, -coreD * 0.5f - 0.25f), totalH * 0.85f, darkSteel, trimCol);
-
-        // Roof parapet + crowded hab rooftop (water tank, AC farm, billboard, dish)
-        builder.AddBox(new Vector3(0f, totalH + 0.35f, 0f), new Vector3(coreW + 0.45f, 0.70f, coreD + 0.45f), darkSteel, 0f, 0f, 0.45f);
-        AddCyberRooftopCluster(ref rng, new Vector3(0f, totalH + 0.35f, 0f), coreW * 0.82f, coreD * 0.82f, darkSteel, trimCol, accentCol, neonA, neonColA, includeSpire: rng.Chance(0.5f), includeHoloBillboard: true);
-    }
-
-    // -------------------------------------------------------------------------
-    // 3) CorpSpire: Octagonal chamfered glass curtain-wall tower + glowing crown ring + sky-deck + twin spires
-    // -------------------------------------------------------------------------
-    void BuildCorpSpire(ref DetRng rng, float w, float d, float skirt, Color hullCol, Color trimCol, Color accentCol, Color glassCol, Color darkSteel, float neonA, Color neonColA, float neonB, Color neonColB, out int floors, out float totalH)
-    {
-        floors = rng.RangeInt(6, 10);
-        float floorH = 3.2f;
-        float podH = 4.6f;
-        float tw = w * 0.76f, td = d * 0.76f;
-        float towerH = floors * floorH;
-        totalH = podH + towerH;
-
-        // Chamfered armored podium base
-        builder.AddChamferedBox(new Vector3(0f, -skirt, 0f), w * 0.98f, d * 0.98f, podH + skirt, 1.8f, trimCol, 0f, 0f, 0.45f);
-        AddNeonBeltRing(Vector3.zero, w * 0.92f, d * 0.92f, podH - 0.25f, 0.28f, neonA, neonColA);
-        AddStreetArcade(ref rng, w * 0.90f, d * 0.90f, podH, darkSteel, accentCol, neonA, neonColA);
-
-        // Main chamfered dark-glass & metal tower shaft (alternating spandrel bands + recessed glass floors)
-        float curY = podH;
-        for (int f = 0; f < floors; f++)
-        {
-            float shrink = (f >= floors - 2) ? 0.84f : 1.0f;
-            float fw = tw * shrink, fd = td * shrink;
-            // Dark structural floor spandrel
-            builder.AddChamferedBox(new Vector3(0f, curY, 0f), fw + 0.30f, fd + 0.30f, 0.72f, 1.3f, darkSteel, 0f, 0f, 0.65f);
-            // Curtain-wall glass band (recessed slightly inside spandrel)
-            float litSeed = rng.Chance(0.62f) ? rng.Range(0.20f, 0.95f) : 0f;
-            builder.AddChamferedBox(new Vector3(0f, curY + 0.72f, 0f), fw - 0.12f, fd - 0.12f, floorH - 0.72f, 1.2f, glassCol, 1.0f, litSeed, 0.35f);
-            // Vertical structural mullion fins on all 4 cardinal sides
-            for (int m = -1; m <= 1; m++)
+            // Half the pipes bend cleanly across the roof or drop down the outer facade
+            if (p % 2 == 0)
             {
-                float offX = m * fw * 0.24f;
-                float offZ = m * fd * 0.24f;
-                builder.AddBox(new Vector3(offX, curY + floorH * 0.5f,  fd * 0.5f + 0.04f), new Vector3(0.26f, floorH, 0.28f), hullCol, 0f, 0f, 0.55f);
-                builder.AddBox(new Vector3(offX, curY + floorH * 0.5f, -fd * 0.5f - 0.04f), new Vector3(0.26f, floorH, 0.28f), hullCol, 0f, 0f, 0.55f);
-                builder.AddBox(new Vector3( fw * 0.5f + 0.04f, curY + floorH * 0.5f, offZ), new Vector3(0.28f, floorH, 0.26f), hullCol, 0f, 0f, 0.55f);
-                builder.AddBox(new Vector3(-fw * 0.5f - 0.04f, curY + floorH * 0.5f, offZ), new Vector3(0.28f, floorH, 0.26f), hullCol, 0f, 0f, 0.55f);
+                float bendDir = (p % 4 == 0) ? 1f : -1f;
+                builder.AddPipePath(new[]
+                {
+                    new Vector3(px, 0.2f, pz),
+                    new Vector3(px, topY - 1.2f, pz),
+                    new Vector3(px + bendDir * 1.4f, topY, pz),
+                    new Vector3(px + bendDir * 2.6f, topY, pz)
+                }, pr, 6, pCol, darkSteel);
             }
-            curY += floorH;
+            else
+            {
+                builder.AddPipePath(new[]
+                {
+                    new Vector3(px, 0.2f, pz),
+                    new Vector3(px, topY, pz)
+                }, pr, 6, pCol, darkSteel);
+                if (topY > hallH + 6.5f)
+                    builder.AddBoxAO(new Vector3(px, topY + 0.2f, pz), new Vector3(0.26f, 0.26f, 0.26f), new Color(1f, 0.14f, 0.10f), MatSteel, EmBeacon, 0f, 1f, 1f);
+            }
         }
 
-        // Cantilevered mid-tower AV landing pad / sky-deck with glowing edge trim!
-        float padY = podH + (floors / 2) * floorH;
-        float padSide = rng.Chance(0.5f) ? 1f : -1f;
-        builder.AddBox(new Vector3(padSide * (tw * 0.5f + 1.8f), padY, 0f), new Vector3(3.8f, 0.45f, 4.4f), darkSteel, 0f, 0f, 0.65f, skipBottom: false);
-        builder.AddBox(new Vector3(padSide * (tw * 0.5f + 3.65f), padY, 0f), new Vector3(0.18f, 0.28f, 4.4f), neonColB, 1f, neonB, 0f);
-        builder.AddStrut(new Vector3(padSide * tw * 0.45f, padY - 2.6f, -1.5f), new Vector3(padSide * (tw * 0.5f + 3.2f), padY - 0.2f, -1.5f), 0.16f, trimCol, 0.7f);
-        builder.AddStrut(new Vector3(padSide * tw * 0.45f, padY - 2.6f,  1.5f), new Vector3(padSide * (tw * 0.5f + 3.2f), padY - 0.2f,  1.5f), 0.16f, trimCol, 0.7f);
-
-        // Glowing cyberpunk crown ring + twin corporate spires
-        float cw = tw * 0.84f, cd = td * 0.84f;
-        builder.AddChamferedBox(new Vector3(0f, totalH, 0f), cw + 0.5f, cd + 0.5f, 1.4f, 1.1f, darkSteel, 0f, 0f, 0.7f);
-        AddNeonBeltRing(Vector3.zero, cw + 0.62f, cd + 0.62f, totalH + 0.7f, 0.34f, neonA, neonColA);
-        AddCyberRooftopCluster(ref rng, new Vector3(0f, totalH + 1.4f, 0f), cw * 0.72f, cd * 0.72f, darkSteel, trimCol, accentCol, neonB, neonColB, includeSpire: true, includeHoloBillboard: false);
-    }
-
-    // -------------------------------------------------------------------------
-    // 4) CyberRefinery: Armored reactor hall + glowing coolant condensers + pipe bridges + exhaust stacks
-    // -------------------------------------------------------------------------
-    void BuildCyberRefinery(ref DetRng rng, float w, float d, float skirt, Color hullCol, Color trimCol, Color accentCol, Color glassCol, Color darkSteel, float neonA, Color neonColA, out int floors, out float totalH)
-    {
-        floors = 2;
-        float hallH = rng.Range(6.8f, 9.2f);
-        float hallW = w * 0.64f, hallD = d * 0.86f;
-        float hx = -w * 0.14f;
-        totalH = hallH + 4f;
-
-        // Sloped armored reactor hall
-        builder.AddFrustum(new Vector3(hx, -skirt, 0f), hallW + 0.8f, hallD + 0.8f, hallW * 0.88f, hallD * 0.92f, hallH + skirt, hullCol, 0.42f);
-        // Heavy exterior armored ribs
-        int ribs = 4;
-        for (int i = 0; i < ribs; i++)
-        {
-            float rz = -hallD * 0.38f + (i / (float)(ribs - 1)) * hallD * 0.76f;
-            builder.AddBox(new Vector3(hx, hallH * 0.52f, rz), new Vector3(hallW + 0.65f, hallH * 0.95f, 0.55f), darkSteel, 0f, 0f, 0.65f);
-            // Glowing vertical coolant slits between ribs
-            if (i < ribs - 1)
-                builder.AddBox(new Vector3(hx - hallW * 0.49f, hallH * 0.55f, rz + hallD * 0.12f), new Vector3(0.22f, hallH * 0.48f, 0.28f), neonColA, 1f, neonA, 0f);
-        }
-
-        // Twin glowing plasma/coolant condenser silos beside reactor hall
-        float siloX = hx + hallW * 0.5f + w * 0.18f;
-        float siloR = Mathf.Min(1.9f, w * 0.15f);
+        // 2 side-mounted horizontal/vertical pressure tanks with pipe bridges
+        float tankX = hx - hallW * 0.5f - 1.05f;
         for (int k = -1; k <= 1; k += 2)
         {
-            float sz = k * hallD * 0.24f;
-            float sh = hallH + rng.Range(1.5f, 3.8f);
-            builder.AddCylinder(new Vector3(siloX, -skirt, sz), siloR, siloR, sh + skirt, 10, trimCol, 0.6f);
-            // Glowing mid-tank energy ring
-            builder.AddCylinder(new Vector3(siloX, sh * 0.62f, sz), siloR + 0.08f, siloR + 0.08f, 0.45f, 10, neonColA, 0f, neonA, capTop: false);
-            builder.AddCylinder(new Vector3(siloX, sh, sz), siloR * 0.95f, siloR * 0.45f, 1.1f, 10, darkSteel, 0.65f);
-            // Overhead armored pipe bridge to hall
-            builder.AddBox(new Vector3((hx + hallW * 0.4f + siloX) * 0.5f, hallH * 0.78f, sz), new Vector3(siloX - hx - hallW * 0.35f, 0.75f, 0.75f), accentCol, 0f, 0f, 0.55f);
+            float tz = k * hallD * 0.22f;
+            float th = hallH * rng.Range(0.68f, 0.90f);
+            builder.AddCylinder(new Vector3(tankX, 0f, tz), 0.92f, 0.92f, th, 8, steelCol, MatSteel, 0.65f);
+            builder.AddCylinder(new Vector3(tankX, th, tz), 0.92f, 0.35f, 0.75f, 8, darkSteel, MatSteel, 0.7f);
+            builder.AddPipePath(new[]
+            {
+                new Vector3(tankX, th * 0.82f, tz),
+                new Vector3(hx - hallW * 0.4f, th * 0.82f, tz)
+            }, 0.26f, 6, accentCol, darkSteel);
         }
 
-        // Tall twin exhaust stacks with hazard bands & red beacons
-        for (int k = 0; k < 2; k++)
-        {
-            float sx = hx + (k == 0 ? -hallW * 0.22f : hallW * 0.18f);
-            float sz = -hallD * 0.28f;
-            float sh = hallH + rng.Range(5.5f, 9.5f);
-            builder.AddCylinder(new Vector3(sx, hallH - 0.5f, sz), 0.85f, 0.58f, sh - hallH + 0.5f, 8, darkSteel, 0.6f);
-            builder.AddCylinder(new Vector3(sx, sh - 1.2f, sz), 0.68f, 0.68f, 0.45f, 8, accentCol, 0.4f, 0f, capTop: false);
-            builder.AddBox(new Vector3(sx + 0.55f, sh + 0.2f, sz), new Vector3(0.28f, 0.28f, 0.28f), new Color(1f, 0.15f, 0.1f), 1f, 2.0f, 0f);
-            totalH = Mathf.Max(totalH, sh);
-        }
+        // Wrapping catwalk balcony & exterior ladder
+        builder.AddCatwalkBalcony(new Vector3(hx, 4.4f, hallD * 0.5f), Vector3.forward, hallW * 0.85f, 1.35f, darkSteel, accentCol);
+        builder.AddExteriorLadder(new Vector3(hx - hallW * 0.34f, 0f, hallD * 0.5f), Vector3.forward, hallH, darkSteel);
+        builder.AddSlopedAwning(new Vector3(hx, 3.8f, hallD * 0.5f), Vector3.forward, hallW * 0.65f, 1.55f, 0.55f, corrCol, darkSteel);
 
-        // Heavy armored cargo bay door
-        builder.AddBox(new Vector3(hx, 2.2f, hallD * 0.5f + 0.12f), new Vector3(4.2f, 4.4f, 0.40f), darkSteel, 0f, 0f, 0.65f);
-        builder.AddBox(new Vector3(hx, 4.5f, hallD * 0.5f + 0.26f), new Vector3(4.4f, 0.26f, 0.26f), neonColA, 1f, neonA, 0f);
+        // Armored slit windows
+        AddFacadeWindows(ref rng, new Vector3(hx, 0f, 0f), hallW, hallD, 4.6f, 2.8f, 2, darkSteel, glassCol, steelCol, 0.45f, true, false);
+
+        // Industrial cyberpunk signage from real atlas (SECTOR 07, SYNTH FUEL, 重工机械, 能源精炼)
+        int hIdx1 = HorizIndSigns[rng.RangeInt(0, HorizIndSigns.Length)];
+        int hIdx2 = HorizIndSigns[rng.RangeInt(0, HorizIndSigns.Length)];
+        int vIdx1 = VertIndSigns[rng.RangeInt(0, VertIndSigns.Length)];
+        builder.AddSignPanel(new Vector3(hx, hallH * 0.74f, hallD * 0.5f + 0.35f), Vector3.forward, 4.2f, 2.0f, false, hIdx1, darkSteel, false, true, Vector3.back);
+        builder.AddSignPanel(new Vector3(axX + axW * 0.5f + 0.35f, axH * 0.68f, axZ), Vector3.right, 3.4f, 1.65f, false, hIdx2, darkSteel, false, true, Vector3.left);
+        builder.AddSignPanel(new Vector3(hx + hallW * 0.5f + 0.72f, hallH * 0.68f, hallD * 0.25f), Vector3.right, 1.15f, 3.8f, true, vIdx1, darkSteel, true, true, Vector3.left);
+
+        // Facade sagging cables
+        builder.AddCatenaryCable(new Vector3(hx - hallW * 0.42f, hallH * 0.85f, hallD * 0.5f + 0.15f), new Vector3(hx + hallW * 0.42f, hallH * 0.62f, hallD * 0.5f + 0.15f), 0.75f, 0.045f, 6, cableCol);
+        builder.AddCatenaryCable(new Vector3(hx - hallW * 0.42f, hallH * 0.52f, hallD * 0.5f + 0.15f), new Vector3(axX, axH * 0.85f, axZ + axD * 0.5f + 0.15f), 0.90f, 0.045f, 6, cableCol);
+
+        // Thin hazard neon edge bar
+        builder.AddBoxAO(new Vector3(hx, hallH - 0.18f, hallD * 0.5f + 0.08f), new Vector3(hallW * 0.75f, 0.14f, 0.12f), neonA, MatSteel, EmDirectNeon, 0f, 1f, 1f);
     }
 
     // -------------------------------------------------------------------------
-    // 5) MarketBazaar: Stepped cyberpunk night-market + glowing awnings + rooftop holographic billboard
+    // 2) KabukiNeonSlum: Asymmetric vertical slum-market with cantilevered pods, awnings, catwalks & dense signage
     // -------------------------------------------------------------------------
-    void BuildMarketBazaar(ref DetRng rng, float w, float d, float skirt, Color hullCol, Color trimCol, Color accentCol, Color glassCol, Color darkSteel, float neonA, Color neonColA, float neonB, Color neonColB, out int floors, out float totalH)
+    void BuildKabukiNeonSlum(ref DetRng rng, float w, float d, float skirt, Color hullCol, Color steelCol, Color accentCol, Color darkSteel, Color cableCol, Color glassCol, Color corrCol, Color neonA, Color neonB, out int floors, out float totalH)
     {
-        floors = rng.RangeInt(3, 5);
+        floors = rng.RangeInt(4, 7);
+        float floorH = 2.85f;
+        float gH = 3.6f;
+
+        float coreW = w * rng.Range(0.58f, 0.70f);
+        float coreD = d * rng.Range(0.58f, 0.70f);
+        float offX = rng.Range(-w * 0.10f, w * 0.10f);
+        float offZ = rng.Range(-d * 0.10f, d * 0.10f);
+        float coreH = gH + (floors - 1) * floorH;
+        totalH = coreH;
+
+        // Ground plinth + corrugated awnings on 2 or 3 street sides
+        builder.AddBoxAO(new Vector3(offX, (gH - skirt) * 0.5f, offZ), new Vector3(coreW + 0.8f, gH + skirt, coreD + 0.8f), darkSteel, MatSteel, EmOff, 0.45f, 0.92f, 0.48f);
+        builder.AddSlopedAwning(new Vector3(offX, gH - 0.35f, offZ + (coreD + 0.8f) * 0.5f), Vector3.forward, coreW * 0.95f, 1.85f, 0.65f, corrCol, darkSteel);
+        builder.AddSlopedAwning(new Vector3(offX + (coreW + 0.8f) * 0.5f, gH - 0.35f, offZ), Vector3.right, coreD * 0.90f, 1.70f, 0.60f, accentCol, darkSteel);
+        if (rng.Chance(0.6f))
+            builder.AddSlopedAwning(new Vector3(offX - (coreW + 0.8f) * 0.5f, gH - 0.35f, offZ), Vector3.left, coreD * 0.85f, 1.65f, 0.60f, corrCol, darkSteel);
+
+        // Asymmetric stepped upper core
+        int lowCount = Mathf.Max(2, (floors - 1) / 2);
+        float lowH = lowCount * floorH;
+        builder.AddBoxAO(new Vector3(offX, gH + lowH * 0.5f, offZ), new Vector3(coreW, lowH, coreD), hullCol, MatConcrete, EmOff, 0.15f, 0.94f, 0.55f);
+        AddFacadeWindows(ref rng, new Vector3(offX, 0f, offZ), coreW, coreD, gH, floorH, lowCount, darkSteel, glassCol, steelCol, 0.52f, true, true);
+
+        int topCount = (floors - 1) - lowCount;
+        float topY = gH + lowH;
+        float topW = coreW * rng.Range(0.74f, 0.88f);
+        float topD = coreD * rng.Range(0.74f, 0.88f);
+        float topOffX = offX + rng.Range(-0.8f, 0.8f);
+        float topOffZ = offZ + rng.Range(-0.8f, 0.8f);
+        if (topCount > 0)
+        {
+            float th = topCount * floorH;
+            builder.AddBoxAO(new Vector3(topOffX, topY + th * 0.5f, topOffZ), new Vector3(topW, th, topD), steelCol, MatConcrete, EmOff, 0.25f, 0.96f, 0.58f);
+            AddFacadeWindows(ref rng, new Vector3(topOffX, 0f, topOffZ), topW, topD, topY, floorH, topCount, darkSteel, glassCol, corrCol, 0.55f, true, true);
+        }
+
+        // Protruding cantilevered asymmetric shanty pods (distinct floor + side per pod so never colliding)
+        int podCnt = rng.RangeInt(4, 7);
+        for (int p = 0; p < podCnt; p++)
+        {
+            int pf = (p / 4) * 2 + (p % 2);
+            if (pf >= floors - 1) pf = (p % Mathf.Max(1, floors - 1));
+            float py = gH + pf * floorH + floorH * 0.52f;
+            bool inTop = py >= topY;
+            float baseW = inTop ? topW : coreW;
+            float baseD = inTop ? topD : coreD;
+            float bx = inTop ? topOffX : offX;
+            float bz = inTop ? topOffZ : offZ;
+
+            int side = p % 4;
+            float pw = rng.Range(2.4f, 4.0f);
+            float pd = rng.Range(1.4f, 2.2f);
+            float ph = floorH * rng.Range(0.84f, 0.94f);
+            Vector3 pc, pSize, faceN, rightD;
+            if (side == 0) { pc = new Vector3(bx + rng.Range(-baseW * 0.22f, baseW * 0.22f), py, bz + baseD * 0.5f + pd * 0.42f); pSize = new Vector3(pw, ph, pd); faceN = Vector3.forward; rightD = Vector3.left; }
+            else if (side == 1) { pc = new Vector3(bx + rng.Range(-baseW * 0.22f, baseW * 0.22f), py, bz - baseD * 0.5f - pd * 0.42f); pSize = new Vector3(pw, ph, pd); faceN = Vector3.back; rightD = Vector3.right; }
+            else if (side == 2) { pc = new Vector3(bx + baseW * 0.5f + pd * 0.42f, py, bz + rng.Range(-baseD * 0.22f, baseD * 0.22f)); pSize = new Vector3(pd, ph, pw); faceN = Vector3.right; rightD = Vector3.forward; }
+            else { pc = new Vector3(bx - baseW * 0.5f - pd * 0.42f, py, bz + rng.Range(-baseD * 0.22f, baseD * 0.22f)); pSize = new Vector3(pd, ph, pw); faceN = Vector3.left; rightD = Vector3.back; }
+
+            float pMat = (p % 2 == 0) ? MatCorrugated : MatSteel;
+            Color pCol = (p % 2 == 0) ? corrCol : steelCol;
+            builder.AddBoxAO(pc, pSize, pCol, pMat, EmOff, 0.45f, 0.92f, 0.46f, skipBottom: false);
+            // Underside steel support brackets
+            Vector3 bOrigin = pc - faceN * (pd * 0.45f) - Vector3.up * (ph * 0.5f + 1.1f);
+            Vector3 bTip = pc + faceN * (pd * 0.35f) - Vector3.up * (ph * 0.5f + 0.04f);
+            builder.AddStrut(bOrigin - rightD * (pw * 0.32f), bTip - rightD * (pw * 0.32f), 0.085f, darkSteel);
+            builder.AddStrut(bOrigin + rightD * (pw * 0.32f), bTip + rightD * (pw * 0.32f), 0.085f, darkSteel);
+
+            float lit = rng.Chance(0.60f) ? rng.Range(0.20f, 0.96f) : 0f;
+            builder.AddSlitWindowWithHood(pc + faceN * (pd * 0.5f), faceN, rightD, Mathf.Min(pw * 0.58f, 1.5f), ph * 0.44f, darkSteel, glassCol, lit, true, false, darkSteel);
+        }
+
+        // Steel catwalk balconies + exterior riser pipe tangle
+        builder.AddCatwalkBalcony(new Vector3(offX, gH + floorH, offZ + coreD * 0.5f), Vector3.forward, coreW * 0.85f, 1.3f, darkSteel, accentCol);
+        builder.AddCatwalkBalcony(new Vector3(offX - coreW * 0.5f, gH, offZ), Vector3.left, coreD * 0.72f, 1.25f, darkSteel, steelCol);
+        builder.AddExteriorLadder(new Vector3(offX + coreW * 0.36f, gH, offZ + coreD * 0.5f), Vector3.forward, lowH, darkSteel);
+
+        for (int rp = 0; rp < 3; rp++)
+        {
+            float px = offX - coreW * 0.5f - 0.25f - rp * 0.22f;
+            float pz = offZ + rng.Range(-coreD * 0.3f, coreD * 0.3f);
+            builder.AddPipePath(new[]
+            {
+                new Vector3(px, 0.1f, pz),
+                new Vector3(px, coreH * rng.Range(0.75f, 1.05f), pz)
+            }, rng.Range(0.11f, 0.19f), 6, (rp == 1) ? accentCol : darkSteel, darkSteel);
+        }
+
+        // Dense stacked real-typography vertical & horizontal cyberpunk neon signs!
+        int signTier = Mathf.Min(6, floors + 2);
+        for (int s = 0; s < signTier; s++)
+        {
+            int side = (s + rng.RangeInt(0, 2)) % 4;
+            float sy = Mathf.Clamp(2.8f + s * 2.4f + rng.Range(-0.4f, 0.4f), 2.5f, coreH + 1.0f);
+            bool vert = (s % 2 == 0);
+            int atlasIdx = vert ? VertMarketSigns[rng.RangeInt(0, VertMarketSigns.Length)] : HorizMarketSigns[rng.RangeInt(0, HorizMarketSigns.Length)];
+            float sw = vert ? rng.Range(0.95f, 1.35f) : rng.Range(3.2f, 4.6f);
+            float sh = vert ? rng.Range(3.2f, 4.8f) : rng.Range(1.5f, 2.1f);
+
+            Vector3 sc, fn, wd;
+            if (side == 0) { fn = Vector3.forward; wd = Vector3.back; sc = new Vector3(offX + rng.Range(-coreW * 0.28f, coreW * 0.28f), sy, offZ + coreD * 0.5f + 0.65f); }
+            else if (side == 1) { fn = Vector3.right; wd = Vector3.left; sc = new Vector3(offX + coreW * 0.5f + 0.65f, sy, offZ + rng.Range(-coreD * 0.28f, coreD * 0.28f)); }
+            else if (side == 2) { fn = Vector3.back; wd = Vector3.forward; sc = new Vector3(offX + rng.Range(-coreW * 0.28f, coreW * 0.28f), sy, offZ - coreD * 0.5f - 0.65f); }
+            else { fn = Vector3.left; wd = Vector3.right; sc = new Vector3(offX - coreW * 0.5f - 0.65f, sy, offZ + rng.Range(-coreD * 0.28f, coreD * 0.28f)); }
+
+            // Protruding vertical blade signs mount edge-on (faceNormal perpendicular to wall normal)
+            if (vert && s % 4 == 0)
+            {
+                Vector3 bladeN = Vector3.Cross(fn, Vector3.up).normalized;
+                builder.AddSignPanel(sc + fn * 0.35f, bladeN, sw, sh, true, atlasIdx, darkSteel, true, true, wd);
+            }
+            else
+            {
+                builder.AddSignPanel(sc, fn, sw, sh, vert, atlasIdx, darkSteel, false, true, wd);
+            }
+        }
+
+        // Draped facade cables
+        builder.AddCatenaryCable(new Vector3(offX - coreW * 0.45f, gH + lowH * 0.7f, offZ + coreD * 0.5f + 0.2f), new Vector3(offX + coreW * 0.45f, gH + 1.2f, offZ + coreD * 0.5f + 0.2f), 0.75f, 0.042f, 6, cableCol);
+        builder.AddCatenaryCable(new Vector3(offX + coreW * 0.5f + 0.2f, gH + lowH * 0.8f, offZ - coreD * 0.4f), new Vector3(offX + coreW * 0.5f + 0.2f, gH + 0.8f, offZ + coreD * 0.4f), 0.85f, 0.042f, 6, cableCol);
+
+        // Corrugated rooftop shanty shack + HVAC cluster + rooftop billboard + antenna
+        AddRooftopSlumCluster(ref rng, new Vector3(topOffX, coreH, topOffZ), topW * 0.82f, topD * 0.82f, darkSteel, steelCol, corrCol, accentCol, neonA, includeShack: true, includeBillboard: true, ref totalH);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3) MegabuildingHBlock: Twin outer brutalist slabs + recessed louvered core + X-braced mech bay + giant signs
+    // -------------------------------------------------------------------------
+    void BuildMegabuildingHBlock(ref DetRng rng, float w, float d, float skirt, Color hullCol, Color steelCol, Color accentCol, Color darkSteel, Color cableCol, Color glassCol, Color corrCol, Color neonA, Color neonB, out int floors, out float totalH)
+    {
+        int lowFloors = rng.RangeInt(3, 5);
+        int topFloors = rng.RangeInt(4, 7);
+        floors = lowFloors + topFloors + 1;
+        float floorH = 3.0f;
+        float podH = 4.4f;
+
+        // Sloped armored concrete podium + street arcade
+        builder.AddFrustum(new Vector3(0f, -skirt, 0f), w * 1.04f, d * 1.04f, w * 0.92f, d * 0.92f, podH + skirt, steelCol, MatConcrete, 0.22f, 0.94f, 0.46f);
+        builder.AddSlopedAwning(new Vector3(0f, podH - 0.3f, d * 0.46f), Vector3.forward, w * 0.85f, 1.75f, 0.55f, corrCol, darkSteel);
+        builder.AddSlopedAwning(new Vector3(0f, podH - 0.3f, -d * 0.46f), Vector3.back, w * 0.85f, 1.75f, 0.55f, corrCol, darkSteel);
+
+        // Split H-Block lower massing: central recessed louvered utility core flanked by two asymmetric wings!
+        float lowY = podH;
+        float lowH = lowFloors * floorH;
+        float slabW = w * 0.33f;
+        float gapW = w * 0.22f;
+        float slabD = d * 0.86f;
+        builder.AddBoxAO(new Vector3(0f, lowY + lowH * 0.5f, 0f), new Vector3(gapW + 0.5f, lowH, slabD * 0.72f), darkSteel, MatLouver, EmOff, 0.6f, 0.82f, 0.40f);
+        for (int sx = -1; sx <= 1; sx += 2)
+        {
+            float wx = sx * (gapW * 0.5f + slabW * 0.5f);
+            builder.AddBoxAO(new Vector3(wx, lowY + lowH * 0.5f, 0f), new Vector3(slabW, lowH, slabD), hullCol, MatConcrete, EmOff, 0.2f, 0.95f, 0.52f);
+            AddFacadeWindows(ref rng, new Vector3(wx, 0f, 0f), slabW, slabD, lowY, floorH, lowFloors, darkSteel, glassCol, steelCol, 0.48f, false, true);
+        }
+
+        // Recessed mechanical transfer truss floor with steel X-braces
+        float mechY = lowY + lowH;
+        float mechH = 2.6f;
+        builder.AddBoxAO(new Vector3(0f, mechY + mechH * 0.5f, 0f), new Vector3(w * 0.74f, mechH, slabD * 0.76f), darkSteel, MatLouver, EmOff, 0.65f, 0.75f, 0.40f);
+        for (int s = -1; s <= 1; s += 2)
+        {
+            float zf = s * slabD * 0.42f;
+            builder.AddStrut(new Vector3(-w * 0.40f, mechY, zf), new Vector3(0f, mechY + mechH, zf), 0.18f, accentCol, 0.65f);
+            builder.AddStrut(new Vector3( w * 0.40f, mechY, zf), new Vector3(0f, mechY + mechH, zf), 0.18f, accentCol, 0.65f);
+        }
+        builder.AddBoxAO(new Vector3(0f, mechY + mechH * 0.5f, slabD * 0.44f), new Vector3(w * 0.62f, 0.16f, 0.12f), neonA, MatSteel, EmDirectNeon, 0f, 1f, 1f);
+
+        // Asymmetric upper tower wings (one taller, one stepped down)
+        float upY = mechY + mechH;
+        float upH1 = topFloors * floorH;
+        float upH2 = Mathf.Max(2, topFloors - 2) * floorH;
+        float upW = w * 0.78f, upD = slabD * 0.82f;
+        builder.AddBoxAO(new Vector3(-upW * 0.14f, upY + upH1 * 0.5f, 0f), new Vector3(upW * 0.66f, upH1, upD), hullCol, MatConcrete, EmOff, 0.25f, 0.96f, 0.56f);
+        AddFacadeWindows(ref rng, new Vector3(-upW * 0.14f, 0f, 0f), upW * 0.66f, upD, upY, floorH, topFloors, darkSteel, glassCol, steelCol, 0.50f, true, false);
+        builder.AddBoxAO(new Vector3(upW * 0.28f, upY + upH2 * 0.5f, upD * 0.08f), new Vector3(upW * 0.40f, upH2, upD * 0.78f), steelCol, MatSteel, EmOff, 0.55f, 0.95f, 0.52f);
+
+        // Heavy exterior pipe risers inside the recessed center notch
+        builder.AddPipePath(new[] { new Vector3(-0.35f, podH, slabD * 0.38f), new Vector3(-0.35f, upY + upH1 * 0.9f, slabD * 0.38f) }, 0.24f, 6, accentCol, darkSteel);
+        builder.AddPipePath(new[] { new Vector3(0.35f, podH, slabD * 0.38f), new Vector3(0.35f, upY + upH2, slabD * 0.38f) }, 0.20f, 6, steelCol, darkSteel);
+
+        // Stacked real cyberpunk signage across mech floor & wings
+        int v1 = VertMarketSigns[rng.RangeInt(0, VertMarketSigns.Length)];
+        int v2 = VertMarketSigns[rng.RangeInt(0, VertMarketSigns.Length)];
+        int h1 = HorizCorpoSigns[rng.RangeInt(0, HorizCorpoSigns.Length)];
+        int h2 = HorizMarketSigns[rng.RangeInt(0, HorizMarketSigns.Length)];
+        builder.AddSignPanel(new Vector3(-upW * 0.48f - 0.6f, upY + upH1 * 0.55f, upD * 0.25f), Vector3.forward, 1.3f, upH1 * 0.55f, true, v1, darkSteel, true, true, Vector3.right);
+        builder.AddSignPanel(new Vector3(upW * 0.50f + 0.55f, lowY + lowH * 0.6f, 0f), Vector3.right, 1.2f, lowH * 0.7f, true, v2, darkSteel, true, true, Vector3.left);
+        builder.AddSignPanel(new Vector3(0f, mechY + mechH * 0.52f, slabD * 0.45f + 0.25f), Vector3.forward, 4.6f, 2.0f, false, h1, darkSteel, false, true, Vector3.back);
+        builder.AddSignPanel(new Vector3(upW * 0.28f, upY + upH2 * 0.65f, upD * 0.48f + 0.25f), Vector3.forward, 3.6f, 1.7f, false, h2, darkSteel, false, true, Vector3.back);
+
+        // Catwalk + cables
+        builder.AddCatwalkBalcony(new Vector3(-upW * 0.14f, upY, upD * 0.5f), Vector3.forward, upW * 0.52f, 1.3f, darkSteel, accentCol);
+        builder.AddCatenaryCable(new Vector3(-w * 0.42f, lowY + lowH, slabD * 0.46f), new Vector3(w * 0.42f, lowY + lowH * 0.65f, slabD * 0.46f), 0.85f, 0.045f, 6, cableCol);
+
+        totalH = upY + upH1;
+        AddRooftopSlumCluster(ref rng, new Vector3(-upW * 0.14f, totalH, 0f), upW * 0.58f, upD * 0.78f, darkSteel, steelCol, corrCol, accentCol, neonB, includeShack: false, includeBillboard: true, ref totalH);
+    }
+
+    // -------------------------------------------------------------------------
+    // 4) NeoMilitaristCitadel: Obsidian chamfered fortress + radiator fins + narrow visors + AV pad
+    // -------------------------------------------------------------------------
+    void BuildNeoMilitaristCitadel(ref DetRng rng, float w, float d, float skirt, Color darkSteel, Color steelCol, Color accentCol, Color glassCol, Color neonA, out int floors, out float totalH)
+    {
+        floors = rng.RangeInt(5, 9);
         float floorH = 3.1f;
-        float gH = 4.0f;
-        totalH = gH + (floors - 1) * floorH;
+        float h1 = floors * floorH;
+        float tw = w * 0.68f, td = d * 0.68f;
+        totalH = h1;
 
-        // Wide ground-floor market hall with neon overhanging canopies on all 4 sides
-        builder.AddBox(new Vector3(0f, (gH - skirt) * 0.5f, 0f), new Vector3(w, gH + skirt, d), trimCol, 0f, 0f, 0.25f);
-        AddStreetArcade(ref rng, w, d, gH, darkSteel, accentCol, neonA, neonColA);
-        AddNeonBeltRing(Vector3.zero, w + 1.55f, d + 1.55f, gH - 0.45f, 0.22f, neonB, neonColB);
+        Color obsidian = new Color(0.065f, 0.072f, 0.088f);
+        Color armorGrey = new Color(0.115f, 0.125f, 0.145f);
+        Color crimsonNeon = new Color(0.95f, 0.12f, 0.14f);
 
-        // Stepped upper commercial floors (recessed terrace)
-        float curW = w * 0.82f, curD = d * 0.80f;
-        float curY = gH;
-        for (int f = 0; f < floors - 1; f++)
-        {
-            float fw = curW * (1f - f * 0.08f);
-            float fd = curD * (1f - f * 0.08f);
-            builder.AddBox(new Vector3(0f, curY + floorH * 0.5f, 0f), new Vector3(fw, floorH, fd), (f % 2 == 0) ? hullCol : trimCol, 0f, 0f, 0.28f);
-            builder.AddBox(new Vector3(0f, curY + floorH, 0f), new Vector3(fw + 0.4f, 0.28f, fd + 0.4f), darkSteel, 0f, 0f, 0.55f);
-            PopulateCyberWindows(ref rng, Vector3.zero, fw, fd, curY, floorH, 1, darkSteel, glassCol, neonA, neonColA, hasACBoxes: true);
-            curY += floorH;
-        }
+        // Battered trapezoidal fortress bunker base
+        builder.AddFrustum(new Vector3(0f, -skirt, 0f), w * 0.96f, d * 0.96f, tw + 1.2f, td + 1.2f, 4.2f + skirt, darkSteel, MatSteel, 0.55f, 0.92f, 0.42f);
 
-        // Multiple protruding neon shop signs
-        AddVerticalNeonSign(new Vector3(w * 0.5f + 0.85f, gH + 1.8f, d * 0.28f), Vector3.right, 1.0f, 4.6f, darkSteel, neonA, neonColA);
-        AddVerticalNeonSign(new Vector3(-w * 0.5f - 0.85f, gH + 1.8f, -d * 0.28f), Vector3.left, 1.0f, 4.6f, darkSteel, neonB, neonColB);
+        // Primary chamfered obsidian tower
+        builder.AddChamferedBox(new Vector3(0f, 4.2f, 0f), tw, td, h1 - 4.2f, 1.4f, obsidian, MatSteel, EmOff, 0.65f, 0.96f, 0.55f);
 
-        // Giant rooftop holographic billboard + dish cluster
-        AddCyberRooftopCluster(ref rng, new Vector3(0f, curY + 0.2f, 0f), curW * 0.72f, curD * 0.72f, darkSteel, trimCol, accentCol, neonA, neonColA, includeSpire: false, includeHoloBillboard: true);
-    }
+        // Asymmetric secondary citadel wing
+        float wingH = h1 * rng.Range(0.58f, 0.78f);
+        float wingDir = rng.Chance(0.5f) ? 1f : -1f;
+        builder.AddChamferedBox(new Vector3(wingDir * (tw * 0.44f), 4.2f, td * 0.18f), tw * 0.55f, td * 0.58f, wingH - 4.2f, 0.9f, armorGrey, MatSteel, EmOff, 0.6f, 0.96f, 0.55f);
 
-    // -------------------------------------------------------------------------
-    // 6) DataCitadel: Windowless armored server fortress + vertical glowing status slits + radar dome
-    // -------------------------------------------------------------------------
-    void BuildDataCitadel(ref DetRng rng, float w, float d, float skirt, Color hullCol, Color trimCol, Color accentCol, Color darkSteel, float neonA, Color neonColA, float neonB, Color neonColB, out int floors, out float totalH)
-    {
-        floors = rng.RangeInt(3, 6);
-        float h1 = rng.Range(9.5f, 14.5f);
-        float h2 = h1 + rng.Range(4.0f, 7.0f);
-        totalH = h2;
-
-        // Heavy sloped armored monolith
-        builder.AddFrustum(new Vector3(0f, -skirt, 0f), w * 0.96f, d * 0.96f, w * 0.82f, d * 0.82f, h1 + skirt, hullCol, 0.45f);
-        // 4 massive corner concrete/steel buttresses
+        // Brutalist corner armored radiator buttress fins
         for (int sx = -1; sx <= 1; sx += 2)
-            for (int sz = -1; sz <= 1; sz += 2)
-                builder.AddFrustum(new Vector3(sx * w * 0.42f, -skirt, sz * d * 0.42f), 2.0f, 2.0f, 1.1f, 1.1f, h1 + 0.6f + skirt, darkSteel, 0.6f);
-
-        // Vertical glowing server-rack status slits on all 4 walls
-        for (int s = -1; s <= 1; s++)
         {
-            float ox = s * w * 0.18f;
-            float oz = s * d * 0.18f;
-            float code = (s == 0) ? neonA : neonB;
-            Color nCol = (s == 0) ? neonColA : neonColB;
-            builder.AddBox(new Vector3(ox, h1 * 0.54f,  d * 0.45f), new Vector3(0.32f, h1 * 0.62f, 0.26f), nCol, 1f, code, 0f);
-            builder.AddBox(new Vector3(ox, h1 * 0.54f, -d * 0.45f), new Vector3(0.32f, h1 * 0.62f, 0.26f), nCol, 1f, code, 0f);
-            builder.AddBox(new Vector3( w * 0.45f, h1 * 0.54f, oz), new Vector3(0.26f, h1 * 0.62f, 0.32f), nCol, 1f, code, 0f);
-            builder.AddBox(new Vector3(-w * 0.45f, h1 * 0.54f, oz), new Vector3(0.26f, h1 * 0.62f, 0.32f), nCol, 1f, code, 0f);
+            for (int sz = -1; sz <= 1; sz += 2)
+            {
+                builder.AddFrustum(new Vector3(sx * tw * 0.45f, 4.2f, sz * td * 0.45f), 1.3f, 1.3f, 0.65f, 0.65f, h1 - 5.2f, armorGrey, MatSteel, 0.7f, 0.94f, 0.52f);
+            }
         }
 
-        // Upper armored command core + radar radome + twin comms masts
-        float uw = w * 0.54f, ud = d * 0.54f;
-        builder.AddBox(new Vector3(0f, h1 + (h2 - h1) * 0.5f, 0f), new Vector3(uw, h2 - h1, ud), trimCol, 0f, 0f, 0.55f);
-        AddNeonBeltRing(Vector3.zero, uw + 0.25f, ud + 0.25f, h2 - 0.5f, 0.26f, neonA, neonColA);
-        // Faceted radar dome
-        builder.AddCylinder(new Vector3(-uw * 0.18f, h2, 0f), 1.35f, 1.55f, 1.1f, 8, accentCol, 0.5f);
-        builder.AddCylinder(new Vector3(-uw * 0.18f, h2 + 1.1f, 0f), 1.55f, 0.65f, 1.0f, 8, accentCol, 0.5f);
-        AddCyberRooftopCluster(ref rng, new Vector3(uw * 0.2f, h2, 0f), uw * 0.4f, ud * 0.5f, darkSteel, trimCol, accentCol, neonB, neonColB, includeSpire: true, includeHoloBillboard: false);
+        // Restrained narrow horizontal visor slits + razor-thin crimson/cyan trim lines
+        for (int f = 1; f < floors - 1; f += 2)
+        {
+            float vy = 4.2f + f * floorH;
+            float lit = rng.Chance(0.45f) ? 0.68f : 0f;
+            builder.AddSlitWindowWithHood(new Vector3(0f, vy, td * 0.5f), Vector3.forward, Vector3.left, tw * 0.52f, 0.68f, darkSteel, glassCol, lit, false, false, darkSteel);
+            builder.AddSlitWindowWithHood(new Vector3(0f, vy, -td * 0.5f), Vector3.back, Vector3.right, tw * 0.52f, 0.68f, darkSteel, glassCol, lit, false, false, darkSteel);
+        }
+        builder.AddBoxAO(new Vector3(0f, h1 - 0.35f, td * 0.49f), new Vector3(tw * 0.72f, 0.14f, 0.14f), crimsonNeon, MatSteel, EmDirectNeon, 0f, 1f, 1f);
+
+        // Cantilevered AV landing pad with steel X-trusses
+        float padY = 4.2f + (floors / 2) * floorH;
+        float padSide = -wingDir;
+        builder.AddBoxAO(new Vector3(padSide * (tw * 0.5f + 1.8f), padY, 0f), new Vector3(3.8f, 0.40f, 4.4f), armorGrey, MatSteel, EmOff, 0.7f, 0.92f, 0.42f, skipBottom: false);
+        builder.AddBoxAO(new Vector3(padSide * (tw * 0.5f + 3.65f), padY, 0f), new Vector3(0.16f, 0.20f, 4.4f), neonA, MatSteel, EmDirectNeon, 0f, 1f, 1f);
+        builder.AddStrut(new Vector3(padSide * tw * 0.45f, padY - 2.6f, -1.5f), new Vector3(padSide * (tw * 0.5f + 3.2f), padY - 0.15f, -1.5f), 0.14f, darkSteel);
+        builder.AddStrut(new Vector3(padSide * tw * 0.45f, padY - 2.6f,  1.5f), new Vector3(padSide * (tw * 0.5f + 3.2f), padY - 0.15f,  1.5f), 0.14f, darkSteel);
+
+        // Stark corporate signs (ARASAKA CORPO, HEAVY ARMS, DATA VAULT)
+        int chIdx = HorizCorpoSigns[rng.RangeInt(0, HorizCorpoSigns.Length)];
+        int cvIdx = VertIndSigns[rng.RangeInt(0, VertIndSigns.Length)];
+        builder.AddSignPanel(new Vector3(0f, h1 * 0.76f, td * 0.5f + 0.25f), Vector3.forward, tw * 0.72f, 1.95f, false, chIdx, darkSteel, false, true, Vector3.back);
+        builder.AddSignPanel(new Vector3(wingDir * (tw * 0.44f) + wingDir * (tw * 0.28f + 0.35f), wingH * 0.65f, td * 0.18f), wingDir > 0 ? Vector3.right : Vector3.left, 1.15f, 4.2f, true, cvIdx, darkSteel, true, true, wingDir > 0 ? Vector3.left : Vector3.right);
+
+        // Rooftop radar radome + steel comms mast + aviation beacon
+        builder.AddCylinder(new Vector3(-tw * 0.16f, h1, 0f), 1.3f, 1.45f, 0.9f, 8, armorGrey, MatSteel, 0.65f);
+        builder.AddCylinder(new Vector3(-tw * 0.16f, h1 + 0.9f, 0f), 1.45f, 0.6f, 0.9f, 8, accentCol, MatSteel, 0.65f);
+        float mastH = rng.Range(5.5f, 9.0f);
+        Vector3 mp = new Vector3(tw * 0.16f, h1, 0f);
+        builder.AddCylinder(mp, 0.28f, 0.08f, mastH, 6, darkSteel, MatSteel, 0.75f);
+        builder.AddBoxAO(mp + Vector3.up * (mastH * 0.65f), new Vector3(2.4f, 0.12f, 0.12f), armorGrey, MatSteel, EmOff, 0.7f, 0.9f, 0.7f);
+        builder.AddBoxAO(mp + Vector3.up * (mastH + 0.2f), new Vector3(0.32f, 0.32f, 0.32f), new Color(1f, 0.14f, 0.1f), MatSteel, EmBeacon, 0f, 1f, 1f);
+        totalH = h1 + mastH;
     }
 
     // -------------------------------------------------------------------------
-    // Cyberpunk Micro/Meso Detail Grammar Helpers
+    // 5) KitschMarketArcade: Low-rise stepped night-market + double awnings + dense signs & street bustle
     // -------------------------------------------------------------------------
-    void AddStreetArcade(ref DetRng rng, float w, float d, float groundH, Color darkSteel, Color accentCol, float neonCode, Color neonCol)
+    void BuildKitschMarketArcade(ref DetRng rng, float w, float d, float skirt, Color hullCol, Color steelCol, Color accentCol, Color darkSteel, Color cableCol, Color glassCol, Color corrCol, Color neonA, Color neonB, out int floors, out float totalH)
     {
-        // Overhanging armored street awnings on front & back
-        float awnY = groundH - 0.45f;
-        builder.AddBox(new Vector3(0f, awnY,  d * 0.5f + 0.72f), new Vector3(w * 0.94f, 0.28f, 1.45f), darkSteel, 0f, 0f, 0.6f, skipBottom: false);
-        builder.AddBox(new Vector3(0f, awnY, -d * 0.5f - 0.72f), new Vector3(w * 0.94f, 0.28f, 1.45f), darkSteel, 0f, 0f, 0.6f, skipBottom: false);
-        // Neon under-awning strip
-        builder.AddBox(new Vector3(0f, awnY - 0.10f,  d * 0.5f + 1.40f), new Vector3(w * 0.86f, 0.16f, 0.14f), neonCol, 1f, neonCode, 0f);
-        builder.AddBox(new Vector3(0f, awnY - 0.10f, -d * 0.5f - 1.40f), new Vector3(w * 0.86f, 0.16f, 0.14f), neonCol, 1f, neonCode, 0f);
-        // Support steel pillars along street edge
-        for (int s = -1; s <= 1; s++)
+        floors = rng.RangeInt(2, 4);
+        float floorH = 3.0f;
+        float gH = 3.8f;
+
+        // Ground market hall with double-side corrugated canopies
+        builder.AddBoxAO(new Vector3(0f, (gH - skirt) * 0.5f, 0f), new Vector3(w * 0.92f, gH + skirt, d * 0.88f), darkSteel, MatSteel, EmOff, 0.35f, 0.90f, 0.45f);
+        builder.AddSlopedAwning(new Vector3(0f, gH - 0.3f,  d * 0.44f), Vector3.forward, w * 0.90f, 1.95f, 0.68f, corrCol, darkSteel);
+        builder.AddSlopedAwning(new Vector3(0f, gH - 0.3f, -d * 0.44f), Vector3.back,    w * 0.90f, 1.95f, 0.68f, accentCol, darkSteel);
+        builder.AddSlopedAwning(new Vector3( w * 0.46f, gH - 0.3f, 0f), Vector3.right,   d * 0.82f, 1.60f, 0.55f, corrCol, darkSteel);
+
+        // Offset upper terrace market stalls
+        float uW = w * 0.68f, uD = d * 0.66f;
+        float uOffX = rng.Range(-w * 0.10f, w * 0.10f);
+        float uH = (floors - 1) * floorH;
+        builder.AddBoxAO(new Vector3(uOffX, gH + uH * 0.5f, 0f), new Vector3(uW, uH, uD), hullCol, MatConcrete, EmOff, 0.2f, 0.94f, 0.56f);
+        AddFacadeWindows(ref rng, new Vector3(uOffX, 0f, 0f), uW, uD, gH, floorH, floors - 1, darkSteel, glassCol, steelCol, 0.60f, true, false);
+
+        // Exposed steel catwalk & terrace railing on roof of ground hall
+        builder.AddCatwalkBalcony(new Vector3(uOffX, gH, uD * 0.5f), Vector3.forward, uW * 0.88f, 1.35f, darkSteel, accentCol);
+        builder.AddPipePath(new[] { new Vector3(-w * 0.44f, 0.1f, -d * 0.3f), new Vector3(-w * 0.44f, gH + uH + 1.4f, -d * 0.3f), new Vector3(-w * 0.28f, gH + uH + 1.4f, -d * 0.3f) }, 0.20f, 6, accentCol, darkSteel);
+
+        // Rich Kitsch overlapping real-text signs (水产市场, Noodle Bar, NIGHT BAR, RAMEN 24H, CYBER CAFE)
+        int hm1 = HorizMarketSigns[rng.RangeInt(0, HorizMarketSigns.Length)];
+        int hm2 = HorizMarketSigns[rng.RangeInt(0, HorizMarketSigns.Length)];
+        int hm3 = HorizMarketSigns[rng.RangeInt(0, HorizMarketSigns.Length)];
+        int vm1 = VertMarketSigns[rng.RangeInt(0, VertMarketSigns.Length)];
+        int vm2 = VertMarketSigns[rng.RangeInt(0, VertMarketSigns.Length)];
+        builder.AddSignPanel(new Vector3(0f, gH + 0.65f, d * 0.44f + 0.6f), Vector3.forward, 4.4f, 2.0f, false, hm1, darkSteel, false, true, Vector3.back);
+        builder.AddSignPanel(new Vector3(uOffX, gH + uH * 0.68f, uD * 0.5f + 0.45f), Vector3.forward, 3.8f, 1.75f, false, hm2, darkSteel, false, true, Vector3.back);
+        builder.AddSignPanel(new Vector3(0f, gH + 0.65f, -d * 0.44f - 0.6f), Vector3.back, 4.0f, 1.85f, false, hm3, darkSteel, false, true, Vector3.forward);
+        builder.AddSignPanel(new Vector3(w * 0.48f + 0.85f, gH + 2.2f, d * 0.20f), Vector3.forward, 1.15f, 4.2f, true, vm1, darkSteel, true, true, Vector3.left);
+        builder.AddSignPanel(new Vector3(-w * 0.48f - 0.85f, gH + 2.0f, -d * 0.15f), Vector3.forward, 1.05f, 3.8f, true, vm2, darkSteel, true, true, Vector3.right);
+
+        totalH = gH + uH;
+        AddRooftopSlumCluster(ref rng, new Vector3(uOffX, totalH, 0f), uW * 0.82f, uD * 0.82f, darkSteel, steelCol, corrCol, accentCol, neonA, includeShack: true, includeBillboard: true, ref totalH);
+    }
+
+    // -------------------------------------------------------------------------
+    // 6) BadlandsRelayTower: Industrial bunker + external truss frame + twin tanks + lattice comms tower
+    // -------------------------------------------------------------------------
+    void BuildBadlandsRelayTower(ref DetRng rng, float w, float d, float skirt, Color hullCol, Color steelCol, Color accentCol, Color darkSteel, Color cableCol, Color glassCol, Color corrCol, Color neonA, out int floors, out float totalH)
+    {
+        floors = 3;
+        float bW = w * 0.66f, bD = d * 0.72f, bH = rng.Range(7.0f, 9.8f);
+        float bx = -w * 0.10f;
+
+        builder.AddBoxAO(new Vector3(bx, (bH - skirt) * 0.5f, 0f), new Vector3(bW, bH + skirt, bD), hullCol, MatConcrete, EmOff, 0.35f, 0.94f, 0.48f);
+        builder.AddBoxAO(new Vector3(bx, bH * 0.4f, 0f), new Vector3(bW + 0.3f, 2.2f, bD + 0.3f), darkSteel, MatLouver, EmOff, 0.6f, 0.84f, 0.44f);
+        builder.AddSlopedAwning(new Vector3(bx, 3.6f, bD * 0.5f), Vector3.forward, bW * 0.75f, 1.6f, 0.55f, corrCol, darkSteel);
+        AddFacadeWindows(ref rng, new Vector3(bx, 0f, 0f), bW, bD, 4.6f, 2.6f, 1, darkSteel, glassCol, steelCol, 0.5f, true, false);
+
+        // Twin cylindrical fuel/coolant silos + overhead pipe bridge
+        float sx = bx + bW * 0.5f + 1.35f;
+        for (int k = -1; k <= 1; k += 2)
         {
-            float px = s * w * 0.38f;
-            builder.AddBox(new Vector3(px, (awnY - 0.14f) * 0.5f,  d * 0.5f + 1.25f), new Vector3(0.28f, awnY - 0.14f, 0.28f), accentCol, 0f, 0f, 0.6f);
-            builder.AddBox(new Vector3(px, (awnY - 0.14f) * 0.5f, -d * 0.5f - 1.25f), new Vector3(0.28f, awnY - 0.14f, 0.28f), accentCol, 0f, 0f, 0.6f);
+            float sz = k * bD * 0.25f;
+            float sh = bH + rng.Range(1.0f, 3.2f);
+            builder.AddCylinder(new Vector3(sx, -skirt, sz), 1.05f, 1.05f, sh + skirt, 8, steelCol, MatSteel, 0.65f);
+            builder.AddCylinder(new Vector3(sx, sh, sz), 1.05f, 0.4f, 0.8f, 8, accentCol, MatSteel, 0.65f);
+            builder.AddPipePath(new[] { new Vector3(sx, sh * 0.72f, sz), new Vector3(bx + bW * 0.35f, sh * 0.72f, sz) }, 0.24f, 6, darkSteel, steelCol);
         }
-    }
 
-    void AddFloorLedgesAndCorners(Vector3 centerXZ, float w, float d, float startY, float floorH, int floorCount, Color darkSteel, Color accentCol)
-    {
-        float totalH = floorCount * floorH;
-        // Heavy corner exoskeleton columns
-        for (int sx = -1; sx <= 1; sx += 2)
-            for (int sz = -1; sz <= 1; sz += 2)
-                builder.AddBox(new Vector3(centerXZ.x + sx * (w * 0.5f + 0.08f), startY + totalH * 0.5f, centerXZ.z + sz * (d * 0.5f + 0.08f)), new Vector3(0.55f, totalH + 0.3f, 0.55f), darkSteel, 0f, 0f, 0.6f);
-
-        // Horizontal floor-slab belt courses every floor
-        for (int f = 1; f <= floorCount; f++)
+        // Tapered steel lattice relay tower on roof
+        float towerH = rng.Range(8.5f, 13.0f);
+        float tBase = 2.4f, tTop = 0.7f;
+        Vector3 tc = new Vector3(bx, bH, 0f);
+        for (int sxL = -1; sxL <= 1; sxL += 2)
         {
-            float ly = startY + f * floorH;
-            bool isAccent = (f % 3 == 0);
-            builder.AddBox(new Vector3(centerXZ.x, ly, centerXZ.z), new Vector3(w + 0.36f, isAccent ? 0.36f : 0.22f, d + 0.36f), isAccent ? accentCol : darkSteel, 0f, 0f, 0.55f);
+            for (int szL = -1; szL <= 1; szL += 2)
+            {
+                Vector3 p0 = tc + new Vector3(sxL * tBase * 0.5f, 0f, szL * tBase * 0.5f);
+                Vector3 p1 = tc + new Vector3(sxL * tTop * 0.5f, towerH, szL * tTop * 0.5f);
+                builder.AddStrut(p0, p1, 0.11f, darkSteel, 0.75f);
+            }
         }
+        for (int tier = 0; tier < 3; tier++)
+        {
+            float yA = (tier / 3f) * towerH;
+            float yB = ((tier + 1) / 3f) * towerH;
+            float rA = Mathf.Lerp(tBase, tTop, tier / 3f) * 0.5f;
+            float rB = Mathf.Lerp(tBase, tTop, (tier + 1) / 3f) * 0.5f;
+            builder.AddStrut(tc + new Vector3(-rA, yA, rA), tc + new Vector3(rB, yB, rB), 0.06f, accentCol);
+            builder.AddStrut(tc + new Vector3(rA, yA, rA), tc + new Vector3(-rB, yB, rB), 0.06f, accentCol);
+            builder.AddStrut(tc + new Vector3(rA, yA, -rA), tc + new Vector3(rB, yB, rB), 0.06f, accentCol);
+        }
+        // Beacon & relay dish
+        builder.AddBoxAO(tc + Vector3.up * (towerH + 0.22f), new Vector3(0.36f, 0.36f, 0.36f), new Color(1f, 0.14f, 0.1f), MatSteel, EmBeacon, 0f, 1f, 1f);
+        builder.AddCylinder(tc + new Vector3(0.8f, towerH * 0.65f, 0.8f), 0.15f, 0.95f, 0.55f, 8, steelCol, MatSteel, 0.6f);
+
+        int hIdx = HorizIndSigns[rng.RangeInt(0, HorizIndSigns.Length)];
+        int vIdx = VertIndSigns[rng.RangeInt(0, VertIndSigns.Length)];
+        builder.AddSignPanel(new Vector3(bx, bH * 0.76f, bD * 0.5f + 0.28f), Vector3.forward, 4.0f, 1.85f, false, hIdx, darkSteel, false, true, Vector3.back);
+        builder.AddSignPanel(new Vector3(bx - bW * 0.5f - 0.55f, bH * 0.62f, 0f), Vector3.forward, 1.1f, 4.0f, true, vIdx, darkSteel, true, true, Vector3.right);
+
+        builder.AddCatenaryCable(tc + new Vector3(0f, towerH * 0.5f, 0f), new Vector3(sx, bH + 0.5f, -bD * 0.25f), 0.75f, 0.045f, 6, cableCol);
+        builder.AddCatenaryCable(tc + new Vector3(0f, towerH * 0.5f, 0f), new Vector3(sx, bH + 0.5f,  bD * 0.25f), 0.75f, 0.045f, 6, cableCol);
+        totalH = bH + towerH;
     }
 
-    void AddNeonBeltRing(Vector3 centerXZ, float w, float d, float y, float h, float neonCode, Color neonCol)
-    {
-        float t = 0.16f;
-        builder.AddBox(new Vector3(centerXZ.x, y, centerXZ.z + d * 0.5f), new Vector3(w + t, h, t), neonCol, 1f, neonCode, 0f);
-        builder.AddBox(new Vector3(centerXZ.x, y, centerXZ.z - d * 0.5f), new Vector3(w + t, h, t), neonCol, 1f, neonCode, 0f);
-        builder.AddBox(new Vector3(centerXZ.x + w * 0.5f, y, centerXZ.z), new Vector3(t, h, d + t), neonCol, 1f, neonCode, 0f);
-        builder.AddBox(new Vector3(centerXZ.x - w * 0.5f, y, centerXZ.z), new Vector3(t, h, d + t), neonCol, 1f, neonCode, 0f);
-    }
-
-    void AddVerticalNeonSign(Vector3 center, Vector3 faceNormal, float width, float height, Color darkSteel, float neonCode, Color neonCol)
-    {
-        bool alongX = Mathf.Abs(faceNormal.x) > 0.5f;
-        // Steel mounting brackets connecting sign to wall
-        Vector3 wallDir = -faceNormal;
-        builder.AddBox(center + wallDir * 0.35f + Vector3.up * (height * 0.35f), alongX ? new Vector3(0.75f, 0.18f, 0.18f) : new Vector3(0.18f, 0.18f, 0.75f), darkSteel, 0f, 0f, 0.7f);
-        builder.AddBox(center + wallDir * 0.35f - Vector3.up * (height * 0.35f), alongX ? new Vector3(0.75f, 0.18f, 0.18f) : new Vector3(0.18f, 0.18f, 0.75f), darkSteel, 0f, 0f, 0.7f);
-        // Dark steel sign backing frame
-        Vector3 frameSz = alongX ? new Vector3(0.24f, height + 0.35f, width + 0.25f) : new Vector3(width + 0.25f, height + 0.35f, 0.24f);
-        builder.AddBox(center, frameSz, darkSteel, 0f, 0f, 0.65f, skipBottom: false);
-        // Glowing neon display panel on both sides
-        Vector3 glowSz = alongX ? new Vector3(0.32f, height - 0.15f, width - 0.12f) : new Vector3(width - 0.12f, height - 0.15f, 0.32f);
-        builder.AddBox(center, glowSz, neonCol, 1f, neonCode, 0f, skipBottom: false);
-    }
-
-    void AddExteriorPipeBundle(Vector3 basePos, float height, Color darkSteel, Color accentCol)
-    {
-        builder.AddCylinder(basePos, 0.22f, 0.22f, height, 6, darkSteel, 0.7f);
-        builder.AddCylinder(basePos + new Vector3(0.32f, 0f, 0.12f), 0.14f, 0.14f, height * 0.92f, 6, accentCol, 0.55f);
-        // Pipe clamps every 4.5m
-        for (float y = 3.0f; y < height - 1.0f; y += 4.5f)
-            builder.AddBox(new Vector3(basePos.x + 0.15f, y, basePos.z + 0.05f), new Vector3(0.75f, 0.25f, 0.55f), darkSteel, 0f, 0f, 0.7f);
-    }
-
-    void PopulateCyberWindows(ref DetRng rng, Vector3 boxCenterXZ, float w, float d, float startY, float floorH, int floorCount, Color frameCol, Color glassCol, float neonCode, Color neonCol, bool hasACBoxes)
+    // -------------------------------------------------------------------------
+    // Modular Grammar Helpers
+    // -------------------------------------------------------------------------
+    void AddFacadeWindows(ref DetRng rng, Vector3 centerXZ, float w, float d, float startY, float floorH, int floorCount, Color frameCol, Color glassCol, Color acCol, float litRate, bool allowBalconies, bool allowLouverStrip)
     {
         if (floorCount <= 0) return;
-        float baySpacing = rng.Range(2.15f, 2.65f);
-        float winW = Mathf.Clamp(baySpacing * rng.Range(0.54f, 0.70f), 1.1f, 1.75f);
-        float winH = Mathf.Clamp(floorH * rng.Range(0.48f, 0.60f), 1.25f, 1.85f);
-        float litRate = rng.Range(0.45f, 0.72f);
+        float baySpacing = rng.Range(2.35f, 2.85f);
+        float winW = Mathf.Clamp(baySpacing * rng.Range(0.44f, 0.56f), 0.92f, 1.42f);
+        float winH = Mathf.Clamp(floorH * rng.Range(0.36f, 0.46f), 0.85f, 1.25f);
 
-        int baysX = Mathf.Max(1, Mathf.FloorToInt((w - 1.4f) / baySpacing));
-        int baysZ = Mathf.Max(1, Mathf.FloorToInt((d - 1.4f) / baySpacing));
+        int baysX = Mathf.Max(1, Mathf.FloorToInt((w - 1.6f) / baySpacing));
+        int baysZ = Mathf.Max(1, Mathf.FloorToInt((d - 1.6f) / baySpacing));
 
         for (int f = 0; f < floorCount; f++)
         {
-            float wy = startY + f * floorH + floorH * 0.52f;
+            float wy = startY + f * floorH + floorH * 0.54f;
+
+            // Horizontal floor concrete slab ledge
+            builder.AddBoxAO(new Vector3(centerXZ.x, startY + (f + 1) * floorH, centerXZ.z), new Vector3(w + 0.28f, 0.20f, d + 0.28f), frameCol, MatSteel, EmOff, 0.5f, 0.90f, 0.42f);
+
             for (int i = 0; i < baysX; i++)
             {
-                float wx = boxCenterXZ.x - ((baysX - 1) * baySpacing) * 0.5f + i * baySpacing;
-                float litF = rng.Chance(litRate) ? rng.Range(0.16f, 0.96f) : 0f;
-                float litB = rng.Chance(litRate) ? rng.Range(0.16f, 0.96f) : 0f;
-                builder.AddRecessedWindow(new Vector3(wx, wy, boxCenterXZ.z + d * 0.5f), Vector3.forward, Vector3.left, winW, winH, 0.16f, frameCol, glassCol, litF, addDivider: true);
-                builder.AddRecessedWindow(new Vector3(wx, wy, boxCenterXZ.z - d * 0.5f), Vector3.back, Vector3.right, winW, winH, 0.16f, frameCol, glassCol, litB, addDivider: true);
-
-                // Wall-mounted AC / cyber condenser unit below random windows
-                if (hasACBoxes && rng.Chance(0.32f))
+                float wx = centerXZ.x - ((baysX - 1) * baySpacing) * 0.5f + i * baySpacing;
+                if (allowLouverStrip && i == 0 && f % 2 == 1)
                 {
-                    builder.AddBox(new Vector3(wx + winW * 0.35f, wy - winH * 0.62f, boxCenterXZ.z + d * 0.5f + 0.32f), new Vector3(0.68f, 0.48f, 0.48f), frameCol, 0f, 0f, 0.6f, skipBottom: false);
+                    // Replace a bay with louvered HVAC intake panel for industrial authenticity
+                    builder.AddBoxAO(new Vector3(wx, wy, centerXZ.z + d * 0.5f + 0.12f), new Vector3(winW + 0.2f, winH + 0.2f, 0.28f), acCol, MatLouver, EmOff, 0.5f, 0.86f, 0.46f);
+                    continue;
                 }
+                float litF = rng.Chance(litRate) ? rng.Range(0.18f, 0.96f) : 0f;
+                float litB = rng.Chance(litRate) ? rng.Range(0.18f, 0.96f) : 0f;
+                builder.AddSlitWindowWithHood(new Vector3(wx, wy, centerXZ.z + d * 0.5f), Vector3.forward, Vector3.left, winW, winH, frameCol, glassCol, litF, true, rng.Chance(0.28f), acCol);
+                builder.AddSlitWindowWithHood(new Vector3(wx, wy, centerXZ.z - d * 0.5f), Vector3.back, Vector3.right, winW, winH, frameCol, glassCol, litB, true, rng.Chance(0.22f), acCol);
             }
             for (int i = 0; i < baysZ; i++)
             {
-                float wz = boxCenterXZ.z - ((baysZ - 1) * baySpacing) * 0.5f + i * baySpacing;
-                float litR = rng.Chance(litRate) ? rng.Range(0.16f, 0.96f) : 0f;
-                float litL = rng.Chance(litRate) ? rng.Range(0.16f, 0.96f) : 0f;
-                builder.AddRecessedWindow(new Vector3(boxCenterXZ.x + w * 0.5f, wy, wz), Vector3.right, Vector3.forward, winW, winH, 0.16f, frameCol, glassCol, litR, addDivider: true);
-                builder.AddRecessedWindow(new Vector3(boxCenterXZ.x - w * 0.5f, wy, wz), Vector3.left, Vector3.back, winW, winH, 0.16f, frameCol, glassCol, litL, addDivider: true);
+                float wz = centerXZ.z - ((baysZ - 1) * baySpacing) * 0.5f + i * baySpacing;
+                float litR = rng.Chance(litRate) ? rng.Range(0.18f, 0.96f) : 0f;
+                float litL = rng.Chance(litRate) ? rng.Range(0.18f, 0.96f) : 0f;
+                builder.AddSlitWindowWithHood(new Vector3(centerXZ.x + w * 0.5f, wy, wz), Vector3.right, Vector3.forward, winW, winH, frameCol, glassCol, litR, true, rng.Chance(0.26f), acCol);
+                builder.AddSlitWindowWithHood(new Vector3(centerXZ.x - w * 0.5f, wy, wz), Vector3.left, Vector3.back, winW, winH, frameCol, glassCol, litL, true, rng.Chance(0.22f), acCol);
             }
         }
     }
 
-    void AddCyberRooftopCluster(ref DetRng rng, Vector3 roofCenter, float spanW, float spanD, Color darkSteel, Color trimCol, Color accentCol, float neonCode, Color neonCol, bool includeSpire, bool includeHoloBillboard)
+    void AddRooftopSlumCluster(ref DetRng rng, Vector3 roofCenter, float spanW, float spanD, Color darkSteel, Color steelCol, Color corrCol, Color accentCol, Color neonCol, bool includeShack, bool includeBillboard, ref float totalH)
     {
-        // HVAC chiller units + ducting
-        int cnt = rng.RangeInt(2, 5);
-        for (int i = 0; i < cnt; i++)
+        // Corrugated rooftop utility shack / stairwell penthouse
+        if (includeShack && spanW > 3.2f && spanD > 3.2f)
         {
-            float hx = roofCenter.x + rng.Range(-spanW * 0.38f, spanW * 0.38f);
-            float hz = roofCenter.z + rng.Range(-spanD * 0.38f, spanD * 0.38f);
-            float bw = rng.Range(1.0f, 2.0f), bh = rng.Range(0.75f, 1.35f), bd = rng.Range(0.9f, 1.7f);
-            builder.AddBox(new Vector3(hx, roofCenter.y + bh * 0.5f, hz), new Vector3(bw, bh, bd), (i % 2 == 0) ? darkSteel : trimCol, 0f, 0f, 0.55f);
+            float sw = rng.Range(2.4f, Mathf.Min(4.2f, spanW * 0.55f));
+            float sd = rng.Range(2.2f, Mathf.Min(3.8f, spanD * 0.55f));
+            float sh = rng.Range(2.0f, 2.8f);
+            Vector3 sp = new Vector3(roofCenter.x - spanW * 0.16f, roofCenter.y + sh * 0.5f, roofCenter.z - spanD * 0.14f);
+            builder.AddBoxAO(sp, new Vector3(sw, sh, sd), corrCol, MatCorrugated, EmOff, 0.45f, 0.92f, 0.50f);
+            builder.AddBoxAO(sp + Vector3.up * (sh * 0.5f + 0.12f), new Vector3(sw + 0.35f, 0.20f, sd + 0.35f), darkSteel, MatSteel, EmOff, 0.6f, 0.94f, 0.45f);
+            totalH = Mathf.Max(totalH, roofCenter.y + sh + 0.25f);
         }
 
-        // Rooftop holographic / neon billboard frame
-        if (includeHoloBillboard && spanW > 3.5f)
+        // HVAC boxes + cylindrical rooftop water tank + roof pipes
+        int hvac = rng.RangeInt(2, 5);
+        for (int i = 0; i < hvac; i++)
         {
-            float bw = Mathf.Min(spanW * 0.85f, 6.2f);
-            float bh = rng.Range(2.2f, 3.2f);
-            float bz = roofCenter.z + spanD * 0.30f;
-            // Support truss legs
-            builder.AddBox(new Vector3(roofCenter.x - bw * 0.38f, roofCenter.y + 1.0f, bz), new Vector3(0.24f, 2.0f, 0.24f), darkSteel, 0f, 0f, 0.7f);
-            builder.AddBox(new Vector3(roofCenter.x + bw * 0.38f, roofCenter.y + 1.0f, bz), new Vector3(0.24f, 2.0f, 0.24f), darkSteel, 0f, 0f, 0.7f);
-            // Billboard frame + glowing panel
-            builder.AddBox(new Vector3(roofCenter.x, roofCenter.y + 1.4f + bh * 0.5f, bz), new Vector3(bw + 0.35f, bh + 0.35f, 0.28f), darkSteel, 0f, 0f, 0.65f, skipBottom: false);
-            builder.AddBox(new Vector3(roofCenter.x, roofCenter.y + 1.4f + bh * 0.5f, bz), new Vector3(bw - 0.12f, bh - 0.12f, 0.36f), neonCol, 1f, neonCode, 0f, skipBottom: false);
+            float hx = roofCenter.x + rng.Range(-spanW * 0.36f, spanW * 0.36f);
+            float hz = roofCenter.z + rng.Range(-spanD * 0.36f, spanD * 0.36f);
+            builder.AddBoxAO(new Vector3(hx, roofCenter.y + 0.45f, hz), new Vector3(rng.Range(0.9f, 1.6f), 0.9f, rng.Range(0.8f, 1.4f)), (i % 2 == 0) ? steelCol : darkSteel, MatLouver, EmOff, 0.5f, 0.88f, 0.45f);
         }
 
-        // Tall cyberpunk communications spire with cross-arms & glowing red aviation beacon
-        if (includeSpire)
+        // Elevated water/coolant tank on legs
+        Vector3 wtPos = new Vector3(roofCenter.x + spanW * 0.24f, roofCenter.y, roofCenter.z - spanD * 0.22f);
+        builder.AddStrut(wtPos + new Vector3(-0.55f, 0f, -0.55f), wtPos + new Vector3(-0.55f, 1.2f, -0.55f), 0.08f, darkSteel);
+        builder.AddStrut(wtPos + new Vector3( 0.55f, 0f,  0.55f), wtPos + new Vector3( 0.55f, 1.2f,  0.55f), 0.08f, darkSteel);
+        builder.AddCylinder(wtPos + Vector3.up * 1.1f, 0.85f, 0.85f, 1.9f, 8, steelCol, MatSteel, 0.65f);
+
+        // Rooftop steel-truss real-typography neon billboard
+        if (includeBillboard && spanW > 3.2f)
         {
-            float mh = rng.Range(4.8f, 8.2f);
-            Vector3 mp = new Vector3(roofCenter.x + rng.Range(-spanW * 0.15f, spanW * 0.15f), roofCenter.y, roofCenter.z + rng.Range(-spanD * 0.15f, spanD * 0.15f));
-            builder.AddCylinder(mp, 0.24f, 0.07f, mh, 6, darkSteel, 0.75f);
-            builder.AddBox(mp + Vector3.up * (mh * 0.55f), new Vector3(2.2f, 0.12f, 0.12f), accentCol, 0f, 0f, 0.7f);
-            builder.AddBox(mp + Vector3.up * (mh * 0.78f), new Vector3(0.12f, 0.12f, 1.6f), accentCol, 0f, 0f, 0.7f);
-            builder.AddBox(mp + Vector3.up * (mh + 0.20f), new Vector3(0.36f, 0.36f, 0.36f), new Color(1.0f, 0.14f, 0.10f), 1f, 2.0f, 0f);
+            float bw = Mathf.Clamp(spanW * 0.82f, 3.2f, 5.4f);
+            float bh = rng.Range(1.75f, 2.5f);
+            Vector3 bp = new Vector3(roofCenter.x, roofCenter.y + 1.35f + bh * 0.5f, roofCenter.z + spanD * 0.26f);
+            builder.AddStrut(new Vector3(bp.x - bw * 0.36f, roofCenter.y, bp.z), new Vector3(bp.x - bw * 0.36f, bp.y, bp.z), 0.10f, darkSteel);
+            builder.AddStrut(new Vector3(bp.x + bw * 0.36f, roofCenter.y, bp.z), new Vector3(bp.x + bw * 0.36f, bp.y, bp.z), 0.10f, darkSteel);
+            builder.AddStrut(new Vector3(bp.x - bw * 0.36f, roofCenter.y, bp.z - 0.9f), new Vector3(bp.x - bw * 0.36f, bp.y, bp.z), 0.07f, darkSteel);
+            builder.AddStrut(new Vector3(bp.x + bw * 0.36f, roofCenter.y, bp.z - 0.9f), new Vector3(bp.x + bw * 0.36f, bp.y, bp.z), 0.07f, darkSteel);
+            int hIdx = HorizMarketSigns[rng.RangeInt(0, HorizMarketSigns.Length)];
+            builder.AddSignPanel(bp, Vector3.forward, bw, bh, false, hIdx, darkSteel, true, false, Vector3.zero);
+            totalH = Mathf.Max(totalH, bp.y + bh * 0.5f);
+        }
+
+        // Rooftop antenna mast + red aviation beacon
+        float mh = rng.Range(3.6f, 6.4f);
+        Vector3 mp = new Vector3(roofCenter.x + rng.Range(-spanW * 0.2f, spanW * 0.2f), roofCenter.y, roofCenter.z + rng.Range(-spanD * 0.2f, spanD * 0.2f));
+        builder.AddCylinder(mp, 0.16f, 0.05f, mh, 6, darkSteel, MatSteel, 0.75f);
+        builder.AddBoxAO(mp + Vector3.up * (mh * 0.65f), new Vector3(1.6f, 0.10f, 0.10f), accentCol, MatSteel, EmOff, 0.7f, 0.9f, 0.7f);
+        builder.AddBoxAO(mp + Vector3.up * (mh + 0.16f), new Vector3(0.28f, 0.28f, 0.28f), new Color(1f, 0.14f, 0.10f), MatSteel, EmBeacon, 0f, 1f, 1f);
+        totalH = Mathf.Max(totalH, roofCenter.y + mh + 0.3f);
+    }
+
+    // -------------------------------------------------------------------------
+    // District-Level Connections: Inter-Building Catenary Power Cables, Overhead Pipe Bridges & Street Poles
+    // -------------------------------------------------------------------------
+    void BuildDistrictConnections(ref DetRng rng, Func<float, float, float> sampleTerrainY, Material mat)
+    {
+        if (buildings.Count < 2) return;
+        districtConnBuilder.Clear();
+
+        Color cableCol = new Color(0.035f, 0.038f, 0.048f);
+        Color bridgeSteel = new Color(0.11f, 0.12f, 0.14f);
+        Color bridgePipe = new Color(0.32f, 0.18f, 0.10f);
+        Color darkSteel = new Color(0.065f, 0.072f, 0.082f);
+
+        int[] connPerBld = new int[buildings.Count];
+        for (int i = 0; i < buildings.Count; i++)
+        {
+            if (connPerBld[i] >= 2) continue;
+            var a = buildings[i];
+            int bestJ = -1;
+            float bestD2 = float.MaxValue;
+
+            for (int j = i + 1; j < buildings.Count; j++)
+            {
+                if (connPerBld[j] >= 2) continue;
+                var b = buildings[j];
+                float dx = b.Center.x - a.Center.x;
+                float dz = b.Center.z - a.Center.z;
+                float d2 = dx * dx + dz * dz;
+                if (d2 >= 100f && d2 <= 784f && d2 < bestD2)
+                {
+                    bestD2 = d2;
+                    bestJ = j;
+                }
+            }
+
+            if (bestJ < 0) continue;
+            var nb = buildings[bestJ];
+            connPerBld[i]++;
+            connPerBld[bestJ]++;
+
+            float dist = Mathf.Sqrt(bestD2);
+            Vector3 dir = (new Vector3(nb.Center.x, 0f, nb.Center.z) - new Vector3(a.Center.x, 0f, a.Center.z)).normalized;
+            Vector3 perp = new Vector3(-dir.z, 0f, dir.x);
+
+            float yA = a.Center.y + Mathf.Clamp(a.Height * 0.58f, 9.2f, 15.0f);
+            float yB = nb.Center.y + Mathf.Clamp(nb.Height * 0.58f, 9.2f, 15.0f);
+            Vector3 pA = new Vector3(a.Center.x, yA, a.Center.z) + dir * (Mathf.Min(a.HalfW, a.HalfD) * 0.85f);
+            Vector3 pB = new Vector3(nb.Center.x, yB, nb.Center.z) - dir * (Mathf.Min(nb.HalfW, nb.HalfD) * 0.85f);
+
+            // Overhead draped power/data cable bundle (safe height & gentle sag so never clips sand/tanks)
+            int lines = rng.RangeInt(2, 4);
+            for (int c = 0; c < lines; c++)
+            {
+                float off = (c - (lines - 1) * 0.5f) * 0.45f;
+                float maxSag = Mathf.Max(0.45f, Mathf.Min(yA, yB) - Mathf.Max(a.Center.y, nb.Center.y) - 6.0f);
+                float sag = Mathf.Min(dist * rng.Range(0.06f, 0.10f), maxSag);
+                districtConnBuilder.AddCatenaryCable(pA + perp * off, pB + perp * off, sag, 0.055f, 6, cableCol);
+            }
+
+            // 22% of close neighbors get a high-clearance industrial overhead pipe bridge connecting wall-to-wall
+            if (dist < 22f && rng.Chance(0.24f))
+            {
+                float byA = a.Center.y + Mathf.Clamp(a.Height * 0.62f, 10.2f, 13.8f);
+                float byB = nb.Center.y + Mathf.Clamp(nb.Height * 0.62f, 10.2f, 13.8f);
+                float by = (byA + byB) * 0.5f;
+                Vector3 bp0 = new Vector3(a.Center.x, by, a.Center.z) + dir * (Mathf.Min(a.HalfW, a.HalfD) * 0.45f);
+                Vector3 bp1 = new Vector3(nb.Center.x, by, nb.Center.z) - dir * (Mathf.Min(nb.HalfW, nb.HalfD) * 0.45f);
+                districtConnBuilder.AddPipePath(new[] { bp0 + perp * 0.45f, bp1 + perp * 0.45f }, 0.24f, 6, bridgePipe, darkSteel);
+                districtConnBuilder.AddPipePath(new[] { bp0 - perp * 0.45f, bp1 - perp * 0.45f }, 0.18f, 6, bridgeSteel, darkSteel);
+                districtConnBuilder.AddStrut(bp0 + Vector3.up * 0.65f, bp1 + Vector3.up * 0.65f, 0.08f, darkSteel);
+            }
+        }
+
+        // Cyberpunk street utility poles alongside outer buildings draping cables into facades
+        int poleStep = Mathf.Max(2, buildings.Count / 16);
+        for (int i = 0; i < buildings.Count; i += poleStep)
+        {
+            var b = buildings[i];
+            float ang = rng.Range(0f, Mathf.PI * 2f);
+            float rad = Mathf.Max(b.HalfW, b.HalfD) + rng.Range(2.4f, 3.8f);
+            float px = b.Center.x + Mathf.Cos(ang) * rad;
+            float pz = b.Center.z + Mathf.Sin(ang) * rad;
+
+            Stage9ARtsBootstrap.SampleGroundSurface(px, pz, out _, out _, out bool isRoad);
+            if (isRoad) continue;
+
+            float py = sampleTerrainY(px, pz);
+            float poleH = rng.Range(8.5f, 10.5f);
+            Vector3 pBase = new Vector3(px, py - 0.5f, pz);
+            districtConnBuilder.AddCylinder(pBase, 0.18f, 0.12f, poleH + 0.5f, 6, darkSteel, MatSteel, 0.7f);
+            // Cross-arm + small glowing street beacon
+            Vector3 toBld = (new Vector3(b.Center.x, 0f, b.Center.z) - new Vector3(px, 0f, pz)).normalized;
+            Vector3 side = new Vector3(-toBld.z, 0f, toBld.x);
+            Vector3 poleTop = new Vector3(px, py + poleH - 0.35f, pz);
+            districtConnBuilder.AddStrut(poleTop - side * 1.1f, poleTop + side * 1.1f, 0.06f, bridgeSteel);
+            districtConnBuilder.AddBoxAO(poleTop + toBld * 0.45f, new Vector3(0.35f, 0.16f, 0.35f), new Color(1.0f, 0.62f, 0.14f), MatSteel, EmDirectNeon, 0f, 1f, 1f);
+
+            // Sagging feeder cables from pole into building wall
+            Vector3 bAttach = new Vector3(b.Center.x, b.Center.y + Mathf.Min(b.Height * 0.6f, 9.5f), b.Center.z) - toBld * (Mathf.Min(b.HalfW, b.HalfD) * 0.75f);
+            districtConnBuilder.AddCatenaryCable(poleTop - side * 0.7f, bAttach - side * 0.6f, 0.75f, 0.045f, 5, cableCol);
+            districtConnBuilder.AddCatenaryCable(poleTop + side * 0.7f, bAttach + side * 0.6f, 0.85f, 0.045f, 5, cableCol);
+        }
+
+        if (districtConnBuilder.TriCount > 0)
+        {
+            connectionsMesh = districtConnBuilder.Bake("Stage9F_DistrictConnections");
+            connectionsGo = new GameObject("Stage9F_DistrictConnections");
+            connectionsGo.transform.SetParent(districtRoot.transform, false);
+            connectionsGo.layer = 0;
+            var mf = connectionsGo.AddComponent<MeshFilter>();
+            mf.sharedMesh = connectionsMesh;
+            var mr = connectionsGo.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = mat;
+            mr.shadowCastingMode = ShadowCastingMode.On;
+            mr.receiveShadows = true;
+            TotalTriangles += districtConnBuilder.TriCount;
         }
     }
 
@@ -1055,7 +1721,7 @@ public sealed class Stage9FCityDistrict
         int minCz = Mathf.Max(0, grid.WorldToCellZ(Fix32.FromMilli((int)((b.Center.z - boundR) * 1000f))));
         int maxCz = Mathf.Min(grid.Height - 1, grid.WorldToCellZ(Fix32.FromMilli((int)((b.Center.z + boundR) * 1000f))));
 
-        float infPad = 3.6f;
+        float infPad = 3.2f;
         for (int cz = minCz; cz <= maxCz; cz++)
         {
             for (int cx = minCx; cx <= maxCx; cx++)
