@@ -35,6 +35,15 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public string[] tracksSubmeshRoles;
     public string[] turretSubmeshRoles;
     public string[] barrelSubmeshRoles;
+    [Header("Tank LOD1 Assets (9B)")]
+    public Mesh hullMeshLod1;
+    public Mesh tracksMeshLod1;
+    public Mesh turretMeshLod1;
+    public Mesh barrelMeshLod1;
+    public string[] hullSubmeshRolesLod1;
+    public string[] tracksSubmeshRolesLod1;
+    public string[] turretSubmeshRolesLod1;
+    public string[] barrelSubmeshRolesLod1;
     public Vector3 turretLocalPos = new Vector3(0f, 1.56f, -0.22f);
     public Vector3 barrelLocalPos = new Vector3(0f, 0.28f, -1.36f);
     public Vector3 muzzleLocalOffset = new Vector3(0f, 0f, -5.48f);
@@ -180,7 +189,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 string.Equals(args[i], "--bench9a", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--tc-sweep", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--infantry-showcase", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(args[i], "--city-showcase", StringComparison.OrdinalIgnoreCase))
+                string.Equals(args[i], "--city-showcase", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench9b", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench9b-sim", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;

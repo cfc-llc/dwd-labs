@@ -48,6 +48,38 @@ public static class Stage9ABuilder
         Mesh turretMesh = Build279Part("Tank_Turret", "Obj279_Turret_Mesh.asset", out string[] turretRoles, out var turretNode);
         Mesh barrelMesh = Build279Part("Tank_Barrel", "Obj279_Barrel_Mesh.asset", out string[] barrelRoles, out var barrelNode);
 
+        string glb279Lod1Path = Path.GetFullPath("Assets/Stage9A/Assets/Object279_V3_TC_B_LOD1.glb");
+        Mesh hullMeshLod1 = hullMesh, tracksMeshLod1 = tracksMesh, turretMeshLod1 = turretMesh, barrelMeshLod1 = barrelMesh;
+        string[] hullRolesLod1 = hullRoles, tracksRolesLod1 = tracksRoles, turretRolesLod1 = turretRoles, barrelRolesLod1 = barrelRoles;
+        if (File.Exists(glb279Lod1Path))
+        {
+            var raw279Lod1 = Stage8FGlbData.Load(glb279Lod1Path);
+            Mesh Build279Lod1Part(string nodeName, string assetFileName, out string[] roles)
+            {
+                var nd = raw279Lod1.nodes.Find(n => n.name == nodeName);
+                if (nd == null || nd.meshIndex < 0)
+                    throw new System.Exception($"[Stage9A] Missing LOD1 node {nodeName} in {glb279Lod1Path}");
+                var mData = raw279Lod1.meshes[nd.meshIndex];
+                roles = new string[mData.primitives.Count];
+                for (int i = 0; i < mData.primitives.Count; i++)
+                {
+                    string mn = mData.primitives[i].materialName ?? "";
+                    if (mn.Contains("Armor")) roles[i] = "Armor";
+                    else if (mn.Contains("Tracks")) roles[i] = "Tracks";
+                    else if (mn.Contains("Headlight")) roles[i] = "Headlight";
+                    else if (mn.Contains("Optics")) roles[i] = "Optics";
+                    else if (mn.Contains("BoreBlack")) roles[i] = "BoreBlack";
+                    else roles[i] = "DarkMetal";
+                }
+                Mesh rawMesh = Stage8FGeometryTools.BuildRawGlbMesh(mData, Path.GetFileNameWithoutExtension(assetFileName), fixOpenSheetWinding: false, flatFacet: true);
+                return Stage8FGeometryTools.SaveMeshAsset(rawMesh, $"Assets/Stage9A/Meshes/{assetFileName}");
+            }
+            hullMeshLod1 = Build279Lod1Part("Tank_Hull_LOD1", "Obj279_LOD1_Hull_Mesh.asset", out hullRolesLod1);
+            tracksMeshLod1 = Build279Lod1Part("Tank_Tracks_LOD1", "Obj279_LOD1_Tracks_Mesh.asset", out tracksRolesLod1);
+            turretMeshLod1 = Build279Lod1Part("Tank_Turret_LOD1", "Obj279_LOD1_Turret_Mesh.asset", out turretRolesLod1);
+            barrelMeshLod1 = Build279Lod1Part("Tank_Barrel_LOD1", "Obj279_LOD1_Barrel_Mesh.asset", out barrelRolesLod1);
+        }
+
         // Create Blue (Voronoi Desert + Cobalt Scheme B) / Red (Digital Camo + Crimson Scheme B) / Isolated Hardware materials
         Material olive = AssetDatabase.LoadAssetAtPath<Material>("Assets/Stage8F/Generated/Materials/Mat_Tank_ArmorOlive.mat");
         Material darkMetalTpl = AssetDatabase.LoadAssetAtPath<Material>("Assets/Stage8F/Generated/Materials/Mat_Tank_DarkMetal.mat");
@@ -133,6 +165,14 @@ public static class Stage9ABuilder
         bootstrap.tracksSubmeshRoles = tracksRoles;
         bootstrap.turretSubmeshRoles = turretRoles;
         bootstrap.barrelSubmeshRoles = barrelRoles;
+        bootstrap.hullMeshLod1 = hullMeshLod1;
+        bootstrap.tracksMeshLod1 = tracksMeshLod1;
+        bootstrap.turretMeshLod1 = turretMeshLod1;
+        bootstrap.barrelMeshLod1 = barrelMeshLod1;
+        bootstrap.hullSubmeshRolesLod1 = hullRolesLod1;
+        bootstrap.tracksSubmeshRolesLod1 = tracksRolesLod1;
+        bootstrap.turretSubmeshRolesLod1 = turretRolesLod1;
+        bootstrap.barrelSubmeshRolesLod1 = barrelRolesLod1;
         bootstrap.turretLocalPos = turretNode.localPosition;
         bootstrap.barrelLocalPos = barrelNode.localPosition;
         bootstrap.muzzleLocalOffset = new Vector3(0f, 0f, -5.48f);
@@ -263,17 +303,64 @@ public static class Stage9ABuilder
         debugOverlay.unlitTemplateMaterial = unlitFxMat;
         benchRunner.bootstrap = bootstrap;
 
+        EnsureStage9BInstancedTemplates();
+
         EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene(), ScenePath);
         AssetDatabase.SaveAssets();
         AssetDatabase.ForceReserializeAssets(new[]
         {
             "Assets/Stage9A/Materials/Mat_Tank_ArmorBlue.mat",
-            "Assets/Stage9A/Materials/Mat_Tank_ArmorRed.mat"
+            "Assets/Stage9A/Materials/Mat_Tank_ArmorRed.mat",
+            "Assets/Resources/Stage9B_TankInstanced_Template.mat",
+            "Assets/Resources/Stage9B_HeadlightBeam_Template.mat",
+            "Assets/Resources/Stage9B_Tracer_Template.mat"
         });
         string blueYaml = File.ReadAllText("Assets/Stage9A/Materials/Mat_Tank_ArmorBlue.mat");
         if (!blueYaml.Contains("_PaintMode: 1") || !blueYaml.Contains("_TeamColor:") || !blueYaml.Contains("_TeamColorAlpha: 0.75"))
             throw new System.Exception($"[Stage9A] Mat_Tank_ArmorBlue.mat failed to serialize _PaintMode/_TeamColor/_TeamColorAlpha!\n{blueYaml}");
+        foreach (string tplPath in new[]
+        {
+            "Assets/Resources/Stage9B_TankInstanced_Template.mat",
+            "Assets/Resources/Stage9B_HeadlightBeam_Template.mat",
+            "Assets/Resources/Stage9B_Tracer_Template.mat"
+        })
+        {
+            string tplYaml = File.ReadAllText(tplPath);
+            if (!tplYaml.Contains("m_EnableInstancingVariants: 1"))
+                throw new System.Exception($"[Stage9A] {tplPath} missing m_EnableInstancingVariants: 1!\n{tplYaml}");
+        }
         Debug.Log($"[Stage9A] Scene built and saved: {ScenePath}");
+    }
+
+    static void EnsureStage9BInstancedTemplates()
+    {
+        Directory.CreateDirectory("Assets/Resources");
+
+        Material CreateOrUpdateTemplate(string path, string shaderName, Shader fallbackShader)
+        {
+            Shader sh = Shader.Find(shaderName) ?? fallbackShader;
+            if (sh == null)
+                throw new System.Exception($"[Stage9A] Missing shader '{shaderName}' for {path}");
+            var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (mat == null)
+            {
+                mat = new Material(sh);
+                AssetDatabase.CreateAsset(mat, path);
+            }
+            else if (mat.shader != sh)
+            {
+                mat.shader = sh;
+            }
+            mat.enableInstancing = true;
+            EditorUtility.SetDirty(mat);
+            return mat;
+        }
+
+        Shader tankFallback = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Resources/Stage9B_TankInstanced.shader");
+        Shader beamFallback = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Resources/Stage9B_HeadlightBeam.shader");
+        CreateOrUpdateTemplate("Assets/Resources/Stage9B_TankInstanced_Template.mat", "Stage9B/TankInstanced", tankFallback);
+        CreateOrUpdateTemplate("Assets/Resources/Stage9B_HeadlightBeam_Template.mat", "Stage9B/HeadlightBeam", beamFallback);
+        CreateOrUpdateTemplate("Assets/Resources/Stage9B_Tracer_Template.mat", "Universal Render Pipeline/Unlit", Shader.Find("Sprites/Default"));
     }
 
     static Material CreateOrUpdateTankMat(string path, Material template, Color color, float metallic, float roughness,

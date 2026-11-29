@@ -48,10 +48,10 @@ namespace Dwd.SimCore
 
         private readonly List<SimCommand> commandQueue = new List<SimCommand>(128);
         private readonly List<SimEvent> eventBuffer = new List<SimEvent>(128);
-        private readonly int[] queryBuffer = new int[256];
-        private readonly FixVec2[] rawSlotBuffer = new FixVec2[128];
-        private readonly FixVec2[] slotBuffer = new FixVec2[128];
-        private readonly byte[] roleBuffer = new byte[128];
+        private readonly int[] queryBuffer;
+        private readonly FixVec2[] rawSlotBuffer;
+        private readonly FixVec2[] slotBuffer;
+        private readonly byte[] roleBuffer;
         private readonly FixVec2[] preStepPos;
         private readonly byte[] wallContactTicks;
         private readonly FixVec2[] prevStepDelta;
@@ -66,6 +66,8 @@ namespace Dwd.SimCore
         private readonly byte[] bikeIgnoreCooldown;
         public Func<Fix32, Fix32, Fix32> GroundHeightSampler;
         private int nextCommandSeq = 1;
+        private int projectileCursor;
+        private int QueryCap => TankCount > 256 ? 64 : queryBuffer.Length;
 
         public SimWorld(SimMapGrid map, SimConfig config, uint seed = 0x13579BDFu, int maxTanks = 128, int maxProjectiles = 256)
         {
@@ -77,6 +79,12 @@ namespace Dwd.SimCore
             Fix32 worldW = Map.CellSize * Map.Width;
             Fix32 worldH = Map.CellSize * Map.Height;
             Spatial = new SpatialGrid(Map.OriginX, Map.OriginZ, worldW, worldH, Fix32.FromInt(10), maxTanks);
+
+            int bufCap = Math.Max(256, maxTanks);
+            queryBuffer = new int[bufCap];
+            rawSlotBuffer = new FixVec2[bufCap];
+            slotBuffer = new FixVec2[bufCap];
+            roleBuffer = new byte[bufCap];
 
             Tanks = new TankState[maxTanks];
             preStepPos = new FixVec2[maxTanks];
@@ -594,7 +602,7 @@ namespace Dwd.SimCore
                     FixVec2 leftGoal = cmd.TargetPos;
                     FixVec2 rightGoal = cmd.TargetPos;
 
-                    if (!allInfantry && assignedOrder == OrderType.AttackMove && validCount >= 2 &&
+                    if (!allInfantry && assignedOrder == OrderType.AttackMove && validCount >= 2 && validCount <= 128 &&
                         TryFindEnemyClusterNear(cmd.Team, cmd.TargetPos, Fix32.FromInt(65), out enemyAnchor))
                     {
                         usedEncirclement = FlowFields.AssignEncirclementSlots(
@@ -605,7 +613,10 @@ namespace Dwd.SimCore
 
                     if (!usedEncirclement)
                     {
-                        FlowFields.AssignGroupSlotsMatched(cmd.TargetPos, Tanks, queryBuffer, validCount, slotSpacing, CurrentTick, rawSlotBuffer, slotBuffer);
+                        if (validCount > 128)
+                            FlowFields.AssignGroupSlotsFast(cmd.TargetPos, validCount, slotSpacing, CurrentTick, slotBuffer);
+                        else
+                            FlowFields.AssignGroupSlotsMatched(cmd.TargetPos, Tanks, queryBuffer, validCount, slotSpacing, CurrentTick, rawSlotBuffer, slotBuffer);
                     }
 
                     for (int i = 0; i < validCount; i++)
@@ -1938,7 +1949,7 @@ namespace Dwd.SimCore
                 Fix32 maxHeadBlock = Fix32.Zero;
                 FixVec2 blockerAway = FixVec2.Zero;
                 Fix32 queryRad = Fix32.FromInt(7);
-                int nCount = Spatial.QueryRadius(t.Pos, queryRad, Tanks, queryBuffer, queryBuffer.Length);
+                int nCount = Spatial.QueryRadius(t.Pos, queryRad, Tanks, queryBuffer, QueryCap);
                 for (int k = 0; k < nCount; k++)
                 {
                     int otherId = queryBuffer[k];
@@ -2103,7 +2114,7 @@ namespace Dwd.SimCore
                 Fix32 maxHeadBlock = Fix32.Zero;
                 FixVec2 blockerAway = FixVec2.Zero;
                 Fix32 queryRad = Fix32.FromInt(7);
-                int nCount = Spatial.QueryRadius(t.Pos, queryRad, Tanks, queryBuffer, queryBuffer.Length);
+                int nCount = Spatial.QueryRadius(t.Pos, queryRad, Tanks, queryBuffer, QueryCap);
                 for (int k = 0; k < nCount; k++)
                 {
                     int otherId = queryBuffer[k];
@@ -2234,7 +2245,7 @@ namespace Dwd.SimCore
                 FixVec2 refDir = moveDir.Normalized();
                 FixVec2 sepForce = FixVec2.Zero;
                 Fix32 yieldSpeedCap = maxAllowedSpeed;
-                int nCount = Spatial.QueryRadius(t.Pos, sepRadius, Tanks, queryBuffer, queryBuffer.Length);
+                int nCount = Spatial.QueryRadius(t.Pos, sepRadius, Tanks, queryBuffer, QueryCap);
                 for (int k = 0; k < nCount; k++)
                 {
                     int otherId = queryBuffer[k];
@@ -2698,37 +2709,64 @@ namespace Dwd.SimCore
             bool airOnly = enemies.Count == 0;
             if (airOnly) enemies.AddRange(airEnemies);
 
-            // Spatial clustering of enemies (merge within 48m) so armies assign coordinated encirclement arcs
-            Fix32 clusterRadSq = Fix32.FromInt(48);
-            long mergeSq = (long)clusterRadSq.Raw * clusterRadSq.Raw;
-            var clusterCentroids = new List<FixVec2>(8);
-            var clusterReachable = new List<FlowField>(8);
-            var assigned = new bool[enemies.Count];
-
-            for (int a = 0; a < enemies.Count; a++)
+            // Spatial clustering of enemies (merge within 48m; O(N) cell bucketing for large armies)
+            var clusterCentroids = new List<FixVec2>(16);
+            var clusterReachable = new List<FlowField>(16);
+            if (enemies.Count > 128)
             {
-                if (assigned[a]) continue;
-                assigned[a] = true;
-                FixVec2 seed = Tanks[enemies[a]].Pos;
-                Fix32 sx = seed.X;
-                Fix32 sz = seed.Z;
-                int cnt = 1;
-                for (int b = a + 1; b < enemies.Count; b++)
+                Fix32 cell48 = Fix32.FromInt(48);
+                var buckets = new SortedDictionary<long, (Fix32 sx, Fix32 sz, int cnt)>();
+                for (int a = 0; a < enemies.Count; a++)
                 {
-                    if (assigned[b]) continue;
-                    if (FixVec2.DistSqRaw(seed, Tanks[enemies[b]].Pos) <= mergeSq)
-                    {
-                        assigned[b] = true;
-                        sx = sx + Tanks[enemies[b]].Pos.X;
-                        sz = sz + Tanks[enemies[b]].Pos.Z;
-                        cnt++;
-                    }
+                    FixVec2 p = Tanks[enemies[a]].Pos;
+                    int bx = (p.X / cell48).ToIntFloor() + 1024;
+                    int bz = (p.Z / cell48).ToIntFloor() + 1024;
+                    long key = ((long)bz << 20) | (uint)bx;
+                    if (buckets.TryGetValue(key, out var cur))
+                        buckets[key] = (cur.sx + p.X, cur.sz + p.Z, cur.cnt + 1);
+                    else
+                        buckets[key] = (p.X, p.Z, 1);
                 }
-                FixVec2 cent = new FixVec2(sx / cnt, sz / cnt);
-                clusterCentroids.Add(cent);
-                int cx = Map.WorldToCellX(cent.X);
-                int cz = Map.WorldToCellZ(cent.Z);
-                clusterReachable.Add(FlowFields.GetOrCompute(cx, cz, CurrentTick));
+                foreach (var kv in buckets)
+                {
+                    FixVec2 cent = new FixVec2(kv.Value.sx / kv.Value.cnt, kv.Value.sz / kv.Value.cnt);
+                    clusterCentroids.Add(cent);
+                    int cx = Map.WorldToCellX(cent.X);
+                    int cz = Map.WorldToCellZ(cent.Z);
+                    clusterReachable.Add(FlowFields.GetOrCompute(cx, cz, CurrentTick));
+                }
+            }
+            else
+            {
+                Fix32 clusterRadSq = Fix32.FromInt(48);
+                long mergeSq = (long)clusterRadSq.Raw * clusterRadSq.Raw;
+                var assigned = new bool[enemies.Count];
+
+                for (int a = 0; a < enemies.Count; a++)
+                {
+                    if (assigned[a]) continue;
+                    assigned[a] = true;
+                    FixVec2 seed = Tanks[enemies[a]].Pos;
+                    Fix32 sx = seed.X;
+                    Fix32 sz = seed.Z;
+                    int cnt = 1;
+                    for (int b = a + 1; b < enemies.Count; b++)
+                    {
+                        if (assigned[b]) continue;
+                        if (FixVec2.DistSqRaw(seed, Tanks[enemies[b]].Pos) <= mergeSq)
+                        {
+                            assigned[b] = true;
+                            sx = sx + Tanks[enemies[b]].Pos.X;
+                            sz = sz + Tanks[enemies[b]].Pos.Z;
+                            cnt++;
+                        }
+                    }
+                    FixVec2 cent = new FixVec2(sx / cnt, sz / cnt);
+                    clusterCentroids.Add(cent);
+                    int cx = Map.WorldToCellX(cent.X);
+                    int cz = Map.WorldToCellZ(cent.Z);
+                    clusterReachable.Add(FlowFields.GetOrCompute(cx, cz, CurrentTick));
+                }
             }
 
             var groups = new SortedDictionary<int, List<int>>();
@@ -2810,7 +2848,7 @@ namespace Dwd.SimCore
 
         private int FindNearestVisibleEnemy(int selfId, FixVec2 pos, Team selfTeam, Fix32 range)
         {
-            int count = Spatial.QueryRadius(pos, range, Tanks, queryBuffer, queryBuffer.Length);
+            int count = Spatial.QueryRadius(pos, range, Tanks, queryBuffer, QueryCap);
             int bestId = -1;
             long bestDistSq = long.MaxValue;
 
@@ -2837,11 +2875,15 @@ namespace Dwd.SimCore
         private void FireProjectile(ref TankState shooter, Fix32 aimAngle)
         {
             int slot = -1;
-            for (int i = 0; i < Projectiles.Length; i++)
+            int len = Projectiles.Length;
+            int start = TankCount > 128 ? projectileCursor : 0;
+            for (int n = 0; n < len; n++)
             {
+                int i = (start + n) % len;
                 if (Projectiles[i].Active == 0)
                 {
                     slot = i;
+                    projectileCursor = (i + 1) % len;
                     break;
                 }
             }
@@ -2886,7 +2928,7 @@ namespace Dwd.SimCore
 
         private bool HasSettledAllyNear(int selfId, FixVec2 pos, Fix32 radius)
         {
-            int count = Spatial.QueryRadius(pos, radius, Tanks, queryBuffer, queryBuffer.Length);
+            int count = Spatial.QueryRadius(pos, radius, Tanks, queryBuffer, QueryCap);
             for (int k = 0; k < count; k++)
             {
                 int otherId = queryBuffer[k];
@@ -2901,7 +2943,7 @@ namespace Dwd.SimCore
         private bool IsBlockedBySettledAlly(int selfId, FixVec2 pos, FixVec2 goalPos, Fix32 distToGoal)
         {
             Fix32 checkR = Fix32.FromMilli(10200);
-            int count = Spatial.QueryRadius(pos, checkR, Tanks, queryBuffer, queryBuffer.Length);
+            int count = Spatial.QueryRadius(pos, checkR, Tanks, queryBuffer, QueryCap);
             for (int k = 0; k < count; k++)
             {
                 int otherId = queryBuffer[k];
@@ -2965,7 +3007,7 @@ namespace Dwd.SimCore
                     if (Tanks[i].Alive == 0 || Tanks[i].Kind == UnitKind.Drone) continue;
                     bool iAirBike = Tanks[i].MountedBikeId >= 0 && Tanks[i].MountedBikeId < BikeCount && Bikes[Tanks[i].MountedBikeId].Airborne != 0;
 
-                    int nCount = Spatial.QueryRadius(Tanks[i].Pos, queryR, Tanks, queryBuffer, queryBuffer.Length);
+                    int nCount = Spatial.QueryRadius(Tanks[i].Pos, queryR, Tanks, queryBuffer, QueryCap);
                     for (int k = 0; k < nCount; k++)
                     {
                         int j = queryBuffer[k];

@@ -728,5 +728,50 @@ namespace Dwd.SimCore
             }
             return true;
         }
+
+        /// <summary>
+        /// O(count) fast spiral slot assignment for massive unit groups (count &gt; 128), avoiding O(count^2) matching.
+        /// </summary>
+        public void AssignGroupSlotsFast(FixVec2 targetCenter, int count, Fix32 spacing, int currentTick, FixVec2[] outSlots)
+        {
+            if (count <= 0) return;
+
+            int gx = grid.WorldToCellX(targetCenter.X);
+            int gz = grid.WorldToCellZ(targetCenter.Z);
+            if (!grid.InBounds(gx, gz) || grid.IsBlocked(gx, gz))
+                grid.FindNearestWalkableCell(gx, gz, grid.HasBuildings ? 45 : 30, out gx, out gz);
+
+            FlowField ff = GetOrCompute(gx, gz, currentTick);
+            FixVec2 center = grid.CellCenterWorld(gx, gz);
+            int cellStep = Math.Max(2, (spacing / grid.CellSize).ToIntFloor());
+            int assigned = 0;
+
+            if (!grid.IsBlocked(gx, gz) && ff.IntegrationCost[gz * grid.Width + gx] != int.MaxValue)
+                outSlots[assigned++] = center;
+
+            int maxDim = Math.Max(grid.Width, grid.Height);
+            for (int r = 1; r <= maxDim && assigned < count; r++)
+            {
+                int step = r <= 12 ? cellStep : Math.Max(1, cellStep - 1);
+                for (int dz = -r; dz <= r && assigned < count; dz++)
+                {
+                    for (int dx = -r; dx <= r && assigned < count; dx++)
+                    {
+                        if (Math.Abs(dx) != r && Math.Abs(dz) != r) continue;
+                        int cx = gx + dx * step;
+                        int cz = gz + dz * step;
+                        if (!grid.InBounds(cx, cz) || grid.IsBlocked(cx, cz)) continue;
+                        int idx = cz * grid.Width + cx;
+                        if (ff.IntegrationCost[idx] == int.MaxValue) continue;
+                        outSlots[assigned++] = grid.CellCenterWorld(cx, cz);
+                    }
+                }
+            }
+
+            while (assigned < count)
+            {
+                outSlots[assigned++] = center;
+            }
+        }
     }
 }
