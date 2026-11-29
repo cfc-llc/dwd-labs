@@ -20,7 +20,8 @@ Shader "Stage8F/Building"
             float4 positionOS : POSITION;
             float3 normalOS : NORMAL;
             float4 color : COLOR;
-            float4 uv0 : TEXCOORD0; // x = windowMask(0/1), y = windowLitSeed(0..1), z = localHeightM, w = metallicMask(0..1)
+            // x = windowMask(0/1), y = emissiveCode (0=off, 0.1..1.0=window lit, 2=red beacon, 3=cyan neon, 4=magenta neon, 5=amber neon, 6=green/teal neon), z = localHeightM, w = metallicMask
+            float4 uv0 : TEXCOORD0;
             UNITY_VERTEX_INPUT_INSTANCE_ID
         };
 
@@ -74,57 +75,96 @@ Shader "Stage8F/Building"
             float4 shadowCoord = TransformWorldToShadowCoord(posWS);
 
             float winMask = saturate(input.meta.x);
-            float winSeed = input.meta.y;
+            float emCode = input.meta.y;
             float localH = max(input.meta.z, 0.0);
             float metalMask = saturate(input.meta.w);
 
-            // Subtle architectural weathering & concrete variation
-            float macroVar = BldNoise2(posWS.xz * 0.14 + posWS.y * 0.09);
-            float microVar = BldNoise2(posWS.xz * 0.65 + posWS.y * 0.55);
-            float3 col = input.color0.rgb * lerp(0.91, 1.07, macroVar * 0.65 + microVar * 0.35);
+            // Architectural concrete/panel weathering + crisp precast panel seam lines
+            float macroVar = BldNoise2(posWS.xz * 0.16 + posWS.y * 0.11);
+            float microVar = BldNoise2(posWS.xz * 0.85 + posWS.y * 0.70);
+            float3 col = input.color0.rgb * lerp(0.88, 1.09, macroVar * 0.65 + microVar * 0.35);
 
-            // Desert wind-blown dust near ground (irregular height gradient matching tanks & soldiers)
+            // Subtle architectural panel grid seams on vertical walls (not on glass/neon)
+            float isWall = (1.0 - winMask) * (1.0 - step(1.5, emCode)) * (1.0 - smoothstep(0.6, 0.85, abs(wn.y)));
+            if (isWall > 0.1)
+            {
+                float seamY = abs(frac(localH * 0.3125) - 0.5);
+                float seamH = abs(frac((posWS.x + posWS.z) * 0.35) - 0.5);
+                float groove = (1.0 - smoothstep(0.45, 0.495, seamY)) * (1.0 - smoothstep(0.46, 0.495, seamH));
+                col *= lerp(0.84, 1.0, groove);
+            }
+
+            // Desert wind-blown dust near ground (harmonizes dark cyberpunk monoliths with Monument Valley sand)
             float dustNoise = BldNoise2(posWS.xz * 0.32 + float2(3.7, -2.1));
-            float dustBand = (1.0 - smoothstep(0.3, 4.8 + dustNoise * 2.4, localH)) * (1.0 - winMask);
-            float roofDust = smoothstep(0.65, 0.95, wn.y) * (0.14 + 0.16 * dustNoise);
-            float dustAmt = saturate(dustBand * (0.42 + 0.24 * dustNoise) + roofDust);
-            col = lerp(col, _DustColor.rgb * 0.92, dustAmt * (1.0 - _Stage8Wetness * 0.45));
+            float dustBand = (1.0 - smoothstep(0.2, 4.2 + dustNoise * 2.0, localH)) * (1.0 - winMask) * (1.0 - step(1.5, emCode));
+            float roofDust = smoothstep(0.70, 0.95, wn.y) * (0.10 + 0.12 * dustNoise) * (1.0 - step(1.5, emCode));
+            float dustAmt = saturate(dustBand * (0.36 + 0.20 * dustNoise) + roofDust);
+            col = lerp(col, _DustColor.rgb * 0.72, dustAmt * (1.0 - _Stage8Wetness * 0.45));
 
-            // Rain darkening & sheen on wet concrete/roofs
+            // Rain darkening & glossy cyberpunk wet-metal sheen
             float wet = saturate(_Stage8Wetness);
-            col = lerp(col, col * 0.58, wet * (0.45 + 0.45 * smoothstep(0.3, 0.9, wn.y)));
+            col = lerp(col, col * 0.56, wet * (0.45 + 0.45 * smoothstep(0.25, 0.9, wn.y)));
 
-            // Roughness & metallic
-            float baseRough = lerp(0.84, 0.42, metalMask);
-            baseRough = lerp(baseRough, 0.14, winMask);
-            float finalRough = clamp(lerp(baseRough, baseRough * 0.52, wet), 0.08, 0.96);
-            float finalMetal = lerp(metalMask * 0.72, 0.15, winMask);
+            float baseRough = lerp(0.76, 0.30, metalMask);
+            baseRough = lerp(baseRough, 0.10, winMask);
+            float finalRough = clamp(lerp(baseRough, baseRough * 0.45, wet), 0.06, 0.94);
+            float finalMetal = lerp(metalMask * 0.82, 0.22, winMask);
 
-            // Nighttime glowing windows (zero extra point lights!) + red aviation beacon (winSeed > 1.5)
+            // Cyberpunk multi-channel neon & window emission (zero extra point lights!)
+            float nightAmt = smoothstep(0.08, 0.60, _Stage8MesopicFactor);
             half3 em = 0.0h;
-            if (winSeed > 1.5)
+
+            if (emCode > 1.5)
             {
-                // Rooftop aviation warning beacon
-                float pulse = 0.55 + 0.45 * sin(_Time.y * 3.4 + posWS.x * 0.3);
-                em = half3(2.4h, 0.18h, 0.10h) * (half)(pulse * lerp(0.45, 1.45, _Stage8MesopicFactor));
+                float neonGain = lerp(0.95, 2.35, nightAmt);
+                if (emCode < 2.5)
+                {
+                    // Red aviation beacon / hazard pulse
+                    float pulse = 0.45 + 0.55 * sin(_Time.y * 3.8 + posWS.x * 0.25);
+                    em = half3(2.8h, 0.16h, 0.12h) * (half)(pulse * neonGain);
+                }
+                else if (emCode < 3.5)
+                {
+                    // Electric cyan neon strip / signboard
+                    float scan = 0.88 + 0.12 * sin(localH * 4.5 - _Time.y * 2.2);
+                    em = half3(0.08h, 1.85h, 2.55h) * (half)(scan * neonGain);
+                }
+                else if (emCode < 4.5)
+                {
+                    // Hot magenta / cyber pink neon
+                    float scan = 0.88 + 0.12 * sin(localH * 3.8 + _Time.y * 1.9);
+                    em = half3(2.45h, 0.18h, 1.35h) * (half)(scan * neonGain);
+                }
+                else if (emCode < 5.5)
+                {
+                    // Cyber amber / holographic gold
+                    float scan = 0.90 + 0.10 * sin(localH * 5.0 - _Time.y * 2.6);
+                    em = half3(2.55h, 1.25h, 0.14h) * (half)(scan * neonGain);
+                }
+                else
+                {
+                    // Acid teal / server rack status green
+                    float blink = 0.82 + 0.18 * sin(_Time.y * 4.2 + posWS.y * 2.0 + posWS.z);
+                    em = half3(0.14h, 2.25h, 1.15h) * (half)(blink * neonGain);
+                }
+                col *= 0.35; // keep neon core saturated
             }
-            else if (winMask > 0.5 && winSeed > 0.08)
+            else if (winMask > 0.5 && emCode > 0.08)
             {
-                float nightAmt = smoothstep(0.10, 0.65, _Stage8MesopicFactor);
-                float3 warmGlow = float3(1.55, 1.05, 0.48);
-                float3 coolGlow = float3(0.75, 1.15, 1.45);
-                float3 winGlow = (winSeed < 0.68) ? warmGlow : coolGlow;
-                float intensity = lerp(0.65, 1.35, frac(winSeed * 7.31));
-                em = (half3)(winGlow * (intensity * nightAmt * (0.85 + 0.15 * microVar)));
-                // Subtle daytime interior tint on lit windows
-                col = lerp(col, col * 1.15 + winGlow * 0.04, 1.0 - nightAmt);
+                float3 warmGlow = float3(1.85, 1.05, 0.38);
+                float3 cyanGlow = float3(0.32, 1.45, 1.95);
+                float3 pinkGlow = float3(1.65, 0.42, 0.95);
+                float3 winGlow = (emCode < 0.50) ? warmGlow : ((emCode < 0.84) ? cyanGlow : pinkGlow);
+                float intensity = lerp(0.70, 1.45, frac(emCode * 9.17));
+                // Subtle interior glow even in daytime, strong cyberpunk glow at night
+                em = (half3)(winGlow * (intensity * lerp(0.14, 1.25, nightAmt) * (0.85 + 0.15 * microVar)));
             }
 
-            float ao = lerp(0.76, 1.0, smoothstep(0.0, 2.2, localH));
+            float ao = lerp(0.68, 1.0, smoothstep(0.0, 2.5, localH));
             half3 lit = Stage8EvaluateLitPBR(
                 posWS, wn, viewDir, shadowCoord, screenUV,
                 (half3)clamp(col, 0.01, 0.95), (half)finalMetal, (half)finalRough, (half)ao,
-                0.0h, 0.85h, em, 0.0h, (half)lerp(0.28, 0.95, winMask));
+                0.0h, 0.85h, em, 0.0h, (half)lerp(0.35, 1.0, max(winMask, metalMask)));
             return half4(lit, 1.0h);
         }
         ENDHLSL
