@@ -61,6 +61,10 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public int CoverBlocksCount { get; private set; }
     public Stage9AGroundMarks GroundMarks { get; private set; }
     public Stage9ACraterTerrain CraterTerrain { get; private set; }
+    public Stage9FCityDistrict CityDistrict { get; private set; }
+    byte[] cleanMapGridCells;
+    int cityTargetCount = 48;
+    uint cityRandomNonce = 1u;
     static Stage9ARtsBootstrap activeInstance;
     public int GroundMarksEmitted => GroundMarks != null ? GroundMarks.EmittedCount : 0;
     public int RoadMarksSkipped => GroundMarks != null ? GroundMarks.RoadSkippedCount : 0;
@@ -74,6 +78,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
     Rect GetLightsButtonRect() => new Rect(Screen.width - 252f, 10f, 128f, 30f);
     Rect GetResetButtonRect() => new Rect(Screen.width - 116f, 10f, 104f, 30f);
+    Rect GetCityRebuildButtonRect() => new Rect(Screen.width - 252f, 46f, 128f, 28f);
+    Rect GetCityDensityButtonRect() => new Rect(Screen.width - 116f, 46f, 104f, 28f);
 
     float simAccumulator;
     const float FixedSimDt = 0.05f; // 20 Hz
@@ -166,7 +172,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             if (string.Equals(args[i], "--verify-replay", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench9a", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--tc-sweep", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(args[i], "--infantry-showcase", StringComparison.OrdinalIgnoreCase))
+                string.Equals(args[i], "--infantry-showcase", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--city-showcase", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -213,6 +220,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         MapGrid = SimMapGrid.LoadFromBytes(cachedGridBytes);
         CommandTape tape = CommandTape.FromJson(cachedTapeJson);
         InitializeFromGridAndUnits(MapGrid, tape, includeInfantry: true, allowWading: true, includeDrones: true);
+        if (!IsAutomatedMode && cityTargetCount > 0)
+            RebuildCityRandom();
         if (cameraController != null) cameraController.FocusOverview();
     }
 
@@ -314,18 +323,86 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         InitializeMatchFromStreamingAssets();
     }
 
+    public void RebuildCityRandom()
+    {
+        cityRandomNonce++;
+        uint seed = (uint)(Environment.TickCount ^ Guid.NewGuid().GetHashCode() ^ (int)(cityRandomNonce * 2654435761u));
+        if (seed == 0u) seed = 104729u;
+        RebuildCityWithSeed(seed, cityTargetCount > 0 ? cityTargetCount : 48);
+    }
+
+    public void RebuildCityWithSeed(uint seed, int count)
+    {
+        if (MapGrid == null || World == null) return;
+        if (CityDistrict == null) CityDistrict = new Stage9FCityDistrict();
+        if (cleanMapGridCells == null || cleanMapGridCells.Length != MapGrid.StaticFlags.Length)
+            cleanMapGridCells = (byte[])MapGrid.StaticFlags.Clone();
+
+        cityTargetCount = count;
+        if (count <= 0)
+        {
+            CityDistrict.Clear(MapGrid, cleanMapGridCells);
+        }
+        else
+        {
+            CityDistrict.BuildDistrict(seed, count, SampleBaseTerrainY, MapGrid, cleanMapGridCells);
+        }
+
+        World.FlowFields.Clear();
+        // Relocate any live ground units caught inside newly generated buildings onto nearest open street cell
+        for (int i = 0; i < World.TankCount; i++)
+        {
+            ref TankState u = ref World.Tanks[i];
+            if (u.Alive == 0 || u.Kind == UnitKind.Drone) continue;
+            int cx = MapGrid.WorldToCellX(u.Pos.X);
+            int cz = MapGrid.WorldToCellZ(u.Pos.Z);
+            if (!MapGrid.InBounds(cx, cz) || MapGrid.IsBlocked(cx, cz, u.Kind == UnitKind.Tank && World.Config.AllowTankWading))
+            {
+                if (MapGrid.FindNearestWalkableCell(cx, cz, 24, out int nx, out int nz))
+                {
+                    FixVec2 safePos = MapGrid.CellCenterWorld(nx, nz);
+                    u.Pos = safePos;
+                    u.HomePos = safePos;
+                    u.OrderType = OrderType.None;
+                    World.CurrTankSnapshots[i].Pos = safePos;
+                    World.PrevTankSnapshots[i].Pos = safePos;
+                }
+            }
+        }
+        SyncVisuals(1f, 0f);
+    }
+
+    public void CycleCityDensity()
+    {
+        if (cityTargetCount == 0) cityTargetCount = 24;
+        else if (cityTargetCount <= 24) cityTargetCount = 48;
+        else if (cityTargetCount <= 48) cityTargetCount = 120;
+        else if (cityTargetCount <= 120) cityTargetCount = 220;
+        else cityTargetCount = 0;
+
+        if (cityTargetCount == 0)
+            RebuildCityWithSeed(0u, 0);
+        else
+            RebuildCityRandom();
+    }
+
     public bool IsPointerOverHud(Vector2 inputSystemScreenPos)
     {
         if (IsAutomatedMode) return false;
         if (debugOverlay != null && !debugOverlay.showHud) return false;
         Vector2 guiPt = new Vector2(inputSystemScreenPos.x, Screen.height - inputSystemScreenPos.y);
-        return GetLightsButtonRect().Contains(guiPt) || GetResetButtonRect().Contains(guiPt);
+        return GetLightsButtonRect().Contains(guiPt)
+            || GetResetButtonRect().Contains(guiPt)
+            || GetCityRebuildButtonRect().Contains(guiPt)
+            || GetCityDensityButtonRect().Contains(guiPt);
     }
 
     public void InitializeFromGridAndUnits(SimMapGrid grid, CommandTape tape, bool includeInfantry = false, bool allowWading = false, bool includeDrones = false)
     {
         MapGrid = grid;
         MapGrid.ClearDynamic();
+        cleanMapGridCells = (byte[])MapGrid.StaticFlags.Clone();
+        CityDistrict?.Clear();
         var cfg = SimConfig.CreateDefault();
         cfg.AllowTankWading = allowWading;
         World = new SimWorld(MapGrid, cfg, tape.Seed);
@@ -348,6 +425,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     {
         MapGrid = grid;
         MapGrid.ClearDynamic();
+        cleanMapGridCells = (byte[])MapGrid.StaticFlags.Clone();
+        CityDistrict?.Clear();
         var cfg = SimConfig.CreateDefault();
         cfg.AllowTankWading = allowWading;
         World = new SimWorld(MapGrid, cfg, seed);
@@ -1436,11 +1515,14 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.78f);
             GUI.DrawTexture(new Rect(12f, 10f, topBarW, 30f), whiteTex);
             GUI.color = Color.white;
+            string cityTag = (CityDistrict != null && CityDistrict.IsActive) ? $" | 街区:{CityDistrict.BuildingCount}栋 Seed:{CityDistrict.CurrentSeed}" : "";
             GUI.Label(new Rect(22f, 15f, topBarW - 18f, 24f),
-                $"DWD 9A (Unity 6.7) | Blue:{blueAlive}/{blueTotal} Red:{redAlive}/{redTotal} | Sim:{LastSimStepMs:0.00}ms | FPS:{smoothedFps:0}(Low:{low1Fps:0}) [F8]VSync:{vsyncTag} | 天气:{weatherCn} | 画质:{qualCn} | [Tab]对攻:{(AutoBattleEnabled ? "ON" : "OFF")}{amTag}");
+                $"DWD 9F (Unity 6.7) | Blue:{blueAlive}/{blueTotal} Red:{redAlive}/{redTotal} | Sim:{LastSimStepMs:0.00}ms | FPS:{smoothedFps:0}(Low:{low1Fps:0}) [F8]VSync:{vsyncTag} | 天气:{weatherCn}{cityTag}{amTag}");
 
             Rect lightsRect = GetLightsButtonRect();
             Rect resetRect = GetResetButtonRect();
+            Rect cityRebuildRect = GetCityRebuildButtonRect();
+            Rect cityDensityRect = GetCityDensityButtonRect();
             GUI.color = HeadlightsEnabled ? new Color(0.24f, 0.34f, 0.16f, 0.92f) : new Color(0.14f, 0.17f, 0.22f, 0.92f);
             GUI.DrawTexture(lightsRect, whiteTex);
             GUI.color = Color.white;
@@ -1452,6 +1534,19 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             GUI.color = Color.white;
             if (GUI.Button(resetRect, "重置[R]"))
                 ResetMatch();
+
+            GUI.color = new Color(0.16f, 0.26f, 0.34f, 0.92f);
+            GUI.DrawTexture(cityRebuildRect, whiteTex);
+            GUI.color = Color.white;
+            if (GUI.Button(cityRebuildRect, "重建街区[B]"))
+                RebuildCityRandom();
+
+            GUI.color = new Color(0.20f, 0.22f, 0.28f, 0.92f);
+            GUI.DrawTexture(cityDensityRect, whiteTex);
+            GUI.color = Color.white;
+            string densLabel = cityTargetCount > 0 ? $"建筑:{cityTargetCount}栋" : "街区:关";
+            if (GUI.Button(cityDensityRect, densLabel))
+                CycleCityDensity();
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.68f);
             GUI.DrawTexture(new Rect(12f, Screen.height - 34f, 1340f, 24f), whiteTex);

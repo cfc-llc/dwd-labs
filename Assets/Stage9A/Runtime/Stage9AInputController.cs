@@ -87,6 +87,11 @@ public class Stage9AInputController : MonoBehaviour
             bootstrap.ResetMatch();
             return;
         }
+        if (kb != null && kb.bKey.wasPressedThisFrame)
+        {
+            bootstrap.RebuildCityRandom();
+            return;
+        }
 
         Vector2 mp = mouse.position.ReadValue();
         bool overHud = bootstrap.IsPointerOverHud(mp);

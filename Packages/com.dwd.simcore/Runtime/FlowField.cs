@@ -374,6 +374,12 @@ namespace Dwd.SimCore
             return created;
         }
 
+        public void Clear()
+        {
+            for (int i = 0; i < entries.Length; i++) entries[i] = null;
+            for (int i = 0; i < staticEntries.Length; i++) staticEntries[i] = null;
+        }
+
         public FlowField GetOrComputeStaticOnly(int goalX, int goalZ, int currentTick)
         {
             if (!grid.InBounds(goalX, goalZ) || grid.IsStaticBlocked(goalX, goalZ))
