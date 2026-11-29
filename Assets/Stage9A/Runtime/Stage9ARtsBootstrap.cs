@@ -58,6 +58,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public readonly List<Stage9AInfantrySquads.BikeVisual> BikeVisuals = new List<Stage9AInfantrySquads.BikeVisual>();
     public int CoverBlocksCount { get; private set; }
     public Stage9AGroundMarks GroundMarks { get; private set; }
+    public Stage9ACraterTerrain CraterTerrain { get; private set; }
+    static Stage9ARtsBootstrap activeInstance;
     public int GroundMarksEmitted => GroundMarks != null ? GroundMarks.EmittedCount : 0;
     public int RoadMarksSkipped => GroundMarks != null ? GroundMarks.RoadSkippedCount : 0;
     public FixVec2 LastMoveOrderPos { get; private set; }
@@ -77,6 +79,16 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     readonly Stopwatch stepStopwatch = new Stopwatch();
     double simMsAccum;
     int simStepCount;
+    float fpsAccumTime;
+    int fpsAccumFrames;
+    float smoothedFps = 60f;
+    float smoothedFrameMs = 16.6f;
+
+    public void ToggleVSync()
+    {
+        QualitySettings.vSyncCount = QualitySettings.vSyncCount > 0 ? 0 : 1;
+        Application.targetFrameRate = -1;
+    }
 
     static Texture2D whiteTex;
     static Mesh tankContactShadowMesh;
@@ -108,6 +120,10 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         public float LastTrackDist;
         public float MarkTrackDist;
         public float DustCooldown;
+        public float WakeCooldown;
+        public Transform[] DroneRotors;
+        public Vector3 DroneWorldPos;
+        public float DroneCrashVelY;
         public readonly Stage9AGroundMarks.TrackRibbonState TrackRibbon = new Stage9AGroundMarks.TrackRibbonState(4);
     }
 
@@ -117,6 +133,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
     void Awake()
     {
+        activeInstance = this;
         IsAutomatedMode = HasAutomatedArgs();
         if (!IsAutomatedMode && !Application.isBatchMode)
         {
@@ -186,7 +203,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
         MapGrid = SimMapGrid.LoadFromBytes(cachedGridBytes);
         CommandTape tape = CommandTape.FromJson(cachedTapeJson);
-        InitializeFromGridAndUnits(MapGrid, tape, includeInfantry: true);
+        InitializeFromGridAndUnits(MapGrid, tape, includeInfantry: true, allowWading: true, includeDrones: true);
         if (cameraController != null) cameraController.FocusOverview();
     }
 
@@ -296,11 +313,13 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         return GetLightsButtonRect().Contains(guiPt) || GetResetButtonRect().Contains(guiPt);
     }
 
-    public void InitializeFromGridAndUnits(SimMapGrid grid, CommandTape tape, bool includeInfantry = false)
+    public void InitializeFromGridAndUnits(SimMapGrid grid, CommandTape tape, bool includeInfantry = false, bool allowWading = false, bool includeDrones = false)
     {
         MapGrid = grid;
         MapGrid.ClearDynamic();
-        World = new SimWorld(MapGrid, SimConfig.CreateDefault(), tape.Seed);
+        var cfg = SimConfig.CreateDefault();
+        cfg.AllowTankWading = allowWading;
+        World = new SimWorld(MapGrid, cfg, tape.Seed);
         for (int i = 0; i < tape.Units.Count; i++)
         {
             var u = tape.Units[i];
@@ -308,17 +327,21 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         }
         if (includeInfantry)
             World.SpawnCombinedArmsInfantry();
+        if (includeDrones)
+            World.SpawnDefaultDrones();
 
         ClearVisuals();
         BuildAllTankVisuals();
         IsInitialized = true;
     }
 
-    public void InitializeCustomMatch(SimMapGrid grid, uint seed, Action<SimWorld> populate)
+    public void InitializeCustomMatch(SimMapGrid grid, uint seed, Action<SimWorld> populate, bool allowWading = false)
     {
         MapGrid = grid;
         MapGrid.ClearDynamic();
-        World = new SimWorld(MapGrid, SimConfig.CreateDefault(), seed);
+        var cfg = SimConfig.CreateDefault();
+        cfg.AllowTankWading = allowWading;
+        World = new SimWorld(MapGrid, cfg, seed);
         populate?.Invoke(World);
         ClearVisuals();
         BuildAllTankVisuals();
@@ -327,6 +350,11 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
     void EnsureGroundMarks()
     {
+        if (CraterTerrain == null)
+        {
+            CraterTerrain = new Stage9ACraterTerrain();
+            CraterTerrain.Initialize();
+        }
         if (GroundMarks == null)
         {
             var gmGo = new GameObject("Stage9A_GroundMarks");
@@ -338,6 +366,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
     void ClearVisuals()
     {
+        CraterTerrain?.ResetAll();
         infantrySquads?.Clear();
         GroundMarks?.Clear();
         for (int i = 0; i < TankVisuals.Count; i++)
@@ -373,6 +402,12 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 TankVisual tv = CreateTankVisual(i, t.Team, container.transform);
                 tv.MarkTrackDist = ToFloat(World.CurrTankSnapshots[i].TrackDist);
                 tv.LastTrackDist = tv.MarkTrackDist;
+                TankVisuals.Add(tv);
+                ApplyTankPose(tv, World.CurrTankSnapshots[i], World.CurrTankSnapshots[i], 1f, 0f);
+            }
+            else if (t.Kind == UnitKind.Drone)
+            {
+                TankVisual tv = CreateDroneVisual(i, t.Team, container.transform);
                 TankVisuals.Add(tv);
                 ApplyTankPose(tv, World.CurrTankSnapshots[i], World.CurrTankSnapshots[i], 1f, 0f);
             }
@@ -596,6 +631,104 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         EnqueueTargetPosCommand(CommandType.AttackMove, targetPos);
     }
 
+    public void IssueAttackGroundCommand(FixVec2 targetPos)
+    {
+        EnqueueTargetPosCommand(CommandType.AttackGround, targetPos);
+    }
+
+    TankVisual CreateDroneVisual(int unitId, Team team, Transform parent)
+    {
+        var root = new GameObject($"Drone_{team}_{unitId:D2}");
+        root.transform.SetParent(parent, false);
+        var bodyPivot = new GameObject("BodyPivot").transform;
+        bodyPivot.SetParent(root.transform, false);
+
+        Material armorMat = team == Team.Blue ? blueArmorMaterial : redArmorMaterial;
+        Material darkMat = darkMetalMaterial != null ? darkMetalMaterial : armorMat;
+
+        GameObject AddPart(string nm, PrimitiveType pt, Transform p, Vector3 lp, Vector3 ls, Vector3 le, Material mat)
+        {
+            var g = GameObject.CreatePrimitive(pt);
+            g.name = nm;
+            var col = g.GetComponent<Collider>();
+            if (col != null) Destroy(col);
+            g.transform.SetParent(p, false);
+            g.transform.localPosition = lp;
+            g.transform.localEulerAngles = le;
+            g.transform.localScale = ls;
+            var mr = g.GetComponent<MeshRenderer>();
+            if (mr != null && mat != null)
+            {
+                mr.sharedMaterial = mat;
+                mr.shadowCastingMode = ShadowCastingMode.On;
+            }
+            return g;
+        }
+
+        // Low-poly quadcopter fuselage, battery, nose gimbal, skids, underbelly bomb (scaled 1.35x matching Godot Drone_V1)
+        const float s = 1.35f;
+        AddPart("Fuselage", PrimitiveType.Cube, bodyPivot, new Vector3(0f, 0.06f * s, 0f), new Vector3(0.36f * s, 0.14f * s, 0.52f * s), Vector3.zero, armorMat);
+        AddPart("Battery", PrimitiveType.Cube, bodyPivot, new Vector3(0f, 0.15f * s, -0.04f * s), new Vector3(0.26f * s, 0.07f * s, 0.36f * s), Vector3.zero, armorMat);
+        AddPart("NoseCam", PrimitiveType.Cube, bodyPivot, new Vector3(0f, 0.03f * s, -0.28f * s), new Vector3(0.18f * s, 0.09f * s, 0.10f * s), new Vector3(15f, 0f, 0f), darkMat);
+        AddPart("PayloadBomb", PrimitiveType.Cylinder, bodyPivot, new Vector3(0f, -0.09f * s, 0.02f * s), new Vector3(0.13f * s, 0.16f * s, 0.13f * s), new Vector3(90f, 0f, 0f), darkMat);
+        AddPart("SkidL", PrimitiveType.Cube, bodyPivot, new Vector3(-0.19f * s, -0.14f * s, 0f), new Vector3(0.032f * s, 0.028f * s, 0.46f * s), Vector3.zero, darkMat);
+        AddPart("SkidR", PrimitiveType.Cube, bodyPivot, new Vector3(0.19f * s, -0.14f * s, 0f), new Vector3(0.032f * s, 0.028f * s, 0.46f * s), Vector3.zero, darkMat);
+
+        Vector2[] arms = { new Vector2(-0.46f, -0.46f), new Vector2(0.46f, -0.46f), new Vector2(-0.46f, 0.46f), new Vector2(0.46f, 0.46f) };
+        var rotors = new Transform[4];
+        for (int a = 0; a < 4; a++)
+        {
+            float ax = arms[a].x * s, az = arms[a].y * s;
+            float yaw = Mathf.Atan2(ax, az) * Mathf.Rad2Deg;
+            float len = Mathf.Sqrt(ax * ax + az * az) * 0.96f;
+            AddPart($"Arm_{a}", PrimitiveType.Cube, bodyPivot, new Vector3(ax * 0.52f, 0.055f * s, az * 0.52f), new Vector3(0.065f * s, 0.045f * s, len), new Vector3(0f, yaw, 0f), darkMat);
+            AddPart($"Pod_{a}", PrimitiveType.Cylinder, bodyPivot, new Vector3(ax, 0.085f * s, az), new Vector3(0.13f * s, 0.05f * s, 0.13f * s), Vector3.zero, darkMat);
+
+            var rPivot = new GameObject($"Rotor_{a}").transform;
+            rPivot.SetParent(bodyPivot, false);
+            rPivot.localPosition = new Vector3(ax, 0.155f * s, az);
+            AddPart("BladeA", PrimitiveType.Cube, rPivot, Vector3.zero, new Vector3(0.54f * s, 0.012f * s, 0.06f * s), Vector3.zero, darkMat);
+            AddPart("BladeB", PrimitiveType.Cube, rPivot, Vector3.zero, new Vector3(0.06f * s, 0.012f * s, 0.54f * s), Vector3.zero, darkMat);
+            rotors[a] = rPivot;
+        }
+
+        // Selection ring on ground below drone
+        var ringGo = new GameObject("SelectionRing");
+        ringGo.transform.SetParent(root.transform, false);
+        var lr = ringGo.AddComponent<LineRenderer>();
+        lr.useWorldSpace = false;
+        lr.loop = true;
+        lr.positionCount = 24;
+        lr.startWidth = 0.18f;
+        lr.endWidth = 0.18f;
+        lr.material = unlitFxMaterial != null ? unlitFxMaterial : new Material(Shader.Find("Sprites/Default"));
+        lr.startColor = new Color(0.25f, 0.96f, 0.52f, 0.95f);
+        lr.endColor = lr.startColor;
+        for (int p = 0; p < 24; p++)
+        {
+            float ang = p * Mathf.PI * 2f / 24f;
+            lr.SetPosition(p, new Vector3(Mathf.Cos(ang) * 1.6f, 0.35f, Mathf.Sin(ang) * 1.6f));
+        }
+        lr.enabled = false;
+
+        var box = root.AddComponent<BoxCollider>();
+        box.center = Vector3.zero;
+        box.size = new Vector3(2.0f, 1.2f, 2.0f);
+
+        return new TankVisual
+        {
+            UnitId = unitId,
+            Team = team,
+            Kind = UnitKind.Drone,
+            Root = root,
+            HullPivot = bodyPivot,
+            DroneRotors = rotors,
+            SelectionRing = lr,
+            PickCollider = box,
+            WasAlive = true
+        };
+    }
+
     void EnqueueTargetPosCommand(CommandType type, FixVec2 targetPos)
     {
         if (SelectedUnitIds.Count == 0 || World == null) return;
@@ -713,6 +846,15 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
     void Update()
     {
+        fpsAccumTime += Time.unscaledDeltaTime;
+        fpsAccumFrames++;
+        if (fpsAccumTime >= 0.30f)
+        {
+            smoothedFps = fpsAccumFrames / Mathf.Max(fpsAccumTime, 0.0001f);
+            smoothedFrameMs = (fpsAccumTime / Mathf.Max(fpsAccumFrames, 1)) * 1000f;
+            fpsAccumTime = 0f;
+            fpsAccumFrames = 0;
+        }
         if (!IsInitialized || IsAutomatedMode || World == null) return;
         if (AutoBattleEnabled && World.CurrentTick - lastAutoBattleIssueTick >= 20)
         {
@@ -779,14 +921,16 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 }
                 else if (ev.Type == SimEventType.Hit)
                 {
-                    if (ev.UnitKind != UnitKind.Tank)
+                    if (ev.UnitKind == UnitKind.Drone)
+                        vfxController.SpawnExplosion(new Vector3(wp.x, wp.y + 0.65f, wp.z), 2.2f);
+                    else if (ev.UnitKind != UnitKind.Tank)
                         vfxController.SpawnBulletImpact(new Vector3(wp.x, wp.y + 1.15f, wp.z));
                     else
                         vfxController.SpawnExplosion(new Vector3(wp.x, wp.y + 1.15f, wp.z), 1.0f);
                 }
                 else if (ev.Type == SimEventType.Destroyed)
                 {
-                    if (ev.UnitKind == UnitKind.Tank)
+                    if (ev.UnitKind == UnitKind.Tank || ev.UnitKind == UnitKind.Drone)
                         vfxController.SpawnExplosion(new Vector3(wp.x, wp.y + 1.72f, wp.z), 2.4f);
                     else
                         vfxController.SpawnBulletImpact(new Vector3(wp.x, wp.y + 0.9f, wp.z));
@@ -796,7 +940,39 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                     CoverBlocksCount++;
                     vfxController.SpawnCoverSpark(new Vector3(wp.x, wp.y + 1.05f, wp.z));
                 }
+                else if (ev.Type == SimEventType.CraterCreated)
+                {
+                    if (ev.UnitId >= 0 && ev.UnitId < World.CraterCount)
+                    {
+                        SimCrater cr = World.Craters[ev.UnitId];
+                        CraterTerrain?.ApplyNewCrater(cr, World.Craters, World.CraterCount, SampleBaseTerrainY);
+                        float cwx = ToFloat(cr.Pos.X);
+                        float cwz = ToFloat(cr.Pos.Z);
+                        float rad = ToFloat(cr.Radius);
+                        GroundMarks?.EraseMarksInCircle(cwx, cwz, rad * 1.25f);
+                        ReGroundStaticUnitsInRadius(cwx, cwz, rad * 1.45f);
+                    }
+                }
             }
+        }
+    }
+
+    void ReGroundStaticUnitsInRadius(float cwx, float cwz, float radius)
+    {
+        float rSq = radius * radius;
+        for (int i = 0; i < TankVisuals.Count; i++)
+        {
+            var tv = TankVisuals[i];
+            if (tv.Kind == UnitKind.Drone) continue;
+            float dx = tv.GroundPos.x - cwx;
+            float dz = tv.GroundPos.z - cwz;
+            if (dx * dx + dz * dz <= rSq)
+                ApplyTankPose(tv, World.CurrTankSnapshots[i], World.CurrTankSnapshots[i], 1f, 0f);
+        }
+        if (infantrySquads != null)
+        {
+            for (int b = 0; b < BikeVisuals.Count && b < World.BikeCount; b++)
+                infantrySquads.UpdateBikeVisual(BikeVisuals[b], World.CurrBikeSnapshots[b], World.CurrBikeSnapshots[b], 1f, 0f);
         }
     }
 
@@ -818,12 +994,63 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             vfxController.SyncProjectiles(World.PrevProjectileSnapshots, World.CurrProjectileSnapshots, World.MaxProjectiles, alpha, SampleTerrainY);
         }
         GroundMarks?.Step(frameDt);
+        CraterTerrain?.StepWaterDisturbances(frameDt);
         if (frameDt > 0f) headlightCullAccum += frameDt;
         UpdateActiveHeadlights();
     }
 
     void ApplyTankPose(TankVisual tv, in TankSnapshot prev, in TankSnapshot curr, float alpha, float frameDt)
     {
+        if (tv.Kind == UnitKind.Drone)
+        {
+            float dx = Mathf.Lerp(ToFloat(prev.Pos.X), ToFloat(curr.Pos.X), alpha);
+            float dz = Mathf.Lerp(ToFloat(prev.Pos.Z), ToFloat(curr.Pos.Z), alpha);
+            float alt = Mathf.Lerp(ToFloat(prev.Altitude), ToFloat(curr.Altitude), alpha);
+            float gY = SampleTerrainY(dx, dz);
+            tv.GroundPos = new Vector3(dx, gY, dz);
+
+            if (curr.Alive != 0)
+            {
+                tv.DroneWorldPos = new Vector3(dx, gY + alt, dz);
+                tv.Root.transform.position = tv.DroneWorldPos;
+                float yawDeg = Mathf.LerpAngle(SimAngleToUnityYaw(prev.HullAngle), SimAngleToUnityYaw(curr.HullAngle), alpha);
+                Quaternion yawRot = Quaternion.Euler(0f, yawDeg, 0f);
+                Vector3 fwd = yawRot * Vector3.back; // -Z local forward
+                Vector3 right = yawRot * Vector3.right;
+                Vector3 accW = new Vector3(ToFloat(curr.AccelX), 0f, ToFloat(curr.AccelZ));
+                float fwdAcc = Vector3.Dot(accW, fwd);
+                float latAcc = Vector3.Dot(accW, right);
+                float pitchDeg = Mathf.Clamp(-fwdAcc * 1.9f, -24f, 24f);
+                float rollDeg = Mathf.Clamp(latAcc * 1.9f, -24f, 24f);
+                tv.HullPivot.rotation = yawRot * Quaternion.Euler(pitchDeg, 0f, rollDeg);
+                if (tv.SelectionRing != null)
+                    tv.SelectionRing.transform.position = new Vector3(dx, gY + 0.35f, dz);
+                if (tv.DroneRotors != null && frameDt > 0f)
+                {
+                    for (int r = 0; r < tv.DroneRotors.Length; r++)
+                        tv.DroneRotors[r]?.Rotate(0f, (r % 2 == 0 ? 1f : -1f) * 2400f * frameDt, 0f, Space.Self);
+                }
+            }
+            else
+            {
+                if (tv.WasAlive)
+                {
+                    tv.WasAlive = false;
+                    SelectedUnitIds.Remove(tv.UnitId);
+                    if (tv.SelectionRing != null) tv.SelectionRing.enabled = false;
+                    tv.DroneCrashVelY = 0f;
+                }
+                if (tv.DroneWorldPos.y > gY + 0.15f && frameDt > 0f)
+                {
+                    tv.DroneCrashVelY -= 16f * frameDt;
+                    tv.DroneWorldPos.y = Mathf.Max(gY + 0.15f, tv.DroneWorldPos.y + tv.DroneCrashVelY * frameDt);
+                    tv.Root.transform.position = tv.DroneWorldPos;
+                    tv.HullPivot.Rotate(310f * frameDt, 0f, 240f * frameDt, Space.Self);
+                }
+            }
+            return;
+        }
+
         if (tv.Kind != UnitKind.Tank)
         {
             if (tv.Soldier != null && infantrySquads != null)
@@ -905,42 +1132,56 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             }
             tv.IsBurnWreck = true;
             tv.BurnAge = 0f;
-            ApplyTankBurnMpb(tv, 1f, 1f);
+            ApplyTankBurnMpb(tv, 0.30f, 0f);
             // Subtle battle-wreck tilt
             tv.TurretPivot.localRotation *= Quaternion.Euler(7f, 18f, -5f);
         }
         else if (!alive && tv.IsBurnWreck && frameDt > 0f)
         {
             tv.BurnAge += frameDt;
-            float glow = Mathf.Clamp01(1f - tv.BurnAge / 15f);
-            ApplyTankBurnMpb(tv, 1f, glow);
-            if (glow <= 0.001f) tv.IsBurnWreck = false;
+            float u = Mathf.Clamp01(tv.BurnAge / 6.5f);
+            float burnAmt = Mathf.Lerp(0.30f, 1.0f, u * u * (3f - 2f * u));
+            ApplyTankBurnMpb(tv, burnAmt, 0f);
+            if (u >= 1f) tv.IsBurnWreck = false;
         }
 
-        // Moving track dust & 4-track low-poly sand ruts
+        // Moving track dust & 4-track low-poly sand ruts (or lake wake disturbance when wading)
         if (frameDt > 0f && alive)
         {
             float td = ToFloat(curr.TrackDist);
             float moved = td - tv.LastTrackDist;
             tv.LastTrackDist = td;
-            if (vfxController != null)
+            if (curr.IsWading != 0)
             {
-                tv.DustCooldown -= frameDt;
-                if (moved > 0.02f && tv.DustCooldown <= 0f)
+                tv.WakeCooldown -= frameDt;
+                if (tv.WakeCooldown <= 0f)
                 {
-                    tv.DustCooldown = 0.22f;
-                    Vector3 rearOffset = tv.HullPivot.rotation * new Vector3(0f, 0.25f, 2.8f);
-                    vfxController.SpawnTrackDust(tv.Root.transform.position + rearOffset);
+                    tv.WakeCooldown = moved > 0.02f ? 0.22f : 0.65f;
+                    float str = moved > 0.02f ? 1.05f : 0.45f;
+                    CraterTerrain?.PushWaterDisturbance(tv.GroundPos.x, tv.GroundPos.z, str);
                 }
             }
-            if (GroundMarks != null && td - tv.MarkTrackDist >= 0.45f)
+            else
             {
-                tv.MarkTrackDist = td;
-                Vector3 tankFwd = -tv.HullPivot.forward; tankFwd.y = 0f;
-                if (tankFwd.sqrMagnitude < 1e-4f) tankFwd = Vector3.forward; else tankFwd.Normalize();
-                Vector3 tankRight = tv.HullPivot.right; tankRight.y = 0f;
-                if (tankRight.sqrMagnitude < 1e-4f) tankRight = Vector3.right; else tankRight.Normalize();
-                GroundMarks.EmitTank4TrackSet(tv.TrackRibbon, tv.GroundPos, tankFwd, tankRight, SampleGroundSurface);
+                if (vfxController != null)
+                {
+                    tv.DustCooldown -= frameDt;
+                    if (moved > 0.02f && tv.DustCooldown <= 0f)
+                    {
+                        tv.DustCooldown = 0.22f;
+                        Vector3 rearOffset = tv.HullPivot.rotation * new Vector3(0f, 0.25f, 2.8f);
+                        vfxController.SpawnTrackDust(tv.Root.transform.position + rearOffset);
+                    }
+                }
+                if (GroundMarks != null && td - tv.MarkTrackDist >= 0.45f)
+                {
+                    tv.MarkTrackDist = td;
+                    Vector3 tankFwd = -tv.HullPivot.forward; tankFwd.y = 0f;
+                    if (tankFwd.sqrMagnitude < 1e-4f) tankFwd = Vector3.forward; else tankFwd.Normalize();
+                    Vector3 tankRight = tv.HullPivot.right; tankRight.y = 0f;
+                    if (tankRight.sqrMagnitude < 1e-4f) tankRight = Vector3.right; else tankRight.Normalize();
+                    GroundMarks.EmitTank4TrackSet(tv.TrackRibbon, tv.GroundPos, tankFwd, tankRight, SampleGroundSurface);
+                }
             }
         }
     }
@@ -957,6 +1198,13 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         if (tv.TracksRenderer != null) tv.TracksRenderer.SetPropertyBlock(tv.BurnMpb);
     }
 
+    public static float SampleBaseTerrainY(float x, float z)
+    {
+        if (Physics.Raycast(new Vector3(x, 200f, z), Vector3.down, out RaycastHit hit, 400f, Stage8Layers.GroundMask, QueryTriggerInteraction.Ignore))
+            return hit.point.y;
+        return 0f;
+    }
+
     public static void SampleGroundSurface(float x, float z, out float y, out Vector3 normal, out bool isHardRoad)
     {
         if (Physics.Raycast(new Vector3(x, 200f, z), Vector3.down, out RaycastHit hit, 400f, Stage8Layers.GroundMask, QueryTriggerInteraction.Ignore))
@@ -967,6 +1215,22 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             isHardRoad = cname.IndexOf("Road", StringComparison.OrdinalIgnoreCase) >= 0
                 || cname.IndexOf("Lake", StringComparison.OrdinalIgnoreCase) >= 0
                 || y <= -1.48f;
+            var inst = activeInstance;
+            if (inst != null && inst.CraterTerrain != null && inst.World != null && inst.World.CraterCount > 0)
+            {
+                float dY = inst.CraterTerrain.EvaluateWorldCraterDelta(inst.World.Craters, inst.World.CraterCount, x, z, y, normal, isHardRoad, out _);
+                y += dY;
+                if (Mathf.Abs(dY) > 0.01f)
+                {
+                    const float eps = 0.45f;
+                    float dXp = inst.CraterTerrain.EvaluateWorldCraterDelta(inst.World.Craters, inst.World.CraterCount, x + eps, z, y, normal, isHardRoad, out _);
+                    float dXm = inst.CraterTerrain.EvaluateWorldCraterDelta(inst.World.Craters, inst.World.CraterCount, x - eps, z, y, normal, isHardRoad, out _);
+                    float dZp = inst.CraterTerrain.EvaluateWorldCraterDelta(inst.World.Craters, inst.World.CraterCount, x, z + eps, y, normal, isHardRoad, out _);
+                    float dZm = inst.CraterTerrain.EvaluateWorldCraterDelta(inst.World.Craters, inst.World.CraterCount, x, z - eps, y, normal, isHardRoad, out _);
+                    Vector3 cN = new Vector3(-(dXp - dXm) / (2f * eps), 1f, -(dZp - dZm) / (2f * eps)).normalized;
+                    normal = (normal + cN).normalized;
+                }
+            }
             return;
         }
         y = 0f;
@@ -1050,11 +1314,14 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 ref readonly TankSnapshot snap = ref World.CurrTankSnapshots[i];
                 if (snap.Alive == 0) continue;
 
-                bool showCover = tv.Kind != UnitKind.Tank && snap.Cover != CoverKind.None;
-                bool showBar = SelectedUnitIds.Contains(tv.UnitId) || snap.Hp < snap.MaxHp;
+                bool showCover = tv.Kind != UnitKind.Tank && tv.Kind != UnitKind.Drone && snap.Cover != CoverKind.None;
+                bool showCooldown = tv.Kind == UnitKind.Drone && snap.ReloadTicks > 0;
+                bool showBar = SelectedUnitIds.Contains(tv.UnitId) || snap.Hp < snap.MaxHp || showCooldown;
                 if (!showBar && !showCover) continue;
 
-                Vector3 worldTop = tv.Root.transform.position + new Vector3(0f, tv.Kind == UnitKind.Tank ? 3.0f : 2.35f, 0f);
+                Vector3 worldTop = tv.Kind == UnitKind.Drone
+                    ? tv.DroneWorldPos + new Vector3(0f, 1.15f, 0f)
+                    : tv.Root.transform.position + new Vector3(0f, tv.Kind == UnitKind.Tank ? 3.0f : 2.35f, 0f);
                 Vector3 sp = cam.WorldToScreenPoint(worldTop);
                 if (sp.z <= 0f) continue;
 
@@ -1071,12 +1338,18 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                     GUI.color = snap.Team == Team.Blue ? new Color(0.25f, 0.85f, 1f, 0.95f) : new Color(1f, 0.35f, 0.28f, 0.95f);
                     GUI.DrawTexture(new Rect(guiX - bw * 0.5f, guiY, bw * frac, bh), whiteTex);
                 }
+                if (showCooldown)
+                {
+                    float sec = snap.ReloadTicks * FixedSimDt;
+                    GUI.color = new Color(1f, 0.78f, 0.24f, 0.98f);
+                    GUI.Label(new Rect(guiX + 16f, guiY - 8f, 88f, 18f), $"冷却中 {sec:0.0}s");
+                }
                 if (showCover)
                 {
-                    string tag = snap.Cover == CoverKind.Prone ? "P" : "C";
+                    string tag = snap.Cover == CoverKind.Prone ? "P" : (snap.Cover == CoverKind.Crater ? "O" : "C");
                     GUI.color = snap.Cover == CoverKind.Prone
                         ? new Color(1f, 0.86f, 0.25f, 0.98f)
-                        : new Color(0.28f, 0.94f, 1f, 0.98f);
+                        : (snap.Cover == CoverKind.Crater ? new Color(0.45f, 1f, 0.55f, 0.98f) : new Color(0.28f, 0.94f, 1f, 0.98f));
                     GUI.Label(new Rect(guiX + 14f, guiY - 8f, 22f, 18f), tag);
                 }
                 GUI.color = Color.white;
@@ -1095,20 +1368,19 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 if (World.Tanks[u].Team == Team.Blue) blueTotal++;
                 else redTotal++;
             }
-            float fps = 1f / Mathf.Max(Time.unscaledDeltaTime, 0.0001f);
             string weatherCn = stage8Controller == null ? "正午" :
                 (stage8Controller.currentState == "aurora" ? "极光夜" :
                 (stage8Controller.currentState == "rain" ? (stage8Controller.freezeRipples ? "雨停(K)" : "暴雨") : "正午"));
             string qualCn = stage8Controller == null ? "高" :
                 (stage8Controller.qualityIndex >= 2 ? "高" : (stage8Controller.qualityIndex == 1 ? "中" : "低"));
-
-            string amTag = (inputController != null && inputController.IsAttackMoveArmed) ? " | [A]攻击移动:点击目标" : "";
-            float topBarW = Mathf.Min(1180f, Screen.width - 276f);
+            string vsyncTag = QualitySettings.vSyncCount > 0 ? "ON" : "OFF";
+            string amTag = (inputController != null && inputController.IsAttackGroundArmed) ? " | [G]强制开火:点击空地" : ((inputController != null && inputController.IsAttackMoveArmed) ? " | [A]攻击移动:点击目标" : "");
+            float topBarW = Mathf.Min(1280f, Screen.width - 276f);
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.78f);
             GUI.DrawTexture(new Rect(12f, 10f, topBarW, 30f), whiteTex);
             GUI.color = Color.white;
             GUI.Label(new Rect(22f, 15f, topBarW - 18f, 24f),
-                $"DWD 9A (Unity 6.7 + Dwd.SimCore 20Hz) | Blue: {blueAlive}/{blueTotal}  Red: {redAlive}/{redTotal} | Tick: {World.CurrentTick} | Sim: {LastSimStepMs:0.00}ms | FPS: {fps:0} | 天气:{weatherCn} | 画质:{qualCn} | 灯光[T]:{(HeadlightsEnabled ? "开" : "关")} | [Tab]自动对攻:{(AutoBattleEnabled ? "ON" : "OFF")}{amTag}");
+                $"DWD 9A (Unity 6.7) | Blue:{blueAlive}/{blueTotal} Red:{redAlive}/{redTotal} | Sim:{LastSimStepMs:0.00}ms | FPS:{smoothedFps:0}({smoothedFrameMs:0.0}ms) [F8]VSync:{vsyncTag} | 天气:{weatherCn} | 画质:{qualCn} | [Tab]对攻:{(AutoBattleEnabled ? "ON" : "OFF")}{amTag}");
 
             Rect lightsRect = GetLightsButtonRect();
             Rect resetRect = GetResetButtonRect();

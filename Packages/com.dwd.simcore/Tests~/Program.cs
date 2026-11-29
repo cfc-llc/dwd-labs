@@ -81,6 +81,9 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[12] Infantry speeds, tactical cover + distance/flank hit probability & E-Moto mount/combat-dismount");
             TestCoverDistanceHitProbAndEMoto();
+
+            Console.WriteLine("[13] Tank lake wading, AttackGround, quadcopter drone physics/evasion, overlapping craters & crater cover");
+            TestLakeWadingDronesAndCraters();
         }
 
         private static void TestFix32Math()
@@ -1347,6 +1350,88 @@ namespace Dwd.SimCore.Tests
                     proneObserved = true;
             }
             Assert(proneObserved, $"12D sniper entered CoverKind.Prone during firing (alive={pw.Tanks[redTarget].Alive})");
+        }
+
+        private static void TestLakeWadingDronesAndCraters()
+        {
+            // 13A: Shallow lake wading (tanks cross water; infantry cannot enter water)
+            var lakeMap = new SimMapGrid(60, 40, Fix32.FromInt(-60), Fix32.FromInt(-40), Fix32.FromInt(2));
+            for (int cz = 12; cz <= 28; cz++)
+                for (int cx = 22; cx <= 38; cx++)
+                    lakeMap.SetStaticFlag(cx, cz, SimMapGrid.FlagBlockMove); // pure water (no FlagBlockSight)
+            var cfg = SimConfig.CreateDefault();
+            cfg.AllowTankWading = true;
+
+            var lw = new SimWorld(lakeMap, cfg, seed: 0x1301u);
+            int wTank = lw.SpawnUnit(UnitKind.Tank, Team.Blue, FixVec2.FromInts(-30, 0), Fix32.Zero);
+            int wInf = lw.SpawnUnit(UnitKind.Rifleman, Team.Blue, FixVec2.FromInts(-30, 6), Fix32.Zero);
+            lw.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.Move, Team = Team.Blue, TargetPos = FixVec2.FromInts(30, 0), UnitIds = new[] { wTank } });
+            lw.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.Move, Team = Team.Blue, TargetPos = FixVec2.FromInts(30, 6), UnitIds = new[] { wInf } });
+            bool tankWaded = false;
+            bool infEnteredWater = false;
+            for (int t = 0; t < 260; t++)
+            {
+                lw.Step();
+                if (lw.Tanks[wTank].IsWading != 0) tankWaded = true;
+                if (lakeMap.IsWaterWorld(lw.Tanks[wInf].Pos)) infEnteredWater = true;
+            }
+            Assert(tankWaded, $"13A tank waded directly across shallow lake (endX={lw.Tanks[wTank].Pos.X})");
+            Assert(!infEnteredWater, $"13A infantry stayed out of water (endPos={lw.Tanks[wInf].Pos.X},{lw.Tanks[wInf].Pos.Z})");
+
+            // 13B: AttackGround + Drone bombing + long cooldown + variable overlapping craters + crater cover
+            var map = new SimMapGrid(80, 60, Fix32.FromInt(-80), Fix32.FromInt(-60), Fix32.FromInt(2));
+            // Add a tall cliff block in the middle to verify 3D mountain avoidance
+            for (int cz = 26; cz <= 34; cz++)
+                for (int cx = 36; cx <= 44; cx++)
+                    map.SetStaticFlag(cx, cz, SimMapGrid.FlagSolidObstacle);
+
+            var dw = new SimWorld(map, cfg, seed: 0x1302u);
+            int d1 = dw.SpawnUnit(UnitKind.Drone, Team.Blue, FixVec2.FromInts(-36, 0), Fix32.Zero);
+            int d2 = dw.SpawnUnit(UnitKind.Drone, Team.Blue, FixVec2.FromInts(-34, 1), Fix32.Zero);
+            int agTank = dw.SpawnUnit(UnitKind.Tank, Team.Blue, FixVec2.FromInts(-20, -24), Fix32.Zero);
+            int enemyInf = dw.SpawnUnit(UnitKind.Rifleman, Team.Red, FixVec2.FromInts(26, 0), Fix32.Pi);
+            dw.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.AttackGround, Team = Team.Blue, TargetPos = FixVec2.FromInts(24, 0), UnitIds = new[] { d1, d2 } });
+            dw.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.AttackGround, Team = Team.Blue, TargetPos = FixVec2.FromInts(6, -24), UnitIds = new[] { agTank } });
+
+            Fix32 minAlt = Fix32.FromInt(100), maxAlt = Fix32.Zero;
+            Fix32 minDroneSep = Fix32.FromInt(100);
+            bool sawLongCooldown = false;
+            for (int t = 0; t < 240; t++)
+            {
+                dw.Step();
+                if (dw.Tanks[d1].Alive != 0)
+                {
+                    if (dw.Tanks[d1].Altitude < minAlt) minAlt = dw.Tanks[d1].Altitude;
+                    if (dw.Tanks[d1].Altitude > maxAlt) maxAlt = dw.Tanks[d1].Altitude;
+                    if (dw.Tanks[d1].ReloadTicks >= 200) sawLongCooldown = true;
+                }
+                if (dw.Tanks[d2].Alive != 0 && dw.Tanks[d2].ReloadTicks >= 200) sawLongCooldown = true;
+                if (dw.Tanks[d1].Alive != 0 && dw.Tanks[d2].Alive != 0)
+                {
+                    Fix32 hSep = FixVec2.Distance(dw.Tanks[d1].Pos, dw.Tanks[d2].Pos);
+                    Fix32 vSep = Fix32.Abs(dw.Tanks[d1].Altitude - dw.Tanks[d2].Altitude);
+                    Fix32 sep3d = Fix32.Sqrt(hSep * hSep + vSep * vSep);
+                    if (t > 20 && sep3d < minDroneSep) minDroneSep = sep3d;
+                }
+            }
+            Assert(dw.CraterCount >= 2, $"13B AttackGround drone bombs & tank shells created permanent craters ({dw.CraterCount})");
+            Assert(sawLongCooldown, "13B drone entered long 12s bomb cooldown after release");
+            Assert(maxAlt - minAlt >= Fix32.FromInt(2), $"13B drone dynamically varied altitude for cliff/dive/evasion (min={minAlt}, max={maxAlt})");
+            Assert(minDroneSep >= Fix32.FromMilli(1200), $"13B drones maintained separation (minSep={minDroneSep})");
+
+            // 13C: Overlapping multi-crater smooth-min depth cap + infantry CoverKind.Crater
+            var cw = new SimWorld(map, cfg, seed: 0x1303u);
+            cw.AddCrater(FixVec2.FromInts(-20, -20), Fix32.FromInt(3), Fix32.FromMilli(1100));
+            cw.AddCrater(FixVec2.FromInts(-19, -20), Fix32.FromInt(3), Fix32.FromMilli(1100));
+            cw.AddCrater(FixVec2.FromInts(-20, -19), Fix32.FromInt(3), Fix32.FromMilli(1100));
+            float depthAtCenter = SimWorld.EvaluateCraterHeightOffset(cw.Craters, cw.CraterCount, -19.7f, -19.7f, out float sc);
+            Assert(depthAtCenter <= -0.8f && depthAtCenter >= -1.66f && sc > 0.7f,
+                $"13C overlapping craters smooth-min blended within compacted-soil cap (y={depthAtCenter:F2}m, scorch={sc:F2})");
+
+            int craterSoldier = cw.SpawnUnit(UnitKind.Rifleman, Team.Blue, FixVec2.FromInts(-20, -20), Fix32.Zero);
+            int shooter = cw.SpawnUnit(UnitKind.Rifleman, Team.Red, FixVec2.FromInts(6, -20), Fix32.Pi);
+            cw.Step();
+            Assert(cw.Tanks[craterSoldier].Cover == CoverKind.Crater, $"13C soldier standing in crater received CoverKind.Crater (got {cw.Tanks[craterSoldier].Cover})");
         }
     }
 }

@@ -106,6 +106,26 @@ public class Stage9AGroundMarks : MonoBehaviour
             ForceDirty = true;
         }
 
+        public void EraseInCircle(float wx, float wz, float radius)
+        {
+            float rSq = radius * radius;
+            bool any = false;
+            for (int i = 0; i < Capacity; i++)
+            {
+                if (!Slots[i].Active) continue;
+                Vector3 c = (Slots[i].V0 + Slots[i].V2) * 0.5f;
+                float dx = c.x - wx;
+                float dz = c.z - wz;
+                if (dx * dx + dz * dz <= rSq)
+                {
+                    Slots[i].Active = false;
+                    ActiveCount--;
+                    any = true;
+                }
+            }
+            if (any) { Dirty = true; ForceDirty = true; }
+        }
+
         public void PushQuad(
             Vector3 v0, Vector3 v1, Vector3 v2, Vector3 v3,
             Vector3 nrm, Vector4 tan,
@@ -256,6 +276,12 @@ public class Stage9AGroundMarks : MonoBehaviour
         bootPool?.Clear();
         trackPool?.Rebuild(0f);
         bootPool?.Rebuild(0f);
+    }
+
+    public void EraseMarksInCircle(float wx, float wz, float radius)
+    {
+        trackPool?.EraseInCircle(wx, wz, radius);
+        bootPool?.EraseInCircle(wx, wz, radius);
     }
 
     public void Step(float dt)

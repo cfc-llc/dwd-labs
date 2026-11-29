@@ -12,7 +12,8 @@ namespace Dwd.SimCore
     {
         Tank = 0,
         Rifleman = 1,
-        Sniper = 2
+        Sniper = 2,
+        Drone = 3
     }
 
     public enum CoverKind : byte
@@ -20,14 +21,16 @@ namespace Dwd.SimCore
         None = 0,
         Tank = 1,
         Terrain = 2,
-        Prone = 3
+        Prone = 3,
+        Crater = 4
     }
 
     public enum ProjectileKind : byte
     {
         TankShell = 0,
         RifleBullet = 1,
-        SniperRound = 2
+        SniperRound = 2,
+        DroneBomb = 3
     }
 
     public enum OrderType : byte
@@ -36,7 +39,8 @@ namespace Dwd.SimCore
         Move = 1,
         AttackUnit = 2,
         Stop = 3,
-        AttackMove = 4
+        AttackMove = 4,
+        AttackGround = 5
     }
 
     public enum CommandType : byte
@@ -44,7 +48,8 @@ namespace Dwd.SimCore
         Move = 0,
         AttackUnit = 1,
         Stop = 2,
-        AttackMove = 3
+        AttackMove = 3,
+        AttackGround = 4
     }
 
     public enum SimEventType : byte
@@ -52,7 +57,17 @@ namespace Dwd.SimCore
         Fired = 0,
         Hit = 1,
         Destroyed = 2,
-        CoverBlock = 3
+        CoverBlock = 3,
+        CraterCreated = 4
+    }
+
+    public struct SimCrater
+    {
+        public int Id;
+        public FixVec2 Pos;
+        public Fix32 Radius;
+        public Fix32 Depth;
+        public int CreatedTick;
     }
 
     public struct SimConfig
@@ -79,6 +94,7 @@ namespace Dwd.SimCore
         public Fix32 AutoRetaliateLeash;
         public Fix32 GroupSlotSpacing;
         public Fix32 ArrivalRadius;
+        public bool AllowTankWading;
 
         public static SimConfig CreateDefault()
         {
@@ -152,6 +168,14 @@ namespace Dwd.SimCore
         public FixVec2 CoverGoalPos;
         public byte HasCoverGoal;
         public int CoverEvalCooldown;
+        public Fix32 Altitude;
+        public Fix32 VerticalVel;
+        public Fix32 AccelX;
+        public Fix32 AccelZ;
+        public byte EvadeTicks;
+        public byte IsWading;
+        public byte AoeDisperseTicks;
+        public FixVec2 AoeDisperseDir;
     }
 
     public struct BikeState
@@ -178,6 +202,13 @@ namespace Dwd.SimCore
         public FixVec2 Vel;
         public int Damage;
         public int RemainingTicks;
+        public Fix32 PosY;
+        public Fix32 VelY;
+        public Fix32 SplashRadius;
+        public Fix32 CraterRadius;
+        public Fix32 CraterDepth;
+        public byte IsGroundAttack;
+        public FixVec2 TargetGroundPos;
     }
 
     public struct SimCommand
@@ -224,6 +255,12 @@ namespace Dwd.SimCore
         public CoverKind Cover;
         public byte IsProne;
         public int MountedBikeId;
+        public Fix32 Altitude;
+        public Fix32 AccelX;
+        public Fix32 AccelZ;
+        public int ReloadTicks;
+        public int MaxReloadTicks;
+        public byte IsWading;
     }
 
     public struct BikeSnapshot
@@ -244,5 +281,6 @@ namespace Dwd.SimCore
         public ProjectileKind Kind;
         public FixVec2 Pos;
         public FixVec2 Vel;
+        public Fix32 PosY;
     }
 }

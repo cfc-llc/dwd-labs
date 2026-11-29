@@ -945,7 +945,7 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
             if (world.Tanks[nWreckTankId].Alive == 0)
             {
                 nAfterWreck++;
-                if (nAfterWreck >= 16) break;
+                if (nAfterWreck >= 65) break;
             }
         }
         vfx?.AdvanceTestParticles(0.55f);
@@ -965,10 +965,84 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         bool nightWreckDestroyed = world.Tanks[nWreckTankId].Alive == 0;
         bootstrap.stage8Controller?.SetState("noon");
 
+        // 10) Shallow lake tank wading + low-poly water ripples & blurred wake reflection
+        vfx?.ResetAll();
+        int wTank1 = -1, wTank2 = -1;
+        bootstrap.InitializeCustomMatch(grid, tape.Seed, w =>
+        {
+            wTank1 = w.SpawnUnit(UnitKind.Tank, Team.Blue, new FixVec2(Fix32.FromInt(-24), Fix32.FromInt(-4)), Fix32.Zero);
+            wTank2 = w.SpawnUnit(UnitKind.Tank, Team.Blue, new FixVec2(Fix32.FromInt(-26), Fix32.FromInt(-12)), Fix32.Zero);
+        }, allowWading: true);
+        world = bootstrap.World;
+        world.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.Move, Team = Team.Blue, TargetPos = new FixVec2(Fix32.FromInt(6), Fix32.FromInt(-6)), UnitIds = new[] { wTank1, wTank2 } });
+        bool lakeWaded = false;
+        for (int s = 0; s < 105; s++)
+        {
+            bootstrap.StepOnceTimed();
+            bootstrap.SyncVisuals(1f, 0.05f);
+            vfx?.StepTransients(0.05f);
+            if (world.Tanks[wTank1].IsWading != 0 || world.Tanks[wTank2].IsWading != 0) lakeWaded = true;
+        }
+        if (camCtrl.cam != null)
+        {
+            Vector3 wp1 = bootstrap.TankVisuals[wTank1].GroundPos;
+            Vector3 lTarget = new Vector3(wp1.x + 2f, -1.3f, wp1.z - 1f);
+            Vector3 lCamPos = new Vector3(wp1.x - 18f, 10.5f, wp1.z - 22f);
+            camCtrl.cam.transform.SetPositionAndRotation(lCamPos, Quaternion.LookRotation((lTarget - lCamPos).normalized, Vector3.up));
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", lCamPos);
+        }
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "unity_lake_wading_ripples.png"));
+
+        // 11) Quadcopter drones AttackGround + overlapping permanent craters + crater cover + tank driving over craters
+        vfx?.ResetAll();
+        int dr1 = -1, dr2 = -1, crTank = -1, crSoldier = -1;
+        bootstrap.InitializeCustomMatch(grid, tape.Seed, w =>
+        {
+            dr1 = w.SpawnUnit(UnitKind.Drone, Team.Blue, new FixVec2(Fix32.FromInt(-32), Fix32.FromInt(-56)), Fix32.Zero);
+            dr2 = w.SpawnUnit(UnitKind.Drone, Team.Blue, new FixVec2(Fix32.FromInt(-24), Fix32.FromInt(-58)), Fix32.Zero);
+            crTank = w.SpawnUnit(UnitKind.Tank, Team.Blue, new FixVec2(Fix32.FromInt(-26), Fix32.FromInt(-66)), Fix32.Zero);
+            crSoldier = w.SpawnUnit(UnitKind.Rifleman, Team.Blue, new FixVec2(Fix32.FromInt(-12), Fix32.FromInt(-65)), Fix32.Zero);
+            w.SpawnUnit(UnitKind.Rifleman, Team.Red, new FixVec2(Fix32.FromInt(12), Fix32.FromInt(-65)), Fix32.Pi);
+        }, allowWading: true);
+        world = bootstrap.World;
+        world.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.AttackGround, Team = Team.Blue, TargetPos = new FixVec2(Fix32.FromInt(-12), Fix32.FromInt(-65)), UnitIds = new[] { dr1, dr2 } });
+        world.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.AttackGround, Team = Team.Blue, TargetPos = new FixVec2(Fix32.FromInt(-10), Fix32.FromInt(-63)), UnitIds = new[] { crTank } });
+        for (int s = 0; s < 120; s++)
+        {
+            bootstrap.StepOnceTimed();
+            bootstrap.SyncVisuals(1f, 0.05f);
+            vfx?.StepTransients(0.05f);
+        }
+        world.EnqueueCommand(new SimCommand { ExecuteTick = world.CurrentTick + 1, Type = CommandType.Move, Team = Team.Blue, TargetPos = new FixVec2(Fix32.FromInt(-6), Fix32.FromInt(-64)), UnitIds = new[] { crTank } });
+        for (int s = 0; s < 50; s++)
+        {
+            bootstrap.StepOnceTimed();
+            bootstrap.SyncVisuals(1f, 0.05f);
+            vfx?.StepTransients(0.05f);
+        }
+        int showcaseCraters = world.CraterCount;
+        if (camCtrl.cam != null)
+        {
+            float cy = Stage9ARtsBootstrap.SampleTerrainY(-12f, -65f);
+            Vector3 dPos = bootstrap.TankVisuals[dr1].DroneWorldPos;
+            Vector3 cTarget = new Vector3((dPos.x - 12f) * 0.5f, cy + 5.8f, (dPos.z - 65f) * 0.5f);
+            Vector3 cCamPos = new Vector3(cTarget.x - 24f, cy + 16.5f, cTarget.z - 28f);
+            camCtrl.cam.transform.SetPositionAndRotation(cCamPos, Quaternion.LookRotation((cTarget - cCamPos).normalized, Vector3.up));
+            camCtrl.cam.fieldOfView = 50f;
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", cCamPos);
+        }
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "unity_drone_craters_closeup.png"));
+
         sb.AppendLine("  \"night_shot_captured\": true,");
         sb.AppendLine($"  \"night_wreck_destroyed\": {(nightWreckDestroyed ? "true" : "false")},");
         sb.AppendLine($"  \"headlights_enabled\": {(bootstrap.HeadlightsEnabled ? "true" : "false")},");
-        sb.AppendLine($"  \"active_wreck_rigs\": {nightWreckRigs}");
+        sb.AppendLine($"  \"active_wreck_rigs\": {nightWreckRigs},");
+        sb.AppendLine($"  \"lake_waded\": {(lakeWaded ? "true" : "false")},");
+        sb.AppendLine($"  \"showcase_craters\": {showcaseCraters}");
         sb.AppendLine("}");
 
         File.WriteAllText(Path.Combine(outDir, "infantry_showcase_unity.json"), sb.ToString(), new UTF8Encoding(false));

@@ -13,6 +13,7 @@ namespace Dwd.SimCore
         public readonly int GoalX;
         public readonly int GoalZ;
         public readonly bool IgnoreDynamic;
+        public readonly bool AllowWading;
         public int DynamicVersion { get; private set; }
         public int LastUsedTick { get; set; }
 
@@ -36,19 +37,20 @@ namespace Dwd.SimCore
             new FixVec2(Fix32.FromRaw(-46341), Fix32.FromRaw(46341))
         };
 
-        public FlowField(int width, int height, int goalX, int goalZ, bool ignoreDynamic = false)
+        public FlowField(int width, int height, int goalX, int goalZ, bool ignoreDynamic = false, bool allowWading = false)
         {
             Width = width;
             Height = height;
             GoalX = goalX;
             GoalZ = goalZ;
             IgnoreDynamic = ignoreDynamic;
+            AllowWading = allowWading;
             IntegrationCost = new int[width * height];
             Directions = new FixVec2[width * height];
         }
 
         private bool IsBlockedCell(SimMapGrid grid, int x, int z) =>
-            IgnoreDynamic ? grid.IsStaticBlocked(x, z) : grid.IsBlocked(x, z);
+            IgnoreDynamic ? grid.IsStaticBlocked(x, z, AllowWading) : grid.IsBlocked(x, z, AllowWading);
 
         public void Build(SimMapGrid grid, int[] heapNodes, int[] heapCosts)
         {
@@ -333,11 +335,11 @@ namespace Dwd.SimCore
             heapCosts = new int[total * 2];
         }
 
-        public FlowField GetOrCompute(int goalX, int goalZ, int currentTick)
+        public FlowField GetOrCompute(int goalX, int goalZ, int currentTick, bool allowWading = false)
         {
-            if (!grid.InBounds(goalX, goalZ) || grid.IsBlocked(goalX, goalZ))
+            if (!grid.InBounds(goalX, goalZ) || grid.IsBlocked(goalX, goalZ, allowWading))
             {
-                grid.FindNearestWalkableCell(goalX, goalZ, 30, out goalX, out goalZ);
+                grid.FindNearestWalkableCell(goalX, goalZ, 30, allowWading, out goalX, out goalZ);
             }
 
             int emptySlot = -1;
@@ -352,7 +354,7 @@ namespace Dwd.SimCore
                     if (emptySlot == -1) emptySlot = i;
                     continue;
                 }
-                if (f.GoalX == goalX && f.GoalZ == goalZ && f.DynamicVersion == grid.DynamicVersion)
+                if (f.GoalX == goalX && f.GoalZ == goalZ && f.AllowWading == allowWading && f.DynamicVersion == grid.DynamicVersion)
                 {
                     f.LastUsedTick = currentTick;
                     return f;
@@ -365,7 +367,7 @@ namespace Dwd.SimCore
             }
 
             int slot = emptySlot >= 0 ? emptySlot : oldestSlot;
-            var created = new FlowField(grid.Width, grid.Height, goalX, goalZ);
+            var created = new FlowField(grid.Width, grid.Height, goalX, goalZ, ignoreDynamic: false, allowWading: allowWading);
             created.Build(grid, heapNodes, heapCosts);
             created.LastUsedTick = currentTick;
             entries[slot] = created;

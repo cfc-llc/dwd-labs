@@ -94,6 +94,101 @@ namespace Dwd.SimCore
             return (StaticFlags[idx] & (FlagBlockMove | FlagInflatedMove)) != 0 || DynamicBlocked[idx] != 0;
         }
 
+        public bool IsWaterCell(int cx, int cz)
+        {
+            if (!InBounds(cx, cz)) return false;
+            byte f = StaticFlags[cz * Width + cx];
+            return (f & FlagBlockMove) != 0 && (f & FlagBlockSight) == 0;
+        }
+
+        public bool IsWaterWorld(FixVec2 pos) =>
+            IsWaterCell(WorldToCellX(pos.X), WorldToCellZ(pos.Z));
+
+        private bool HasAdjacentSolidSightObstacle(int cx, int cz)
+        {
+            for (int dz = -2; dz <= 2; dz++)
+            {
+                int nz = cz + dz;
+                if (nz < 0 || nz >= Height) continue;
+                int row = nz * Width;
+                for (int dx = -2; dx <= 2; dx++)
+                {
+                    int nx = cx + dx;
+                    if (nx < 0 || nx >= Width) continue;
+                    if ((StaticFlags[row + nx] & FlagBlockSight) != 0) return true;
+                }
+            }
+            return false;
+        }
+
+        public bool IsRawStaticBlocked(int cx, int cz, bool allowWading)
+        {
+            if (!InBounds(cx, cz)) return true;
+            byte f = StaticFlags[cz * Width + cx];
+            if (!allowWading) return (f & FlagBlockMove) != 0;
+            return (f & FlagBlockSight) != 0;
+        }
+
+        public bool IsStaticBlocked(int cx, int cz, bool allowWading)
+        {
+            if (!InBounds(cx, cz)) return true;
+            byte f = StaticFlags[cz * Width + cx];
+            if (!allowWading) return (f & (FlagBlockMove | FlagInflatedMove)) != 0;
+            if ((f & FlagBlockSight) != 0) return true;
+            if ((f & FlagInflatedMove) != 0 && HasAdjacentSolidSightObstacle(cx, cz)) return true;
+            return false;
+        }
+
+        public bool IsBlocked(int cx, int cz, bool allowWading)
+        {
+            if (!InBounds(cx, cz)) return true;
+            int idx = cz * Width + cx;
+            if (DynamicBlocked[idx] != 0) return true;
+            return IsStaticBlocked(cx, cz, allowWading);
+        }
+
+        public bool FindNearestWalkableCell(int startX, int startZ, int maxRadius, bool allowWading, out int outX, out int outZ)
+        {
+            if (!allowWading)
+                return FindNearestWalkableCell(startX, startZ, maxRadius, out outX, out outZ);
+
+            if (startX < 0) startX = 0;
+            if (startX >= Width) startX = Width - 1;
+            if (startZ < 0) startZ = 0;
+            if (startZ >= Height) startZ = Height - 1;
+
+            if (!IsBlocked(startX, startZ, true))
+            {
+                outX = startX;
+                outZ = startZ;
+                return true;
+            }
+
+            for (int r = 1; r <= maxRadius; r++)
+            {
+                int minZ = Math.Max(0, startZ - r);
+                int maxZ = Math.Min(Height - 1, startZ + r);
+                int minX = Math.Max(0, startX - r);
+                int maxX = Math.Min(Width - 1, startX + r);
+                for (int cz = minZ; cz <= maxZ; cz++)
+                {
+                    for (int cx = minX; cx <= maxX; cx++)
+                    {
+                        if (Math.Abs(cx - startX) != r && Math.Abs(cz - startZ) != r) continue;
+                        if (!IsBlocked(cx, cz, true))
+                        {
+                            outX = cx;
+                            outZ = cz;
+                            return true;
+                        }
+                    }
+                }
+            }
+            outX = startX;
+            outZ = startZ;
+            return false;
+        }
+
         public bool IsForest(int cx, int cz) =>
             InBounds(cx, cz) && (StaticFlags[cz * Width + cx] & FlagForest) != 0;
 

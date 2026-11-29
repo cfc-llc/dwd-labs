@@ -359,14 +359,6 @@ Shader "Stage8F/Tank"
                     blisterDelta -= litN * dot(blisterDelta, litN);
                     litN = SafeNormalize(litN + blisterDelta);
                 }
-
-                float crackN = Stage8ValueNoise(input.posOS.xz * 8.2 + input.posOS.y * 7.0 + _BurnSeed * 5.7);
-                float crackRidge = 1.0 - abs(crackN * 2.0 - 1.0);
-                float crackVein = smoothstep(0.88, 0.97, crackRidge);
-                float borderEmber = smoothstep(0.48, 0.56, burnField) * (1.0 - smoothstep(0.58, 0.68, burnField)) * (0.25 + 0.45 * bFine);
-                float emberMask = saturate((borderEmber * 0.50 + crackVein * charMask * 0.85) * _BurnGlow);
-                emberEmission = float3(1.0, 0.22, 0.025) * (2.35 * emberMask);
-                emberSkipMesopic = saturate(emberMask * 2.5);
             }
 
             half contactAo = (half)lerp(0.56, 1.0, smoothstep(0.0, 0.36, hAbove));

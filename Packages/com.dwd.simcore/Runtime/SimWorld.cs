@@ -25,6 +25,10 @@ namespace Dwd.SimCore
         public BikeState[] Bikes { get; private set; }
         public int BikeCount { get; private set; }
 
+        public const int MaxCraters = 256;
+        public SimCrater[] Craters { get; private set; }
+        public int CraterCount { get; private set; }
+
         public struct CoverObstacle
         {
             public FixVec2 Pos;
@@ -82,6 +86,9 @@ namespace Dwd.SimCore
             CurrProjectileSnapshots = new ProjectileSnapshot[maxProjectiles];
             for (int i = 0; i < maxProjectiles; i++) Projectiles[i].Id = i;
 
+            Craters = new SimCrater[MaxCraters];
+            CraterCount = 0;
+
             LastStateHash = ComputeStateHash();
         }
 
@@ -94,14 +101,19 @@ namespace Dwd.SimCore
         {
             if (TankCount >= Tanks.Length) throw new InvalidOperationException("Unit capacity exceeded");
             int id = TankCount++;
-            int cx = Map.WorldToCellX(pos.X);
-            int cz = Map.WorldToCellZ(pos.Z);
-            if (Map.IsBlocked(cx, cz) && Map.FindNearestWalkableCell(cx, cz, 20, out int wx, out int wz))
+            if (kind != UnitKind.Drone)
             {
-                pos = Map.CellCenterWorld(wx, wz);
+                int cx = Map.WorldToCellX(pos.X);
+                int cz = Map.WorldToCellZ(pos.Z);
+                bool wade = kind == UnitKind.Tank && Config.AllowTankWading;
+                if (Map.IsBlocked(cx, cz, wade) && Map.FindNearestWalkableCell(cx, cz, 20, wade, out int wx, out int wz))
+                {
+                    pos = Map.CellCenterWorld(wx, wz);
+                }
             }
 
-            int maxHp = kind == UnitKind.Tank ? Config.TankMaxHp : (kind == UnitKind.Rifleman ? 45 : 35);
+            int maxHp = kind == UnitKind.Tank ? Config.TankMaxHp
+                : (kind == UnitKind.Drone ? 32 : (kind == UnitKind.Rifleman ? 45 : 35));
             Fix32 normAng = Fix32.NormalizeAngle(facingRad);
             Tanks[id] = new TankState
             {
@@ -140,7 +152,15 @@ namespace Dwd.SimCore
                 TargetBikeId = -1,
                 CoverGoalPos = pos,
                 HasCoverGoal = 0,
-                CoverEvalCooldown = 0
+                CoverEvalCooldown = 0,
+                Altitude = kind == UnitKind.Drone ? Fix32.FromInt(14) : Fix32.Zero,
+                VerticalVel = Fix32.Zero,
+                AccelX = Fix32.Zero,
+                AccelZ = Fix32.Zero,
+                EvadeTicks = 0,
+                IsWading = 0,
+                AoeDisperseTicks = 0,
+                AoeDisperseDir = FixVec2.Zero
             };
 
             CaptureSnapshot(id, ref PrevTankSnapshots[id]);
@@ -279,14 +299,123 @@ namespace Dwd.SimCore
             SpawnMapEMotos(10);
         }
 
-        Fix32 GetUnitRadius(UnitKind k) => k == UnitKind.Tank ? Config.TankRadius : Fix32.FromMilli(850);
-        Fix32 GetUnitSpeed(UnitKind k) => k == UnitKind.Tank ? Config.TankSpeed : (k == UnitKind.Rifleman ? Fix32.FromMilli(3600) : Fix32.FromMilli(2700));
+        public void SpawnDefaultDrones()
+        {
+            Fix32 blueFacing = Fix32.FromMilli(785);
+            Fix32 redFacing = Fix32.FromMilli(-2356);
+            SpawnUnit(UnitKind.Drone, Team.Blue, new FixVec2(Fix32.FromInt(-44), Fix32.FromInt(-60)), blueFacing);
+            SpawnUnit(UnitKind.Drone, Team.Blue, new FixVec2(Fix32.FromInt(-30), Fix32.FromInt(-66)), blueFacing);
+            SpawnUnit(UnitKind.Drone, Team.Red, new FixVec2(Fix32.FromInt(24), Fix32.FromInt(12)), redFacing);
+            SpawnUnit(UnitKind.Drone, Team.Red, new FixVec2(Fix32.FromInt(40), Fix32.FromInt(14)), redFacing);
+        }
+
+        public int AddCrater(FixVec2 pos, Fix32 radius, Fix32 depth)
+        {
+            int idx = CraterCount < MaxCraters ? CraterCount++ : (CraterCount % MaxCraters);
+            Craters[idx] = new SimCrater
+            {
+                Id = idx,
+                Pos = pos,
+                Radius = radius,
+                Depth = depth,
+                CreatedTick = CurrentTick
+            };
+            eventBuffer.Add(new SimEvent
+            {
+                Tick = CurrentTick,
+                Type = SimEventType.CraterCreated,
+                Team = Team.Blue,
+                UnitKind = UnitKind.Drone,
+                OtherUnitKind = UnitKind.Tank,
+                UnitId = idx,
+                OtherUnitId = -1,
+                Pos = pos,
+                Angle = radius
+            });
+            return idx;
+        }
+
+        /// <summary>
+        /// Shared deterministic smooth-min multi-crater height field (Unity & Godot use identical math).
+        /// Overlaps blend naturally with a compacted-soil depth cap and newer craters shave overlapped old rims.
+        /// </summary>
+        public static float EvaluateCraterHeightOffset(SimCrater[] craters, int count, float simX, float simZ, out float scorchWeight)
+        {
+            scorchWeight = 0f;
+            if (craters == null || count <= 0) return 0f;
+
+            const float kSmooth = 0.34f;
+            const float maxTotalDepth = 1.65f;
+            float mergedDig = 0f; // negative value
+            float rawRim = 0f;
+            float insideMask = 0f;
+            bool anyDig = false;
+
+            for (int i = 0; i < count; i++)
+            {
+                float cx = craters[i].Pos.X.Raw / 65536f;
+                float cz = craters[i].Pos.Z.Raw / 65536f;
+                float r = craters[i].Radius.Raw / 65536f;
+                float d = craters[i].Depth.Raw / 65536f;
+                if (r <= 0.1f) continue;
+
+                float dx = simX - cx;
+                float dz = simZ - cz;
+                float distSq = dx * dx + dz * dz;
+                float maxR = r * 1.48f;
+                if (distSq >= maxR * maxR) continue;
+
+                float dist = (float)Math.Sqrt(distSq);
+                float u = dist / r;
+
+                if (u < 1.0f)
+                {
+                    float t = 1f - u * u;
+                    float bowl = -d * t * (0.45f + 0.55f * t);
+                    if (!anyDig)
+                    {
+                        mergedDig = bowl;
+                        anyDig = true;
+                    }
+                    else
+                    {
+                        // Polynomial smooth-min so overlapping craters merge cleanly instead of stacking linearly
+                        float h = Math.Max(kSmooth - Math.Abs(mergedDig - bowl), 0f) / kSmooth;
+                        mergedDig = Math.Min(mergedDig, bowl) - h * h * kSmooth * 0.25f;
+                    }
+                    float inM = Math.Min(1f, Math.Max(0f, (1.0f - u) / 0.35f));
+                    if (inM > insideMask) insideMask = inM;
+                }
+
+                // Raised ejecta rim around u in [0.85, 1.45]
+                if (u > 0.78f && u < 1.46f)
+                {
+                    float ru = (u - 1.08f) / 0.32f;
+                    float bell = (float)Math.Exp(-ru * ru * 2.4f);
+                    float rimH = d * 0.20f * bell;
+                    if (rimH > rawRim) rawRim = rimH;
+                }
+
+                float sc = Math.Min(1f, Math.Max(0f, 1.25f - u));
+                if (sc > scorchWeight) scorchWeight = sc;
+            }
+
+            if (mergedDig < -maxTotalDepth)
+                mergedDig = -maxTotalDepth;
+
+            // Shave old rims where another crater excavated them
+            float finalRim = rawRim * (1f - insideMask * 0.92f);
+            return mergedDig + finalRim;
+        }
+
+        Fix32 GetUnitRadius(UnitKind k) => k == UnitKind.Tank ? Config.TankRadius : (k == UnitKind.Drone ? Fix32.FromMilli(1100) : Fix32.FromMilli(850));
+        Fix32 GetUnitSpeed(UnitKind k) => k == UnitKind.Tank ? Config.TankSpeed : (k == UnitKind.Drone ? Fix32.FromInt(14) : (k == UnitKind.Rifleman ? Fix32.FromMilli(3600) : Fix32.FromMilli(2700)));
         Fix32 GetForestSpeedMul(UnitKind k) => k == UnitKind.Tank ? Config.ForestSpeedMultiplier : (k == UnitKind.Rifleman ? Fix32.FromMilli(850) : Fix32.FromMilli(880));
-        Fix32 GetAttackRange(UnitKind k) => k == UnitKind.Tank ? Config.AttackRange : (k == UnitKind.Rifleman ? Fix32.FromInt(38) : Fix32.FromInt(66));
-        int GetReloadTicks(UnitKind k) => k == UnitKind.Tank ? Config.ReloadTicks : (k == UnitKind.Rifleman ? 10 : 44);
-        Fix32 GetProjectileSpeed(UnitKind k) => k == UnitKind.Tank ? Config.ProjectileSpeed : (k == UnitKind.Rifleman ? Fix32.FromInt(105) : Fix32.FromInt(155));
-        int GetProjectileDamage(UnitKind k) => k == UnitKind.Tank ? Config.ProjectileDamage : (k == UnitKind.Rifleman ? 6 : 22);
-        int GetProjectileLifeTicks(UnitKind k) => k == UnitKind.Tank ? Config.ProjectileLifeTicks : (k == UnitKind.Rifleman ? 10 : 12);
+        Fix32 GetAttackRange(UnitKind k) => k == UnitKind.Tank ? Config.AttackRange : (k == UnitKind.Drone ? Fix32.FromInt(36) : (k == UnitKind.Rifleman ? Fix32.FromInt(38) : Fix32.FromInt(66)));
+        int GetReloadTicks(UnitKind k) => k == UnitKind.Tank ? Config.ReloadTicks : (k == UnitKind.Drone ? 240 : (k == UnitKind.Rifleman ? 10 : 44));
+        Fix32 GetProjectileSpeed(UnitKind k) => k == UnitKind.Tank ? Config.ProjectileSpeed : (k == UnitKind.Drone ? Fix32.FromInt(12) : (k == UnitKind.Rifleman ? Fix32.FromInt(105) : Fix32.FromInt(155)));
+        int GetProjectileDamage(UnitKind k) => k == UnitKind.Tank ? Config.ProjectileDamage : (k == UnitKind.Drone ? 48 : (k == UnitKind.Rifleman ? 6 : 22));
+        int GetProjectileLifeTicks(UnitKind k) => k == UnitKind.Tank ? Config.ProjectileLifeTicks : (k == UnitKind.Drone ? 80 : (k == UnitKind.Rifleman ? 10 : 12));
 
         public void EnqueueCommand(SimCommand cmd)
         {
@@ -541,6 +670,32 @@ namespace Dwd.SimCore
                         }
                     }
                 }
+                else if (cmd.Type == CommandType.AttackGround)
+                {
+                    for (int i = 0; i < cmd.UnitIds.Length; i++)
+                    {
+                        int uid = cmd.UnitIds[i];
+                        if (uid < 0 || uid >= TankCount || Tanks[uid].Alive == 0 || Tanks[uid].Team != cmd.Team) continue;
+                        ref TankState t = ref Tanks[uid];
+                        t.HasCoverGoal = 0;
+                        t.CoverEvalCooldown = 0;
+                        if (t.MountedBikeId < 0) ReleaseBikeReservation(ref t);
+                        t.OrderType = OrderType.AttackGround;
+                        t.OrderTargetId = -1;
+                        t.OrderTargetPos = cmd.TargetPos;
+                        t.AssignedGoalPos = cmd.TargetPos;
+                        t.FlowGoalPos = cmd.TargetPos;
+                        t.TacticalAnchor = cmd.TargetPos;
+                        t.HasTacticalAnchor = 0;
+                        t.TacticalRole = 0;
+                        t.LastAttackerId = -1;
+                        t.Arrived = 0;
+                        t.StuckTicks = 0;
+                        t.ProgressCheckTicks = 0;
+                        t.LastProgressPos = t.Pos;
+                        t.BestSlotDist = FixVec2.Distance(t.Pos, cmd.TargetPos);
+                    }
+                }
                 else if (cmd.Type == CommandType.Stop)
                 {
                     for (int i = 0; i < cmd.UnitIds.Length; i++)
@@ -587,6 +742,14 @@ namespace Dwd.SimCore
                 }
 
                 if (t.ReloadTicks > 0) t.ReloadTicks--;
+                if (t.EvadeTicks > 0) t.EvadeTicks--;
+                if (t.AoeDisperseTicks > 0) t.AoeDisperseTicks--;
+
+                if (t.Kind == UnitKind.Drone)
+                {
+                    UpdateDroneUnit(i, ref t, dt);
+                    continue;
+                }
 
                 if (t.Kind != UnitKind.Tank)
                 {
@@ -594,14 +757,31 @@ namespace Dwd.SimCore
                     continue;
                 }
 
+                t.IsWading = (byte)(Config.AllowTankWading && Map.IsWaterWorld(t.Pos) ? 1 : 0);
+
                 FixVec2 moveDir = FixVec2.Zero;
                 bool wantsMove = false;
                 int fireTargetId = -1;
+                bool groundFireActive = false;
+                FixVec2 groundFirePos = FixVec2.Zero;
 
                 if (t.OrderType == OrderType.Move)
                 {
                     StepMoveOrderPathing(i, ref t, directSwitchDist, out wantsMove, out moveDir, allowOrderCompletion: true);
                     fireTargetId = FindNearestVisibleEnemy(i, t.Pos, t.Team, Config.AttackRange);
+                }
+                else if (t.OrderType == OrderType.AttackGround)
+                {
+                    Fix32 dGround = FixVec2.Distance(t.Pos, t.OrderTargetPos);
+                    if (dGround <= Config.AttackRange && Map.HasLineOfSight(t.Pos, t.OrderTargetPos))
+                    {
+                        groundFireActive = true;
+                        groundFirePos = t.OrderTargetPos;
+                    }
+                    else
+                    {
+                        StepMoveOrderPathing(i, ref t, directSwitchDist, out wantsMove, out moveDir, allowOrderCompletion: false);
+                    }
                 }
                 else if (t.OrderType == OrderType.AttackMove)
                 {
@@ -730,10 +910,28 @@ namespace Dwd.SimCore
                     }
                 }
 
+                if (!wantsMove && t.AoeDisperseTicks > 0 && t.AoeDisperseDir.LengthSqRaw() > 0 && t.OrderType != OrderType.AttackGround)
+                {
+                    wantsMove = true;
+                    moveDir = t.AoeDisperseDir;
+                }
+
                 ApplyHullSteeringAndDrive(i, ref t, wantsMove, moveDir, fireTargetId, dt, forestTurnScale);
 
                 // Turret tracking & firing
-                if (fireTargetId >= 0)
+                if (groundFireActive)
+                {
+                    FixVec2 aimVec = groundFirePos - t.Pos;
+                    Fix32 desiredTurret = Fix32.Atan2(aimVec.Z, aimVec.X);
+                    t.TurretAngle = Fix32.MoveTowardsAngle(t.TurretAngle, desiredTurret, turretMaxTurn);
+                    t.AimTargetPos = groundFirePos;
+                    Fix32 err = Fix32.Abs(Fix32.DeltaAngle(t.TurretAngle, desiredTurret));
+                    if (err <= Config.FireConeRad && t.ReloadTicks == 0)
+                    {
+                        FireGroundShell(ref t, desiredTurret, groundFirePos);
+                    }
+                }
+                else if (fireTargetId >= 0)
                 {
                     FixVec2 aimVec = Tanks[fireTargetId].Pos - t.Pos;
                     Fix32 desiredTurret = Fix32.Atan2(aimVec.Z, aimVec.X);
@@ -751,6 +949,362 @@ namespace Dwd.SimCore
                     t.TurretAngle = Fix32.MoveTowardsAngle(t.TurretAngle, t.HullAngle, turretMaxTurn / 2);
                 }
             }
+        }
+
+        private void UpdateDroneUnit(int selfId, ref TankState t, Fix32 dt)
+        {
+            Fix32 maxSpeed = GetUnitSpeed(UnitKind.Drone); // 14 m/s
+            Fix32 maxAccel = Fix32.FromInt(11);            // 11 m/s^2 -> noticeable inertia & banking
+            Fix32 cruiseAlt = Fix32.FromInt(14);
+            Fix32 attackAlt = Fix32.FromMilli(7500);       // dives low for better bombing accuracy
+            Fix32 evadeAlt = Fix32.FromInt(20);            // climbs when shot at by infantry
+
+            bool hasBombTarget = false;
+            FixVec2 targetPos = t.OrderTargetPos;
+            int targetEnemyId = -1;
+
+            if (t.OrderType == OrderType.AttackGround)
+            {
+                hasBombTarget = true;
+                targetPos = t.OrderTargetPos;
+            }
+            else if (t.OrderType == OrderType.AttackUnit)
+            {
+                int tid = t.OrderTargetId;
+                if (tid >= 0 && tid < TankCount && Tanks[tid].Alive != 0 && Tanks[tid].Kind != UnitKind.Drone)
+                {
+                    hasBombTarget = true;
+                    targetEnemyId = tid;
+                    targetPos = Tanks[tid].Pos;
+                }
+                else
+                {
+                    t.OrderType = OrderType.None;
+                    t.OrderTargetId = -1;
+                }
+            }
+            else if (t.OrderType == OrderType.AttackMove || t.OrderType == OrderType.None)
+            {
+                int nearE = FindNearestVisibleEnemy(selfId, t.Pos, t.Team, Fix32.FromInt(68));
+                if (nearE >= 0)
+                {
+                    hasBombTarget = true;
+                    targetEnemyId = nearE;
+                    targetPos = Tanks[nearE].Pos;
+                }
+            }
+
+            // Desired horizontal velocity
+            FixVec2 goalPos = hasBombTarget ? targetPos : (t.OrderType == OrderType.Move || t.OrderType == OrderType.AttackMove ? t.AssignedGoalPos : t.HomePos);
+            FixVec2 toGoal = goalPos - t.Pos;
+            Fix32 distGoal = toGoal.Length();
+            FixVec2 desiredVel = FixVec2.Zero;
+            Fix32 desiredAlt = cruiseAlt;
+
+            if (hasBombTarget)
+            {
+                if (t.EvadeTicks > 0)
+                {
+                    desiredAlt = evadeAlt;
+                    FixVec2 toDir = distGoal > Fix32.Epsilon ? (toGoal / distGoal) : FixVec2.FromDirAngle(t.HullAngle);
+                    FixVec2 side = (selfId % 2 == 0) ? new FixVec2(-toDir.Z, toDir.X) : new FixVec2(toDir.Z, -toDir.X);
+                    if (t.ReloadTicks == 0)
+                    {
+                        // Climb & weave laterally while still pressing cleanly into bomb release zone
+                        Fix32 sideWeight = distGoal < Fix32.FromInt(16) ? Fix32.FromMilli(120) : Fix32.FromMilli(450);
+                        desiredVel = (toDir * Fix32.FromMilli(920) + side * sideWeight).Normalized() * maxSpeed;
+                    }
+                    else
+                    {
+                        // Already dropped bomb: climb & break away laterally
+                        desiredVel = (-toDir * Fix32.FromMilli(450) + side * Fix32.FromMilli(850)).Normalized() * maxSpeed;
+                    }
+                }
+                else if (t.ReloadTicks > 0)
+                {
+                    // Loiter/orbit at safer altitude while bomb bay is on cooldown
+                    desiredAlt = Fix32.FromInt(16);
+                    FixVec2 dir = distGoal > Fix32.Epsilon ? (toGoal / distGoal) : new FixVec2(Fix32.One, Fix32.Zero);
+                    FixVec2 tang = (selfId % 2 == 0) ? new FixVec2(-dir.Z, dir.X) : new FixVec2(dir.Z, -dir.X);
+                    Fix32 radialBias = distGoal > Fix32.FromInt(20) ? Fix32.FromMilli(650) : (distGoal < Fix32.FromInt(12) ? -Fix32.FromMilli(550) : Fix32.Zero);
+                    desiredVel = (tang * Fix32.FromMilli(850) + dir * radialBias).Normalized() * (maxSpeed * Fix32.FromMilli(720));
+                }
+                else
+                {
+                    // Approach and dip lower for accurate bomb drop
+                    if (distGoal < Fix32.FromInt(26))
+                        desiredAlt = attackAlt;
+                    if (distGoal > Fix32.FromInt(2))
+                    {
+                        Fix32 approachSpd = distGoal < Fix32.FromInt(10) ? Fix32.FromInt(7) : maxSpeed;
+                        desiredVel = (toGoal / distGoal) * approachSpd;
+                    }
+                    else
+                    {
+                        desiredVel = t.Vel * Fix32.FromMilli(650);
+                    }
+                }
+            }
+            else if (t.OrderType == OrderType.Move || t.OrderType == OrderType.AttackMove)
+            {
+                if (distGoal <= Fix32.FromInt(3))
+                {
+                    if (t.OrderType == OrderType.Move)
+                    {
+                        t.OrderType = OrderType.None;
+                        t.HomePos = t.Pos;
+                        t.Arrived = 1;
+                    }
+                }
+                else
+                {
+                    Fix32 spd = distGoal < Fix32.FromInt(8) ? (maxSpeed * distGoal / Fix32.FromInt(8)) : maxSpeed;
+                    desiredVel = (toGoal / distGoal) * spd;
+                }
+            }
+
+            // 1) Mountain/cliff 3D obstacle avoidance (sample forward 6m & 12m for FlagBlockSight)
+            FixVec2 fwdDir = desiredVel.LengthSqRaw() > 0 ? desiredVel.Normalized() : FixVec2.FromDirAngle(t.HullAngle);
+            FixVec2 avoidForce = FixVec2.Zero;
+            FixVec2 pNear = t.Pos + fwdDir * Fix32.FromInt(6);
+            FixVec2 pFar = t.Pos + fwdDir * Fix32.FromInt(13);
+            bool cliffAhead = Map.BlocksSight(Map.WorldToCellX(pNear.X), Map.WorldToCellZ(pNear.Z))
+                           || Map.BlocksSight(Map.WorldToCellX(pFar.X), Map.WorldToCellZ(pFar.Z))
+                           || Map.BlocksSight(Map.WorldToCellX(t.Pos.X), Map.WorldToCellZ(t.Pos.Z));
+            if (cliffAhead)
+            {
+                desiredAlt = Fix32.Max(desiredAlt, Fix32.FromInt(22));
+                FixVec2 leftDir = new FixVec2(-fwdDir.Z, fwdDir.X);
+                FixVec2 rightDir = new FixVec2(fwdDir.Z, -fwdDir.X);
+                FixVec2 pL = t.Pos + leftDir * Fix32.FromInt(10);
+                FixVec2 pR = t.Pos + rightDir * Fix32.FromInt(10);
+                bool leftClear = !Map.BlocksSight(Map.WorldToCellX(pL.X), Map.WorldToCellZ(pL.Z));
+                bool rightClear = !Map.BlocksSight(Map.WorldToCellX(pR.X), Map.WorldToCellZ(pR.Z));
+                FixVec2 steerSide = (leftClear && !rightClear) ? leftDir : ((!leftClear && rightClear) ? rightDir : ((selfId % 2 == 0) ? leftDir : rightDir));
+                avoidForce = avoidForce + steerSide * Fix32.FromInt(9);
+            }
+
+            // 2) Drone-to-drone 3D separation (Boids)
+            Fix32 droneSepDist = Fix32.FromMilli(5500);
+            Fix32 altPush = Fix32.Zero;
+            for (int j = 0; j < TankCount; j++)
+            {
+                if (j == selfId || Tanks[j].Alive == 0 || Tanks[j].Kind != UnitKind.Drone) continue;
+                FixVec2 d2 = t.Pos - Tanks[j].Pos;
+                Fix32 horiz = d2.Length();
+                Fix32 dAlt = t.Altitude - Tanks[j].Altitude;
+                if (horiz < droneSepDist && Fix32.Abs(dAlt) < Fix32.FromInt(4))
+                {
+                    FixVec2 push = horiz > Fix32.Epsilon ? (d2 / horiz) : FixVec2.FromDirAngle(Fix32.FromMilli(selfId * 1100));
+                    Fix32 w = (droneSepDist - horiz) / droneSepDist;
+                    avoidForce = avoidForce + push * (w * Fix32.FromInt(14));
+                    altPush = altPush + ((selfId > j ? Fix32.One : -Fix32.One) * w * Fix32.FromInt(4));
+                    if (horiz < Fix32.FromMilli(2400) && Fix32.Abs(dAlt) < Fix32.FromMilli(1600))
+                        t.Pos = t.Pos + push * Fix32.FromMilli(220);
+                }
+            }
+
+            desiredAlt = Fix32.Clamp(desiredAlt + altPush, Fix32.FromMilli(5500), Fix32.FromInt(26));
+
+            // 3) Inertial horizontal integration (thrust + air drag)
+            FixVec2 targetVelTotal = desiredVel + avoidForce;
+            Fix32 tvLen = targetVelTotal.Length();
+            if (tvLen > maxSpeed)
+                targetVelTotal = (targetVelTotal / tvLen) * maxSpeed;
+
+            FixVec2 rawAccel = (targetVelTotal - t.Vel) * Fix32.FromMilli(1650);
+            Fix32 aLen = rawAccel.Length();
+            if (aLen > maxAccel)
+                rawAccel = (rawAccel / aLen) * maxAccel;
+
+            t.AccelX = rawAccel.X;
+            t.AccelZ = rawAccel.Z;
+            t.Vel = t.Vel + rawAccel * dt;
+            Fix32 curSpd = t.Vel.Length();
+            if (curSpd > maxSpeed)
+                t.Vel = (t.Vel / curSpd) * maxSpeed;
+
+            t.Pos = t.Pos + t.Vel * dt;
+            // Clamp inside map bounds
+            t.Pos.X = Fix32.Clamp(t.Pos.X, Map.OriginX + Fix32.FromInt(4), Map.OriginX + Map.CellSize * Map.Width - Fix32.FromInt(4));
+            t.Pos.Z = Fix32.Clamp(t.Pos.Z, Map.OriginZ + Fix32.FromInt(4), Map.OriginZ + Map.CellSize * Map.Height - Fix32.FromInt(4));
+
+            // Vertical spring-damper inertia
+            Fix32 altErr = desiredAlt - t.Altitude;
+            Fix32 vAccel = Fix32.Clamp(altErr * Fix32.FromInt(2) - t.VerticalVel * Fix32.FromMilli(1800), -Fix32.FromInt(9), Fix32.FromInt(9));
+            t.VerticalVel = Fix32.Clamp(t.VerticalVel + vAccel * dt, -Fix32.FromInt(6), Fix32.FromInt(6));
+            t.Altitude = Fix32.Clamp(t.Altitude + t.VerticalVel * dt, Fix32.FromMilli(4500), Fix32.FromInt(28));
+
+            // Heading faces velocity or target
+            if (curSpd > Fix32.FromMilli(800))
+            {
+                Fix32 vYaw = Fix32.Atan2(t.Vel.Z, t.Vel.X);
+                t.HullAngle = Fix32.MoveTowardsAngle(t.HullAngle, vYaw, Fix32.FromInt(5) * dt);
+                t.TurretAngle = t.HullAngle;
+            }
+            else if (hasBombTarget && distGoal > Fix32.Epsilon)
+            {
+                Fix32 tYaw = Fix32.Atan2(toGoal.Z, toGoal.X);
+                t.HullAngle = Fix32.MoveTowardsAngle(t.HullAngle, tYaw, Fix32.FromInt(5) * dt);
+                t.TurretAngle = t.HullAngle;
+            }
+
+            t.AimTargetPos = targetPos;
+            t.IsFiring = 0;
+
+            // 4) Bomb release check (parabolic lead + altitude-dependent scatter; evading drones can still drop at higher altitude with wider scatter)
+            if (hasBombTarget && t.ReloadTicks == 0)
+            {
+                // Predict fall time t_fall = sqrt(2 * h / g)
+                Fix32 g = Fix32.FromMilli(9800);
+                Fix32 fallTime = Fix32.Sqrt((t.Altitude * 2) / g);
+                FixVec2 predictedImpact = t.Pos + t.Vel * fallTime;
+                Fix32 impactErr = FixVec2.Distance(predictedImpact, targetPos);
+                Fix32 releaseWindow = t.Altitude <= Fix32.FromInt(10) ? Fix32.FromMilli(4200) : Fix32.FromMilli(6800);
+                if (impactErr <= releaseWindow || distGoal <= Fix32.FromMilli(5500))
+                {
+                    DropDroneBomb(ref t, targetPos, fallTime);
+                    t.IsFiring = 1;
+                }
+            }
+        }
+
+        private void DropDroneBomb(ref TankState drone, FixVec2 targetPos, Fix32 fallTime)
+        {
+            int slot = -1;
+            for (int i = 0; i < Projectiles.Length; i++)
+            {
+                if (Projectiles[i].Active == 0) { slot = i; break; }
+            }
+            if (slot == -1) return;
+
+            // Higher altitude -> larger bomb scatter (incentivizes flying lower!)
+            int scatterMilli = Math.Max(200, (drone.Altitude.Raw * 160) >> 16);
+            Fix32 sx = Fix32.FromMilli(Rng.NextInt(-scatterMilli, scatterMilli + 1));
+            Fix32 sz = Fix32.FromMilli(Rng.NextInt(-scatterMilli, scatterMilli + 1));
+            FixVec2 aimDrop = targetPos + new FixVec2(sx, sz);
+            FixVec2 bombVel = drone.Vel;
+            if (fallTime > Fix32.FromMilli(200))
+            {
+                // Blend drone inertia with slight release trim toward aimDrop
+                FixVec2 idealVel = (aimDrop - drone.Pos) / fallTime;
+                bombVel = (drone.Vel * Fix32.FromMilli(650)) + (idealVel * Fix32.FromMilli(350));
+            }
+
+            // Variable crater size (radius 2.2..3.4m, depth 0.80..1.15m)
+            Fix32 cRad = Fix32.FromMilli(2200 + Rng.NextInt(0, 1201));
+            Fix32 cDepth = Fix32.FromMilli(800 + Rng.NextInt(0, 351));
+
+            Projectiles[slot] = new ProjectileState
+            {
+                Id = slot,
+                Active = 1,
+                Team = drone.Team,
+                Kind = ProjectileKind.DroneBomb,
+                OwnerId = drone.Id,
+                Pos = drone.Pos,
+                PrevPos = drone.Pos,
+                OriginPos = drone.Pos,
+                Vel = bombVel,
+                Damage = GetProjectileDamage(UnitKind.Drone),
+                RemainingTicks = 120,
+                PosY = drone.Altitude,
+                VelY = Fix32.Zero,
+                SplashRadius = Fix32.FromMilli(4800),
+                CraterRadius = cRad,
+                CraterDepth = cDepth,
+                IsGroundAttack = 1,
+                TargetGroundPos = aimDrop
+            };
+
+            drone.ReloadTicks = GetReloadTicks(UnitKind.Drone); // 240 ticks = 12.0s cooldown
+            eventBuffer.Add(new SimEvent
+            {
+                Tick = CurrentTick,
+                Type = SimEventType.Fired,
+                Team = drone.Team,
+                UnitKind = UnitKind.Drone,
+                OtherUnitKind = UnitKind.Tank,
+                UnitId = drone.Id,
+                OtherUnitId = -1,
+                Pos = drone.Pos,
+                Angle = drone.Altitude
+            });
+            AlertGroundUnitsNearImpact(aimDrop, Fix32.FromInt(9));
+        }
+
+        private void AlertGroundUnitsNearImpact(FixVec2 impactPos, Fix32 alertRadius)
+        {
+            int nCount = Spatial.QueryRadius(impactPos, alertRadius, Tanks, queryBuffer, queryBuffer.Length);
+            for (int k = 0; k < nCount; k++)
+            {
+                int uid = queryBuffer[k];
+                ref TankState u = ref Tanks[uid];
+                if (u.Alive == 0 || u.Kind == UnitKind.Drone) continue;
+                // Infantry using Tank or Crater cover stay in cover!
+                if (u.Kind != UnitKind.Tank && (u.Cover == CoverKind.Tank || u.Cover == CoverKind.Crater)) continue;
+                FixVec2 away = u.Pos - impactPos;
+                FixVec2 dir = away.LengthSqRaw() > 0 ? away.Normalized() : FixVec2.FromDirAngle(Fix32.FromMilli(uid * 1300));
+                u.AoeDisperseDir = dir;
+                u.AoeDisperseTicks = 30;
+            }
+        }
+
+        private void FireGroundShell(ref TankState shooter, Fix32 aimAngle, FixVec2 targetGround)
+        {
+            int slot = -1;
+            for (int i = 0; i < Projectiles.Length; i++)
+            {
+                if (Projectiles[i].Active == 0) { slot = i; break; }
+            }
+            if (slot == -1) return;
+
+            FixVec2 dir = FixVec2.FromDirAngle(aimAngle);
+            Fix32 muzzleDist = shooter.Kind == UnitKind.Tank ? (Config.TankRadius + Fix32.Half) : Fix32.FromMilli(1100);
+            FixVec2 muzzle = shooter.Pos + dir * muzzleDist;
+            Fix32 spd = GetProjectileSpeed(shooter.Kind);
+            Fix32 dist = FixVec2.Distance(muzzle, targetGround);
+            int ticksToTarget = Math.Max(1, Math.Min(GetProjectileLifeTicks(shooter.Kind), ((dist / spd) / Config.TickDt).ToIntFloor() + 1));
+
+            bool makesCrater = shooter.Kind == UnitKind.Tank;
+            Fix32 cRad = makesCrater ? Fix32.FromMilli(1600 + Rng.NextInt(0, 601)) : Fix32.Zero;
+            Fix32 cDepth = makesCrater ? Fix32.FromMilli(550 + Rng.NextInt(0, 221)) : Fix32.Zero;
+
+            Projectiles[slot] = new ProjectileState
+            {
+                Id = slot,
+                Active = 1,
+                Team = shooter.Team,
+                Kind = shooter.Kind == UnitKind.Tank ? ProjectileKind.TankShell : (shooter.Kind == UnitKind.Rifleman ? ProjectileKind.RifleBullet : ProjectileKind.SniperRound),
+                OwnerId = shooter.Id,
+                Pos = muzzle,
+                PrevPos = muzzle,
+                OriginPos = muzzle,
+                Vel = dir * spd,
+                Damage = GetProjectileDamage(shooter.Kind),
+                RemainingTicks = ticksToTarget,
+                PosY = Fix32.Zero,
+                VelY = Fix32.Zero,
+                SplashRadius = makesCrater ? Fix32.FromMilli(3200) : Fix32.Zero,
+                CraterRadius = cRad,
+                CraterDepth = cDepth,
+                IsGroundAttack = 1,
+                TargetGroundPos = targetGround
+            };
+
+            shooter.ReloadTicks = GetReloadTicks(shooter.Kind);
+            eventBuffer.Add(new SimEvent
+            {
+                Tick = CurrentTick,
+                Type = SimEventType.Fired,
+                Team = shooter.Team,
+                UnitKind = shooter.Kind,
+                OtherUnitKind = UnitKind.Tank,
+                UnitId = shooter.Id,
+                OtherUnitId = -1,
+                Pos = muzzle,
+                Angle = aimAngle
+            });
         }
 
         private void ReleaseBikeReservation(ref TankState t)
@@ -883,6 +1437,17 @@ namespace Dwd.SimCore
                 }
             }
 
+            // Crater cover: soldier standing inside an excavated crater (< 0.78 * R)
+            for (int c = 0; c < CraterCount; c++)
+            {
+                Fix32 rIn = (Craters[c].Radius * Fix32.FromMilli(780));
+                long rInSq = (long)rIn.Raw * rIn.Raw;
+                if (FixVec2.DistSqRaw(t.Pos, Craters[c].Pos) <= rInSq)
+                {
+                    return CoverKind.Crater;
+                }
+            }
+
             FixVec2 s1 = t.Pos + toThreat * Fix32.FromMilli(2500);
             FixVec2 s2 = t.Pos + toThreat * Fix32.FromMilli(4500);
             if (Map.BlocksSight(Map.WorldToCellX(s1.X), Map.WorldToCellZ(s1.Z)) ||
@@ -904,9 +1469,25 @@ namespace Dwd.SimCore
             t.Cover = CoverKind.None;
             t.IsProne = 0;
 
+            bool groundFireActive = false;
+            FixVec2 groundFirePos = FixVec2.Zero;
+
             if (t.OrderType == OrderType.Move)
             {
                 StepMoveOrderPathing(selfId, ref t, directSwitchDist, out wantsMove, out moveDir, allowOrderCompletion: true, overrideArrivalRadius: infArrival);
+            }
+            else if (t.OrderType == OrderType.AttackGround)
+            {
+                Fix32 dGround = FixVec2.Distance(t.Pos, t.OrderTargetPos);
+                if (dGround <= atkRange && Map.HasLineOfSight(t.Pos, t.OrderTargetPos))
+                {
+                    groundFireActive = true;
+                    groundFirePos = t.OrderTargetPos;
+                }
+                else
+                {
+                    StepMoveOrderPathing(selfId, ref t, directSwitchDist, out wantsMove, out moveDir, allowOrderCompletion: false, overrideArrivalRadius: infArrival);
+                }
             }
             else if (t.OrderType == OrderType.AttackMove)
             {
@@ -1111,16 +1692,23 @@ namespace Dwd.SimCore
                 }
             }
 
+            if (!wantsMove && t.MountedBikeId < 0 && t.AoeDisperseTicks > 0 && t.AoeDisperseDir.LengthSqRaw() > 0 &&
+                t.Cover != CoverKind.Tank && t.Cover != CoverKind.Crater && t.OrderType != OrderType.AttackGround)
+            {
+                wantsMove = true;
+                moveDir = t.AoeDisperseDir;
+            }
+
             ApplyInfantrySteeringAndDrive(selfId, ref t, wantsMove, moveDir, fireTargetId, dt);
 
-            if (t.MountedBikeId < 0 && !wantsMove && fireTargetId >= 0)
+            if (t.MountedBikeId < 0 && !wantsMove && (fireTargetId >= 0 || groundFireActive))
             {
                 if (t.Kind == UnitKind.Sniper)
                 {
                     t.IsProne = 1;
                     if (t.Cover == CoverKind.None) t.Cover = CoverKind.Prone;
                 }
-                FixVec2 tgtPos = Tanks[fireTargetId].Pos;
+                FixVec2 tgtPos = groundFireActive ? groundFirePos : Tanks[fireTargetId].Pos;
                 FixVec2 aimVec = tgtPos - t.Pos;
                 Fix32 desiredAim = Fix32.Atan2(aimVec.Z, aimVec.X);
                 Fix32 aimRate = Fix32.FromInt(14) * dt;
@@ -1132,7 +1720,16 @@ namespace Dwd.SimCore
                 Fix32 err = Fix32.Abs(Fix32.DeltaAngle(t.TurretAngle, desiredAim));
                 if (err <= Config.FireConeRad && t.ReloadTicks == 0)
                 {
-                    FireProjectile(ref t, desiredAim);
+                    if (groundFireActive)
+                    {
+                        FireGroundShell(ref t, desiredAim, groundFirePos);
+                    }
+                    else
+                    {
+                        FireProjectile(ref t, desiredAim);
+                        if (Tanks[fireTargetId].Kind == UnitKind.Drone)
+                            Tanks[fireTargetId].EvadeTicks = 80;
+                    }
                 }
             }
             else
@@ -1227,6 +1824,8 @@ namespace Dwd.SimCore
 
             bool inForest = Map.IsForestWorld(t.Pos);
             Fix32 terrainSpeedScale = inForest ? Config.ForestSpeedMultiplier : Fix32.One;
+            if (t.IsWading != 0)
+                terrainSpeedScale = terrainSpeedScale * Fix32.FromMilli(700);
             Fix32 effTurnRate = inForest ? (Config.HullTurnRateRad * forestTurnScale) : Config.HullTurnRateRad;
             Fix32 effTurnAccel = inForest ? (Config.HullTurnAccelRad * forestTurnScale) : Config.HullTurnAccelRad;
             Fix32 maxAllowedSpeed = Config.TankSpeed * terrainSpeedScale;
@@ -1479,7 +2078,8 @@ namespace Dwd.SimCore
                 FixVec2 flowGoal = t.FlowGoalPos.LengthSqRaw() > 0 ? t.FlowGoalPos : t.OrderTargetPos;
                 int gx = Map.WorldToCellX(flowGoal.X);
                 int gz = Map.WorldToCellZ(flowGoal.Z);
-                FlowField ff = FlowFields.GetOrCompute(gx, gz, CurrentTick);
+                bool allowWade = t.Kind == UnitKind.Tank && Config.AllowTankWading;
+                FlowField ff = FlowFields.GetOrCompute(gx, gz, CurrentTick, allowWade);
                 moveDir = ff.SampleDirection(Map, t.Pos);
                 if (moveDir.LengthSqRaw() == 0 && !(Map.WorldToCellX(t.Pos.X) == ff.GoalX && Map.WorldToCellZ(t.Pos.Z) == ff.GoalZ))
                     moveDir = FlowFields.GetOrComputeStaticOnly(gx, gz, CurrentTick).SampleDirection(Map, t.Pos);
@@ -1490,7 +2090,7 @@ namespace Dwd.SimCore
                         : new FixVec2(-moveDir.Z, moveDir.X);
                     FixVec2 biased = (moveDir + flankSide * Fix32.FromMilli(480)).Normalized();
                     FixVec2 probe = t.Pos + biased * Fix32.FromInt(6);
-                    if (!Map.IsBlocked(Map.WorldToCellX(probe.X), Map.WorldToCellZ(probe.Z)))
+                    if (!Map.IsBlocked(Map.WorldToCellX(probe.X), Map.WorldToCellZ(probe.Z), allowWade))
                         moveDir = biased;
                 }
                 if (moveDir.LengthSqRaw() == 0)
@@ -1761,13 +2361,16 @@ namespace Dwd.SimCore
             int bestId = -1;
             long bestDistSq = long.MaxValue;
 
+            UnitKind selfKind = (selfId >= 0 && selfId < TankCount) ? Tanks[selfId].Kind : UnitKind.Tank;
             for (int k = 0; k < count; k++)
             {
                 int otherId = queryBuffer[k];
                 if (otherId == selfId) continue;
                 ref readonly TankState other = ref Tanks[otherId];
                 if (other.Alive == 0 || other.Team == selfTeam) continue;
-                if (!Map.HasLineOfSight(pos, other.Pos)) continue;
+                // Tanks and drones don't target airborne drones with main cannons/bombs; infantry/snipers engage drones
+                if (other.Kind == UnitKind.Drone && (selfKind == UnitKind.Tank || selfKind == UnitKind.Drone)) continue;
+                if (selfKind != UnitKind.Drone && other.Kind != UnitKind.Drone && !Map.HasLineOfSight(pos, other.Pos)) continue;
                 long dSq = FixVec2.DistSqRaw(pos, other.Pos);
                 if (dSq < bestDistSq)
                 {
@@ -1898,13 +2501,14 @@ namespace Dwd.SimCore
 
                 for (int i = 0; i < TankCount; i++)
                 {
-                    if (Tanks[i].Alive == 0) continue;
+                    if (Tanks[i].Alive == 0 || Tanks[i].Kind == UnitKind.Drone) continue;
 
                     int nCount = Spatial.QueryRadius(Tanks[i].Pos, queryR, Tanks, queryBuffer, queryBuffer.Length);
                     for (int k = 0; k < nCount; k++)
                     {
                         int j = queryBuffer[k];
                         if (j == i) continue;
+                        if (Tanks[j].Kind == UnitKind.Drone) continue;
                         if (Tanks[j].Alive != 0 && j < i) continue; // handle alive-alive once
                         if (Tanks[j].Alive == 0 && Tanks[j].Kind != UnitKind.Tank) continue;
 
@@ -1984,9 +2588,10 @@ namespace Dwd.SimCore
 
                 for (int i = 0; i < TankCount; i++)
                 {
-                    if (Tanks[i].Alive == 0) continue;
+                    if (Tanks[i].Alive == 0 || Tanks[i].Kind == UnitKind.Drone) continue;
                     bool selfStopped = Tanks[i].OrderType == OrderType.None && Tanks[i].Vel.LengthSqRaw() == 0;
-                    ResolveMapObstaclePush(ref Tanks[i].Pos, GetUnitRadius(Tanks[i].Kind), selfStopped);
+                    bool allowWade = Tanks[i].Kind == UnitKind.Tank && Config.AllowTankWading;
+                    ResolveMapObstaclePush(ref Tanks[i].Pos, GetUnitRadius(Tanks[i].Kind), selfStopped, allowWade);
                 }
             }
         }
@@ -2024,7 +2629,7 @@ namespace Dwd.SimCore
             }
         }
 
-        private void ResolveMapObstaclePush(ref FixVec2 pos, Fix32 radius, bool isStopped)
+        private void ResolveMapObstaclePush(ref FixVec2 pos, Fix32 radius, bool isStopped, bool allowWading = false)
         {
             // Clamp to map world bounds with radius margin
             Fix32 minX = Map.OriginX + radius;
@@ -2036,9 +2641,9 @@ namespace Dwd.SimCore
 
             int pcx0 = Map.WorldToCellX(pos.X);
             int pcz0 = Map.WorldToCellZ(pos.Z);
-            if (Map.IsRawStaticBlocked(pcx0, pcz0))
+            if (Map.IsRawStaticBlocked(pcx0, pcz0, allowWading))
             {
-                if (Map.FindNearestWalkableCell(pcx0, pcz0, 8, out int wx, out int wz))
+                if (Map.FindNearestWalkableCell(pcx0, pcz0, 8, allowWading, out int wx, out int wz))
                 {
                     FixVec2 toWalk = Map.CellCenterWorld(wx, wz) - pos;
                     Fix32 dWalk = toWalk.Length();
@@ -2067,7 +2672,7 @@ namespace Dwd.SimCore
                 Fix32 cellMaxZ = cellMinZ + Map.CellSize;
                 for (int cx = cx0; cx <= cx1; cx++)
                 {
-                    if (!Map.IsRawStaticBlocked(cx, cz)) continue;
+                    if (!Map.IsRawStaticBlocked(cx, cz, allowWading)) continue;
                     Fix32 cellMinX = Map.OriginX + Map.CellSize * cx;
                     Fix32 cellMaxX = cellMinX + Map.CellSize;
 
@@ -2189,6 +2794,20 @@ namespace Dwd.SimCore
                 p.Pos = p.Pos + p.Vel * dt;
                 p.RemainingTicks--;
 
+                if (p.Kind == ProjectileKind.DroneBomb)
+                {
+                    // 3D parabolic gravity fall
+                    p.VelY = p.VelY - Fix32.FromMilli(9800) * dt;
+                    p.PosY = p.PosY + p.VelY * dt;
+                    if (p.PosY <= Fix32.Zero || p.RemainingTicks <= 0)
+                    {
+                        p.PosY = Fix32.Zero;
+                        DetonateSplashAndCrater(in p);
+                        p.Active = 0;
+                    }
+                    continue;
+                }
+
                 // Terrain obstacle check along segment (4 sample points)
                 bool blockedByTerrain = false;
                 for (int s = 1; s <= 4; s++)
@@ -2253,7 +2872,23 @@ namespace Dwd.SimCore
                 if (hitUnit >= 0)
                 {
                     ref TankState victim = ref Tanks[hitUnit];
-                    if (victim.Kind != UnitKind.Tank)
+                    if (victim.Kind == UnitKind.Drone)
+                    {
+                        // Drones are harder to hit the higher and faster they fly (motivates diving low to bomb & climbing to evade)
+                        int altM = Math.Max(4, victim.Altitude.Raw >> 16);
+                        int spdM = victim.Vel.Length().Raw >> 16;
+                        int hitPermille = 760 - altM * 22 - spdM * 16;
+                        if (p.Kind == ProjectileKind.SniperRound) hitPermille += 160;
+                        if (hitPermille < 120) hitPermille = 120;
+                        if (hitPermille > 880) hitPermille = 880;
+                        victim.EvadeTicks = 80;
+                        if (Rng.NextInt(0, 1000) >= hitPermille)
+                        {
+                            p.Active = 0;
+                            continue;
+                        }
+                    }
+                    else if (victim.Kind != UnitKind.Tank)
                     {
                         Fix32 shotDist = FixVec2.Distance(p.OriginPos, victim.Pos);
                         int hitPermille;
@@ -2288,6 +2923,11 @@ namespace Dwd.SimCore
                             if (dirCover == CoverKind.Tank)
                             {
                                 hitPermille = (hitPermille * 350) / 1000;
+                                coverApplied = true;
+                            }
+                            else if (dirCover == CoverKind.Crater)
+                            {
+                                hitPermille = (hitPermille * 320) / 1000;
                                 coverApplied = true;
                             }
                             else if (dirCover == CoverKind.Terrain)
@@ -2351,8 +2991,68 @@ namespace Dwd.SimCore
 
                 if (p.RemainingTicks <= 0)
                 {
+                    if (p.IsGroundAttack != 0 && p.CraterRadius.Raw > 0)
+                    {
+                        DetonateSplashAndCrater(in p);
+                    }
                     p.Active = 0;
                 }
+            }
+        }
+
+        private void DetonateSplashAndCrater(in ProjectileState p)
+        {
+            FixVec2 pos = p.Pos;
+            UnitKind ownerKind = (p.OwnerId >= 0 && p.OwnerId < TankCount) ? Tanks[p.OwnerId].Kind : UnitKind.Drone;
+
+            if (p.CraterRadius.Raw > 0)
+            {
+                AddCrater(pos, p.CraterRadius, p.CraterDepth);
+            }
+
+            eventBuffer.Add(new SimEvent
+            {
+                Tick = CurrentTick,
+                Type = SimEventType.Hit,
+                Team = p.Team,
+                UnitKind = ownerKind,
+                OtherUnitKind = UnitKind.Tank,
+                UnitId = p.OwnerId,
+                OtherUnitId = -1,
+                Pos = pos,
+                Angle = p.SplashRadius
+            });
+
+            if (p.SplashRadius.Raw > 0)
+            {
+                int nCount = Spatial.QueryRadius(pos, p.SplashRadius, Tanks, queryBuffer, queryBuffer.Length);
+                for (int k = 0; k < nCount; k++)
+                {
+                    int uid = queryBuffer[k];
+                    ref TankState victim = ref Tanks[uid];
+                    if (victim.Alive == 0 || victim.Kind == UnitKind.Drone) continue;
+                    Fix32 d = FixVec2.Distance(pos, victim.Pos);
+                    if (d > p.SplashRadius) continue;
+
+                    // Linear radial falloff (min 35% at edge)
+                    Fix32 frac = Fix32.One - (d / p.SplashRadius) * Fix32.FromMilli(650);
+                    int baseDmg = victim.Kind == UnitKind.Tank ? 26 : p.Damage;
+                    int dmg = Math.Max(4, ((baseDmg * frac.Raw) >> 16));
+
+                    // Infantry in Crater or Tank cover take 55% reduced splash damage
+                    if (victim.Kind != UnitKind.Tank && (victim.Cover == CoverKind.Crater || victim.Cover == CoverKind.Tank))
+                    {
+                        dmg = Math.Max(2, (dmg * 450) / 1000);
+                    }
+
+                    victim.Hp -= dmg;
+                    victim.LastAttackerId = p.OwnerId;
+                    if (victim.Hp <= 0)
+                    {
+                        ConvertTankToWreck(uid, p.OwnerId);
+                    }
+                }
+                AlertGroundUnitsNearImpact(pos, p.SplashRadius + Fix32.FromInt(4));
             }
         }
 
@@ -2427,6 +3127,12 @@ namespace Dwd.SimCore
             s.Cover = t.Cover;
             s.IsProne = t.IsProne;
             s.MountedBikeId = t.MountedBikeId;
+            s.Altitude = t.Altitude;
+            s.AccelX = t.AccelX;
+            s.AccelZ = t.AccelZ;
+            s.ReloadTicks = t.ReloadTicks;
+            s.MaxReloadTicks = GetReloadTicks(t.Kind);
+            s.IsWading = t.IsWading;
         }
 
         private void CaptureBikeSnapshot(int idx, ref BikeSnapshot s)
@@ -2449,6 +3155,7 @@ namespace Dwd.SimCore
             s.Kind = p.Kind;
             s.Pos = p.Pos;
             s.Vel = p.Vel;
+            s.PosY = p.PosY;
         }
 
         public ulong ComputeStateHash()
@@ -2494,6 +3201,16 @@ namespace Dwd.SimCore
                     h = Fnv(h, (uint)t.Cover);
                     h = Fnv(h, t.IsProne);
                     h = Fnv(h, (uint)t.MountedBikeId);
+                    if (t.Kind == UnitKind.Drone)
+                    {
+                        h = Fnv(h, (uint)t.Altitude.Raw);
+                        h = Fnv(h, (uint)t.VerticalVel.Raw);
+                        h = Fnv(h, t.EvadeTicks);
+                    }
+                }
+                else if (t.IsWading != 0)
+                {
+                    h = Fnv(h, t.IsWading);
                 }
             }
 
@@ -2533,6 +3250,18 @@ namespace Dwd.SimCore
                     h = Fnv(h, (uint)b.Pos.Z.Raw);
                     h = Fnv(h, (uint)b.Yaw.Raw);
                     h = Fnv(h, (uint)b.RiderUnitId);
+                }
+            }
+
+            if (CraterCount > 0)
+            {
+                h = Fnv(h, (uint)CraterCount);
+                for (int i = 0; i < CraterCount; i++)
+                {
+                    h = Fnv(h, (uint)Craters[i].Pos.X.Raw);
+                    h = Fnv(h, (uint)Craters[i].Pos.Z.Raw);
+                    h = Fnv(h, (uint)Craters[i].Radius.Raw);
+                    h = Fnv(h, (uint)Craters[i].Depth.Raw);
                 }
             }
 

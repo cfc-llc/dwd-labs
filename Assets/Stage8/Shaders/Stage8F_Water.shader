@@ -46,6 +46,33 @@ Shader "Stage8F/Water"
             SAMPLER(sampler_Stage8PlanarReflTex);
             float4x4 _Stage8PlanarVP;
             float _Stage8PlanarValid;
+            int _Stage8WaterDisturbCount;
+            float4 _Stage8WaterDisturb[16]; // (wx, wz, strength, ageSec)
+
+            void EvalWaterDisturbance(float2 xz, out float dispY, out float2 grad, out float energy)
+            {
+                dispY = 0.0;
+                grad = 0.0;
+                energy = 0.0;
+                int cnt = min(_Stage8WaterDisturbCount, 16);
+                for (int i = 0; i < cnt; i++)
+                {
+                    float4 d = _Stage8WaterDisturb[i];
+                    if (d.z <= 0.001) continue;
+                    float2 diff = xz - d.xy;
+                    float dist = length(diff);
+                    float ringR = 1.6 + d.w * 4.2;
+                    float dr = dist - ringR;
+                    float decay = exp(-d.w * 0.72) * d.z;
+                    float env = exp(-dr * dr * 0.18) * decay;
+                    if (env < 0.004) continue;
+                    float phase = dr * 2.35;
+                    dispY += sin(phase) * 0.24 * env;
+                    float2 dir = diff / max(dist, 0.05);
+                    grad += dir * (cos(phase) * 0.56 * env);
+                    energy += env;
+                }
+            }
 
             struct Attributes
             {
@@ -137,6 +164,10 @@ Shader "Stage8F/Water"
                 float w4 = cos(wp.x * 1.25 + wp.z * 1.05 + t * 1.55) * 0.10;
                 wp.y += (w1 + w2 + w3 + w4) * swellAmp * rimFactor;
 
+                float distY; float2 distG; float distE;
+                EvalWaterDisturbance(wp.xz, distY, distG, distE);
+                wp.y += distY * smoothstep(0.0, 0.25, rimFactor + 0.15);
+
                 o.posWS = wp;
                 o.normalWS = TransformObjectToWorldNormal(input.normalOS);
                 o.positionCS = TransformWorldToHClip(wp);
@@ -193,11 +224,16 @@ Shader "Stage8F/Water"
                     rainGrad = (g1 + g2) * (2.25 * rEff * rFade);
                 }
 
+                float wakeDispY; float2 wakeGrad; float wakeEnergy;
+                EvalWaterDisturbance(posWS.xz, wakeDispY, wakeGrad, wakeEnergy);
+                float wakeFac = saturate(wakeEnergy * 1.15);
+
                 float3 rawCross = cross(ddx(posWS), ddy(posWS));
                 float3 flatN = dot(rawCross, rawCross) > 1e-10 ? normalize(rawCross) : float3(0.0, 1.0, 0.0);
                 if (flatN.y < 0.0) flatN = -flatN;
-                float3 smoothGeoN = SafeNormalize(lerp(float3(0.0, 1.0, 0.0), flatN, lerp(0.28, 0.16, rEff)));
-                float3 wn = SafeNormalize(smoothGeoN + float3(-(capGrad.x + rainGrad.x), 0.0, -(capGrad.y + rainGrad.y)));
+                float facetMix = lerp(lerp(0.28, 0.16, rEff), 0.72, wakeFac);
+                float3 smoothGeoN = SafeNormalize(lerp(float3(0.0, 1.0, 0.0), flatN, facetMix));
+                float3 wn = SafeNormalize(smoothGeoN + float3(-(capGrad.x + rainGrad.x + wakeGrad.x * 1.4), 0.0, -(capGrad.y + rainGrad.y + wakeGrad.y * 1.4)));
 
                 // Snell refraction into clear desert oasis water (zero shoreline offset at depth=0)
                 float2 refrUV = clamp(screenUV + wn.xz * 0.022 * clamp(waterDepth, 0.0, 2.0) * smoothstep(0.0, 0.14, waterDepth), 0.002, 0.998);
@@ -229,18 +265,32 @@ Shader "Stage8F/Water"
                     float4 baseClip = mul(_Stage8PlanarVP, float4(posWS, 1.0));
                     float2 baseUV = baseClip.xy / max(baseClip.w, 1e-4) * 0.5 + 0.5;
                     float edgeSafe = saturate(min(min(baseUV.x, 1.0 - baseUV.x), min(baseUV.y, 1.0 - baseUV.y)) * 10.0);
-                    float reflPerturb = lerp(0.10, 0.95, saturate(waterDepth * 0.55)) * edgeSafe;
+                    float reflPerturb = lerp(0.10, 0.95, saturate(waterDepth * 0.55)) * edgeSafe * (1.0 + wakeFac * 1.35);
                     float3 perturbedWS = posWS + float3(wn.x * reflPerturb, 0.0, wn.z * reflPerturb);
                     float4 rClip = mul(_Stage8PlanarVP, float4(perturbedWS, 1.0));
                     float2 rUV = clamp(rClip.xy / max(rClip.w, 1e-4) * 0.5 + 0.5, float2(0.003, 0.003), float2(0.997, 0.997));
-                    reflCol = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, rUV).rgb * _ReflBoost;
+                    if (wakeFac > 0.03)
+                    {
+                        float bRad = wakeFac * 0.018;
+                        float3 rc0 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, rUV).rgb;
+                        float3 rc1 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, clamp(rUV + float2(bRad, bRad * 0.7), 0.003, 0.997)).rgb;
+                        float3 rc2 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, clamp(rUV + float2(-bRad, bRad * 0.7), 0.003, 0.997)).rgb;
+                        float3 rc3 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, clamp(rUV + float2(bRad * 0.7, -bRad), 0.003, 0.997)).rgb;
+                        float3 rc4 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, clamp(rUV + float2(-bRad * 0.7, -bRad), 0.003, 0.997)).rgb;
+                        reflCol = (rc0 * 0.28 + (rc1 + rc2 + rc3 + rc4) * 0.18) * _ReflBoost;
+                    }
+                    else
+                    {
+                        reflCol = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, rUV).rgb * _ReflBoost;
+                    }
                 }
 
                 float shoreFeather = smoothstep(0.04, 0.48, waterDepth);
                 float ripTilt = dot(rainGrad, normalize(viewDir.xz + float2(1e-4, 0.0)));
                 float ripEnergy = length(rainGrad);
                 reflCol *= (1.0 + clamp(ripTilt * 0.95, -0.32, 0.50));
-                float3 ripCrestGlint = skyAmb * clamp(ripEnergy * 0.48, 0.0, 0.26) * shoreFeather;
+                float wakeFoam = smoothstep(0.65, 1.65, wakeEnergy) * (0.45 + 0.55 * saturate(wakeDispY * 4.5 + 0.4));
+                float3 ripCrestGlint = skyAmb * clamp(ripEnergy * 0.48, 0.0, 0.26) * shoreFeather + float3(0.82, 0.88, 0.92) * (wakeFoam * 0.16);
 
                 float reflW = fresnel * lerp(0.35, 1.0, shoreFeather);
                 float rainReflW = clamp(fresnel * 1.55 + 0.14, 0.18, 0.92) * lerp(0.45, 1.0, shoreFeather);

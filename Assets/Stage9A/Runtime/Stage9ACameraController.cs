@@ -134,6 +134,8 @@ public class Stage9ACameraController : MonoBehaviour
             {
                 bs.debugOverlay.showHud = !bs.debugOverlay.showHud;
             }
+            if (kb.f8Key != null && kb.f8Key.wasPressedThisFrame && bs != null)
+                bs.ToggleVSync();
 
             bool altHeld = (kb.leftAltKey != null && kb.leftAltKey.isPressed) || (kb.rightAltKey != null && kb.rightAltKey.isPressed);
             if (kb.f11Key.wasPressedThisFrame || (altHeld && (kb.enterKey.wasPressedThisFrame || (kb.numpadEnterKey != null && kb.numpadEnterKey.wasPressedThisFrame))))

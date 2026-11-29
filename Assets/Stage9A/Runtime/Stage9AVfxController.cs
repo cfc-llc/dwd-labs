@@ -482,18 +482,26 @@ public class Stage9AVfxController : MonoBehaviour
             }
 
             if (!go.activeSelf) go.SetActive(true);
-            float x = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev[i].Pos.X), Stage9ARtsBootstrap.ToFloat(curr[i].Pos.X), alpha);
-            float z = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev[i].Pos.Z), Stage9ARtsBootstrap.ToFloat(curr[i].Pos.Z), alpha);
+            bool hasPrev = prev[i].Active != 0;
+            float x = hasPrev ? Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev[i].Pos.X), Stage9ARtsBootstrap.ToFloat(curr[i].Pos.X), alpha) : Stage9ARtsBootstrap.ToFloat(curr[i].Pos.X);
+            float z = hasPrev ? Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev[i].Pos.Z), Stage9ARtsBootstrap.ToFloat(curr[i].Pos.Z), alpha) : Stage9ARtsBootstrap.ToFloat(curr[i].Pos.Z);
             float gy = sampleTerrainY(x, z);
-            float heightOff = curr[i].Kind == ProjectileKind.TankShell ? 1.55f : (curr[i].Kind == ProjectileKind.SniperRound ? 1.05f : 1.48f);
+            float py = hasPrev ? Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev[i].PosY), Stage9ARtsBootstrap.ToFloat(curr[i].PosY), alpha) : Stage9ARtsBootstrap.ToFloat(curr[i].PosY);
+            float heightOff = curr[i].Kind == ProjectileKind.DroneBomb
+                ? py
+                : (curr[i].Kind == ProjectileKind.TankShell ? 1.55f : (curr[i].Kind == ProjectileKind.SniperRound ? 1.05f : 1.48f));
             go.transform.position = new Vector3(x, gy + heightOff, z);
 
-            Vector3 vel = new Vector3(Stage9ARtsBootstrap.ToFloat(curr[i].Vel.X), 0f, Stage9ARtsBootstrap.ToFloat(curr[i].Vel.Z));
+            Vector3 vel = curr[i].Kind == ProjectileKind.DroneBomb
+                ? new Vector3(Stage9ARtsBootstrap.ToFloat(curr[i].Vel.X), -12f, Stage9ARtsBootstrap.ToFloat(curr[i].Vel.Z))
+                : new Vector3(Stage9ARtsBootstrap.ToFloat(curr[i].Vel.X), 0f, Stage9ARtsBootstrap.ToFloat(curr[i].Vel.Z));
             if (vel.sqrMagnitude > 0.01f)
                 go.transform.rotation = Quaternion.LookRotation(vel.normalized, Vector3.up);
-            go.transform.localScale = curr[i].Kind == ProjectileKind.TankShell
-                ? new Vector3(0.32f, 0.32f, 2.8f)
-                : (curr[i].Kind == ProjectileKind.SniperRound ? new Vector3(0.11f, 0.11f, 3.8f) : new Vector3(0.09f, 0.09f, 1.9f));
+            go.transform.localScale = curr[i].Kind == ProjectileKind.DroneBomb
+                ? new Vector3(0.32f, 0.32f, 0.85f)
+                : (curr[i].Kind == ProjectileKind.TankShell
+                    ? new Vector3(0.32f, 0.32f, 2.8f)
+                    : (curr[i].Kind == ProjectileKind.SniperRound ? new Vector3(0.11f, 0.11f, 3.8f) : new Vector3(0.09f, 0.09f, 1.9f)));
             go.GetComponent<MeshRenderer>().sharedMaterial = curr[i].Team == Team.Blue ? blueTracerMat : redTracerMat;
         }
     }

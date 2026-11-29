@@ -19,6 +19,7 @@ public class Stage9AInputController : MonoBehaviour
     static Texture2D boxTex;
 
     public bool IsAttackMoveArmed { get; private set; }
+    public bool IsAttackGroundArmed { get; private set; }
     public bool IsDraggingBox => isDragging;
     public Vector2 DragStart => dragStart;
     public Vector2 DragCurrent => dragCurrent;
@@ -47,20 +48,31 @@ public class Stage9AInputController : MonoBehaviour
         bool shift = kb != null && ((kb.leftShiftKey != null && kb.leftShiftKey.isPressed) || (kb.rightShiftKey != null && kb.rightShiftKey.isPressed));
 
         if (bootstrap.SelectedUnitIds.Count == 0)
+        {
             IsAttackMoveArmed = false;
+            IsAttackGroundArmed = false;
+        }
 
         if (kb != null && kb.spaceKey.wasPressedThisFrame)
         {
             IsAttackMoveArmed = false;
+            IsAttackGroundArmed = false;
             bootstrap.IssueStopCommand();
         }
         if (kb != null && kb.aKey.wasPressedThisFrame && bootstrap.SelectedUnitIds.Count > 0)
         {
             IsAttackMoveArmed = true;
+            IsAttackGroundArmed = false;
+        }
+        if (kb != null && kb.gKey.wasPressedThisFrame && bootstrap.SelectedUnitIds.Count > 0)
+        {
+            IsAttackGroundArmed = true;
+            IsAttackMoveArmed = false;
         }
         if (kb != null && kb.escapeKey.wasPressedThisFrame)
         {
             IsAttackMoveArmed = false;
+            IsAttackGroundArmed = false;
         }
         if (kb != null && kb.tabKey.wasPressedThisFrame)
         {
@@ -100,6 +112,19 @@ public class Stage9AInputController : MonoBehaviour
             {
                 SelectInBox(dragStart, dragCurrent, shift);
                 isDragging = false;
+            }
+            else if (IsAttackGroundArmed)
+            {
+                Ray gRay = cameraController.cam.ScreenPointToRay(mp);
+                if (Physics.Raycast(gRay, out RaycastHit gHit, 600f, Stage8Layers.GroundMask, QueryTriggerInteraction.Ignore))
+                {
+                    if (vfx != null) vfx.SpawnAttackMarker(gHit.point + Vector3.up * 0.25f);
+                    FixVec2 targetFix = new FixVec2(
+                        Fix32.FromMilli(Mathf.RoundToInt(gHit.point.x * 1000f)),
+                        Fix32.FromMilli(Mathf.RoundToInt(gHit.point.z * 1000f)));
+                    bootstrap.IssueAttackGroundCommand(targetFix);
+                }
+                IsAttackGroundArmed = false;
             }
             else if (IsAttackMoveArmed)
             {
