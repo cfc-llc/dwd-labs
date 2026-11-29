@@ -95,6 +95,7 @@ namespace Dwd.SimCore
         public Fix32 GroupSlotSpacing;
         public Fix32 ArrivalRadius;
         public bool AllowTankWading;
+        public bool EnableParallel;
 
         public static SimConfig CreateDefault()
         {
@@ -122,7 +123,8 @@ namespace Dwd.SimCore
                 TankMaxHp = 100,
                 AutoRetaliateLeash = Fix32.FromInt(36),
                 GroupSlotSpacing = Fix32.FromMilli(13500),
-                ArrivalRadius = Fix32.FromMilli(1600)
+                ArrivalRadius = Fix32.FromMilli(1600),
+                EnableParallel = true
             };
         }
     }
@@ -176,6 +178,31 @@ namespace Dwd.SimCore
         public byte IsWading;
         public byte AoeDisperseTicks;
         public FixVec2 AoeDisperseDir;
+        public int SquadId;
+        public byte SquadSlot;
+        public int CachedEnemyId;
+        public byte CachedEnemyAge;
+    }
+
+    public struct SquadState
+    {
+        public int Id;
+        public Team Team;
+        public byte Active;
+        public int AliveCount;
+        public int LeaderId;
+        public FixVec2 AnchorPos;
+        public FixVec2 MoveDir;
+        public byte WantsMove;
+        public OrderType OrderType;
+        public FixVec2 OrderTargetPos;
+        public FixVec2 AssignedGoalPos;
+        public FixVec2 FlowGoalPos;
+        public int TargetEnemyId;
+        public FixVec2 ThreatPos;
+        public byte HasThreat;
+        public int MemberStart;
+        public int MemberCount;
     }
 
     public struct BikeState

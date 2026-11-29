@@ -120,23 +120,23 @@ namespace Dwd.SimCore
         public static ulong Sqrt64(ulong n)
         {
             if (n == 0) return 0;
-            ulong res = 0;
-            ulong bit = 1UL << 62;
-            while (bit > n) bit >>= 2;
-            while (bit != 0)
+            ulong t = n;
+            int msb = 0;
+            if ((t >> 32) != 0) { t >>= 32; msb += 32; }
+            if ((t >> 16) != 0) { t >>= 16; msb += 16; }
+            if ((t >> 8) != 0) { t >>= 8; msb += 8; }
+            if ((t >> 4) != 0) { t >>= 4; msb += 4; }
+            if ((t >> 2) != 0) { t >>= 2; msb += 2; }
+            if ((t >> 1) != 0) { msb += 1; }
+
+            ulong x = 1UL << ((msb >> 1) + 1);
+            ulong y = (x + n / x) >> 1;
+            while (y < x)
             {
-                if (n >= res + bit)
-                {
-                    n -= res + bit;
-                    res = (res >> 1) + bit;
-                }
-                else
-                {
-                    res >>= 1;
-                }
-                bit >>= 2;
+                x = y;
+                y = (x + n / x) >> 1;
             }
-            return res;
+            return x;
         }
 
         public static Fix32 Sqrt(Fix32 x)

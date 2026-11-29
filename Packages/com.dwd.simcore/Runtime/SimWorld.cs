@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace Dwd.SimCore
 {
@@ -7,7 +8,7 @@ namespace Dwd.SimCore
     /// Engine-independent deterministic 20 Hz RTS simulation world.
     /// Command-in / Pull-Snapshot-out / Event-buffer-out.
     /// </summary>
-    public sealed class SimWorld
+    public sealed partial class SimWorld
     {
         public readonly SimConfig Config;
         public readonly SimMapGrid Map;
@@ -78,7 +79,7 @@ namespace Dwd.SimCore
             FlowFields = new FlowFieldCache(Map);
             Fix32 worldW = Map.CellSize * Map.Width;
             Fix32 worldH = Map.CellSize * Map.Height;
-            Spatial = new SpatialGrid(Map.OriginX, Map.OriginZ, worldW, worldH, Fix32.FromInt(10), maxTanks);
+            Spatial = new SpatialGrid(Map.OriginX, Map.OriginZ, worldW, worldH, Fix32.FromInt(8), maxTanks);
 
             int bufCap = Math.Max(256, maxTanks);
             queryBuffer = new int[bufCap];
@@ -202,7 +203,11 @@ namespace Dwd.SimCore
                 EvadeTicks = 0,
                 IsWading = 0,
                 AoeDisperseTicks = 0,
-                AoeDisperseDir = FixVec2.Zero
+                AoeDisperseDir = FixVec2.Zero,
+                SquadId = -1,
+                SquadSlot = 0,
+                CachedEnemyId = -1,
+                CachedEnemyAge = 0
             };
 
             CaptureSnapshot(id, ref PrevTankSnapshots[id]);
@@ -527,6 +532,12 @@ namespace Dwd.SimCore
 
         public void Step()
         {
+            if (TankCount >= 128 || SquadCount > 0)
+            {
+                StepMassScale();
+                return;
+            }
+
             // Save previous snapshots for frame interpolation
             for (int i = 0; i < TankCount; i++)
                 PrevTankSnapshots[i] = CurrTankSnapshots[i];
@@ -1870,14 +1881,7 @@ namespace Dwd.SimCore
                 return true;
 
             Fix32 radSqMargin = Fix32.FromMilli(2650) + radius + Fix32.FromMilli(550);
-            long minSq = (long)radSqMargin.Raw * radSqMargin.Raw;
-            for (int u = 0; u < TankCount; u++)
-            {
-                if (Tanks[u].Kind != UnitKind.Tank) continue;
-                if (FixVec2.DistSqRaw(pt, Tanks[u].Pos) < minSq)
-                    return true;
-            }
-            return false;
+            return Spatial.HasAnyTankWithin(pt, radSqMargin);
         }
 
         private bool IsForwardBlockedByTankOrWall(FixVec2 pos, FixVec2 refDir, Fix32 selfR, Fix32 lookDist)
@@ -1899,25 +1903,16 @@ namespace Dwd.SimCore
                 FixVec2 p1 = pos + tang * Fix32.FromMilli(3500);
                 FixVec2 p2 = pos + tang * Fix32.FromInt(7);
                 FixVec2 p3 = pos + diag * Fix32.FromInt(5);
-                FixVec2[] pts = { p1, p2, p3 };
-
                 Fix32 tankCheck = Fix32.FromMilli(2650) + selfR + Fix32.FromMilli(750);
-                long tankCheckSq = (long)tankCheck.Raw * tankCheck.Raw;
 
-                for (int idx = 0; idx < pts.Length; idx++)
+                for (int idx = 0; idx < 3; idx++)
                 {
-                    FixVec2 pt = pts[idx];
+                    FixVec2 pt = idx == 0 ? p1 : (idx == 1 ? p2 : p3);
                     int cx = Map.WorldToCellX(pt.X);
                     int cz = Map.WorldToCellZ(pt.Z);
                     if (!Map.InBounds(cx, cz) || Map.IsRawStaticBlocked(cx, cz))
                         score += 100;
-
-                    for (int u = 0; u < TankCount; u++)
-                    {
-                        if (Tanks[u].Kind != UnitKind.Tank) continue;
-                        if (FixVec2.DistSqRaw(pt, Tanks[u].Pos) < tankCheckSq)
-                            score += 60;
-                    }
+                    score += Spatial.CountTanksWithin(pt, tankCheck) * 60;
                 }
                 return score;
             }
@@ -2848,28 +2843,8 @@ namespace Dwd.SimCore
 
         private int FindNearestVisibleEnemy(int selfId, FixVec2 pos, Team selfTeam, Fix32 range)
         {
-            int count = Spatial.QueryRadius(pos, range, Tanks, queryBuffer, QueryCap);
-            int bestId = -1;
-            long bestDistSq = long.MaxValue;
-
             UnitKind selfKind = (selfId >= 0 && selfId < TankCount) ? Tanks[selfId].Kind : UnitKind.Tank;
-            for (int k = 0; k < count; k++)
-            {
-                int otherId = queryBuffer[k];
-                if (otherId == selfId) continue;
-                ref readonly TankState other = ref Tanks[otherId];
-                if (other.Alive == 0 || other.Team == selfTeam) continue;
-                // Tanks and drones don't target airborne drones with main cannons/bombs; infantry/snipers engage drones
-                if (other.Kind == UnitKind.Drone && (selfKind == UnitKind.Tank || selfKind == UnitKind.Drone)) continue;
-                if (selfKind != UnitKind.Drone && other.Kind != UnitKind.Drone && !Map.HasLineOfSight(pos, other.Pos)) continue;
-                long dSq = FixVec2.DistSqRaw(pos, other.Pos);
-                if (dSq < bestDistSq)
-                {
-                    bestDistSq = dSq;
-                    bestId = otherId;
-                }
-            }
-            return bestId;
+            return Spatial.FindNearestVisibleEnemy(selfId, pos, selfTeam, selfKind, range, Map, Tanks);
         }
 
         private void FireProjectile(ref TankState shooter, Fix32 aimAngle)
@@ -3302,7 +3277,7 @@ namespace Dwd.SimCore
             {
                 // Stamp wreck C-space obstacle circle so FlowField routes cleanly around wreck walls
                 Fix32 wreckRadius = Fix32.FromMilli(3800);
-                Map.SetDynamicBlockedCircle(victim.Pos, wreckRadius, true);
+                Map.SetDynamicBlockedCircle(victim.Pos, wreckRadius, true, deferVersionBump: TankCount >= 128);
             }
 
             UnitKind killerKind = (killerId >= 0 && killerId < TankCount) ? Tanks[killerId].Kind : UnitKind.Tank;
@@ -3389,32 +3364,11 @@ namespace Dwd.SimCore
                     continue;
                 }
 
-                // Unit hit check along segment
+                // Unit hit check along segment (enemy alive grid only, zero scratch allocation)
                 FixVec2 mid = (p.PrevPos + p.Pos) / 2;
                 Fix32 qRad = p.Kind == ProjectileKind.TankShell ? baseQueryR : fastQueryR;
-                int count = Spatial.QueryRadius(mid, qRad, Tanks, queryBuffer, queryBuffer.Length);
-                int hitUnit = -1;
-                long bestAlong = long.MaxValue;
-
-                for (int k = 0; k < count; k++)
-                {
-                    int uid = queryBuffer[k];
-                    ref readonly TankState target = ref Tanks[uid];
-                    if (target.Alive == 0 || target.Team == p.Team) continue;
-                    if (target.Kind == UnitKind.Drone && p.Kind == ProjectileKind.TankShell) continue;
-
-                    long radSq = target.Kind == UnitKind.Tank ? hitRadiusTankSq : hitRadiusInfSq;
-                    long distSq = PointToSegmentDistSqRaw(target.Pos, p.PrevPos, p.Pos);
-                    if (distSq <= radSq)
-                    {
-                        long dStart = FixVec2.DistSqRaw(p.PrevPos, target.Pos);
-                        if (dStart < bestAlong)
-                        {
-                            bestAlong = dStart;
-                            hitUnit = uid;
-                        }
-                    }
-                }
+                int hitUnit = Spatial.FindFirstSegmentHitEnemy(
+                    p.PrevPos, p.Pos, mid, qRad, p.Team, p.Kind, hitRadiusTankSq, hitRadiusInfSq, Tanks);
 
                 if (hitUnit >= 0)
                 {
@@ -3977,6 +3931,7 @@ namespace Dwd.SimCore
                     h = Fnv(h, (uint)t.Cover);
                     h = Fnv(h, t.IsProne);
                     h = Fnv(h, (uint)t.MountedBikeId);
+                    if (t.SquadId >= 0) h = Fnv(h, (uint)t.SquadId);
                     if (t.Kind == UnitKind.Drone)
                     {
                         h = Fnv(h, (uint)t.Altitude.Raw);

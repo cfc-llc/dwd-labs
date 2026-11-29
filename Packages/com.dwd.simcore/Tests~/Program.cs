@@ -84,6 +84,15 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[13] Tank lake wading, AttackGround, quadcopter drone physics/evasion, overlapping craters & crater cover");
             TestLakeWadingDronesAndCraters();
+
+            Console.WriteLine("[14] Exact bit-parity for Newton Sqrt64 & power-of-2 grid coordinate fast paths");
+            TestMathAndGridBitParity();
+
+            Console.WriteLine("[15] 1-Thread vs Multi-Thread (Parallel.For) bit-exact determinism over 1,000 combined-arms units");
+            TestParallelVsSingleThreadBitParity();
+
+            Console.WriteLine("[16] 8-man Infantry Squad Brain cohesion & 4,000-unit mixed battle throughput");
+            TestSquadBrainAndScaleSmoke();
         }
 
         private static void TestFix32Math()
@@ -1432,6 +1441,220 @@ namespace Dwd.SimCore.Tests
             int shooter = cw.SpawnUnit(UnitKind.Rifleman, Team.Red, FixVec2.FromInts(6, -20), Fix32.Pi);
             cw.Step();
             Assert(cw.Tanks[craterSoldier].Cover == CoverKind.Crater, $"13C soldier standing in crater received CoverKind.Crater (got {cw.Tanks[craterSoldier].Cover})");
+        }
+
+        private static ulong ReferenceBitSqrt64(ulong n)
+        {
+            if (n == 0) return 0;
+            ulong res = 0;
+            ulong bit = 1UL << 62;
+            while (bit > n) bit >>= 2;
+            while (bit != 0)
+            {
+                if (n >= res + bit)
+                {
+                    n -= res + bit;
+                    res = (res >> 1) + bit;
+                }
+                else
+                {
+                    res >>= 1;
+                }
+                bit >>= 2;
+            }
+            return res;
+        }
+
+        private static void TestMathAndGridBitParity()
+        {
+            ulong[] edgeInputs =
+            {
+                0UL, 1UL, 2UL, 3UL, 4UL, 15UL, 16UL, 63UL, 64UL, 65535UL, 65536UL, 65537UL,
+                uint.MaxValue, (1UL << 32), (1UL << 48) - 1, (1UL << 62), (1UL << 63), ulong.MaxValue - 1, ulong.MaxValue
+            };
+            for (int i = 0; i < edgeInputs.Length; i++)
+            {
+                ulong got = Fix32.Sqrt64(edgeInputs[i]);
+                ulong exp = ReferenceBitSqrt64(edgeInputs[i]);
+                if (got != exp) throw new Exception($"Sqrt64 mismatch on edge {edgeInputs[i]}: got={got}, exp={exp}");
+            }
+
+            var rng = new SimRng(0x95A12345u);
+            for (int i = 0; i < 50000; i++)
+            {
+                ulong v = ((ulong)(uint)rng.NextInt(0, int.MaxValue) << 33) ^ ((ulong)(uint)rng.NextInt(0, int.MaxValue) << 1) ^ (uint)(i & 1);
+                ulong got = Fix32.Sqrt64(v);
+                ulong exp = ReferenceBitSqrt64(v);
+                if (got != exp) throw new Exception($"Sqrt64 mismatch on v={v}: got={got}, exp={exp}");
+            }
+            Assert(true, "14A Newton Sqrt64 matches bit-by-bit reference across 50,000+ ulong values");
+
+            var grid = new SimMapGrid(270, 220, Fix32.FromInt(-270), Fix32.FromInt(-220), Fix32.FromInt(2));
+            for (int m = -300; m <= 300; m++)
+            {
+                Fix32 fx = Fix32.FromMilli(m * 1000 + 37);
+                int cx = grid.WorldToCellX(fx);
+                int cz = grid.WorldToCellZ(fx);
+                int expX = ((fx - grid.OriginX) / grid.CellSize).ToIntFloor();
+                expX = expX < 0 ? 0 : (expX >= grid.Width ? grid.Width - 1 : expX);
+                int expZ = ((fx - grid.OriginZ) / grid.CellSize).ToIntFloor();
+                expZ = expZ < 0 ? 0 : (expZ >= grid.Height ? grid.Height - 1 : expZ);
+                if (cx != expX || cz != expZ)
+                    throw new Exception($"Grid shift parity failed at {fx}: got ({cx},{cz}), exp ({expX},{expZ})");
+            }
+            Assert(true, "14B SimMapGrid power-of-2 shift WorldToCellX/Z matches division bit-for-bit");
+        }
+
+        private static void TestParallelVsSingleThreadBitParity()
+        {
+            SimMapGrid BuildMap()
+            {
+                string gp = FindRepoFile(Path.Combine("Assets", "StreamingAssets", "Stage9A", "stage8f_map_grid.bytes"));
+                if (gp != null) return SimMapGrid.LoadFromBytes(File.ReadAllBytes(gp));
+                var m = new SimMapGrid(180, 140, Fix32.FromInt(-180), Fix32.FromInt(-140), Fix32.FromInt(2));
+                for (int cz = 55; cz <= 85; cz++)
+                    for (int cx = 86; cx <= 94; cx++)
+                        m.SetStaticFlag(cx, cz, SimMapGrid.FlagSolidObstacle);
+                m.BakeStaticClearance(Fix32.FromMilli(3500));
+                return m;
+            }
+
+            (ulong finalHash, ulong[] hashes, int fired, int blueAlive, int redAlive) RunSim(bool parallel)
+            {
+                var map = BuildMap();
+                var cfg = SimConfig.CreateDefault();
+                cfg.EnableParallel = parallel;
+                var w = new SimWorld(map, cfg, 0x95501u, maxTanks: 1024, maxProjectiles: 2048);
+
+                var blueIds = new List<int>(500);
+                var redIds = new List<int>(500);
+                // 100T + 400I per side = 1,000 combined-arms units
+                for (int t = 0; t < 100; t++)
+                {
+                    int r = t / 5, c = t % 5;
+                    blueIds.Add(w.SpawnTank(Team.Blue, FixVec2.FromInts(-125 + c * 9, -85 + r * 9), Fix32.Zero));
+                    redIds.Add(w.SpawnTank(Team.Red, FixVec2.FromInts(85 + c * 9, -85 + r * 9), Fix32.Pi));
+                }
+                for (int s = 0; s < 400; s++)
+                {
+                    int r = s / 4, c = s % 4;
+                    blueIds.Add(w.SpawnUnit(UnitKind.Rifleman, Team.Blue, FixVec2.FromInts(-95 + c * 3, -95 + r * 2), Fix32.Zero));
+                    redIds.Add(w.SpawnUnit(UnitKind.Rifleman, Team.Red, FixVec2.FromInts(65 + c * 3, -95 + r * 2), Fix32.Pi));
+                }
+                int squads = w.FormInfantrySquads(8);
+                if (squads < 80) throw new Exception($"Expected >=80 squads, got {squads}");
+
+                w.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.AttackMove, Team = Team.Blue, TargetPos = FixVec2.FromInts(55, 0), UnitIds = blueIds.ToArray() });
+                w.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.AttackMove, Team = Team.Red, TargetPos = FixVec2.FromInts(-55, 0), UnitIds = redIds.ToArray() });
+
+                var hashes = new ulong[280];
+                var evs = new List<SimEvent>(128);
+                int fired = 0;
+                for (int tk = 0; tk < 280; tk++)
+                {
+                    w.Step();
+                    hashes[tk] = w.LastStateHash;
+                    w.DrainEvents(evs);
+                    for (int e = 0; e < evs.Count; e++)
+                        if (evs[e].Type == SimEventType.Fired) fired++;
+                }
+                return (w.LastStateHash, hashes, fired, w.CountAlive(Team.Blue), w.CountAlive(Team.Red));
+            }
+
+            var seq = RunSim(false);
+            var par = RunSim(true);
+
+            for (int tk = 0; tk < seq.hashes.Length; tk++)
+            {
+                if (seq.hashes[tk] != par.hashes[tk])
+                    throw new Exception($"1T vs MT hash diverged at tick {tk}: seq={seq.hashes[tk]:X16} par={par.hashes[tk]:X16}");
+            }
+            Assert(seq.finalHash == par.finalHash, $"15A 1T vs MT 280-tick 1000-unit battle hash bit-exact ({par.finalHash:X16})");
+            Assert(par.fired > 0, $"15B live combined-arms battle fired {par.fired} shots (blue={par.blueAlive}, red={par.redAlive})");
+        }
+
+        private static void TestSquadBrainAndScaleSmoke()
+        {
+            var map = new SimMapGrid(180, 140, Fix32.FromInt(-180), Fix32.FromInt(-140), Fix32.FromInt(2));
+            for (int cz = 58; cz <= 82; cz++)
+                for (int cx = 88; cx <= 92; cx++)
+                    map.SetStaticFlag(cx, cz, SimMapGrid.FlagSolidObstacle);
+            map.BakeStaticClearance(Fix32.FromMilli(3500));
+
+            var cfg = SimConfig.CreateDefault();
+            cfg.EnableParallel = true;
+            var w = new SimWorld(map, cfg, 0x95601u, maxTanks: 4096, maxProjectiles: 4096);
+
+            var blueIds = new List<int>(2000);
+            var redIds = new List<int>(2000);
+            // Spawn 1,000 tanks + 1,000 squad infantry per side = 4,000 units!
+            for (int t = 0; t < 1000; t++)
+            {
+                int r = t / 20, c = t % 20;
+                blueIds.Add(w.SpawnTank(Team.Blue, FixVec2.FromInts(-155 + c * 6, -120 + r * 5), Fix32.Zero));
+                redIds.Add(w.SpawnTank(Team.Red, FixVec2.FromInts(35 + c * 6, -120 + r * 5), Fix32.Pi));
+            }
+            for (int i = 0; i < 1000; i++)
+            {
+                int r = i / 10, c = i % 10;
+                blueIds.Add(w.SpawnUnit(UnitKind.Rifleman, Team.Blue, FixVec2.FromInts(-70 + c * 2, -110 + r * 2), Fix32.Zero));
+                redIds.Add(w.SpawnUnit(UnitKind.Rifleman, Team.Red, FixVec2.FromInts(15 + c * 2, -110 + r * 2), Fix32.Pi));
+            }
+            int sqCount = w.FormInfantrySquads(8);
+            Assert(sqCount >= 240 && w.SquadCount == sqCount, $"16A formed {sqCount} 8-man infantry squads");
+
+            w.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.AttackMove, Team = Team.Blue, TargetPos = FixVec2.FromInts(25, 0), UnitIds = blueIds.ToArray() });
+            w.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.AttackMove, Team = Team.Red, TargetPos = FixVec2.FromInts(-25, 0), UnitIds = redIds.ToArray() });
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int t = 0; t < 50; t++) w.Step();
+            sw.Stop();
+            double avgMs = sw.Elapsed.TotalMilliseconds / 50.0;
+            Assert(w.CountAlive(Team.Blue) + w.CountAlive(Team.Red) > 3000, $"16B 4,000-unit combined battle stepped 50 ticks cleanly (avg={avgMs:0.00} ms/step, hash={w.LastStateHash:X16})");
+
+            // 16C: Urban HasBuildings=true 1,000 squad infantry regression (must not thrash FlowFieldCache on spread AssignedGoalPos)
+            (ulong cityHash, double cityAvgMs) RunUrbanSquads(bool parallel)
+            {
+                var cMap = new SimMapGrid(256, 256, Fix32.FromInt(-256), Fix32.FromInt(-256), Fix32.FromInt(2));
+                cMap.HasBuildings = true;
+                for (int b = 0; b < 12; b++)
+                {
+                    int bx = 110 + (b % 4) * 10;
+                    int bz = 90 + (b / 4) * 24;
+                    for (int cz = bz; cz < bz + 6; cz++)
+                        for (int cx = bx; cx < bx + 6; cx++)
+                            cMap.SetStaticFlag(cx, cz, (byte)(SimMapGrid.FlagSolidObstacle | SimMapGrid.FlagBuilding));
+                }
+                cMap.BakeStaticClearance(Fix32.FromMilli(3500));
+
+                var cCfg = SimConfig.CreateDefault();
+                cCfg.EnableParallel = parallel;
+                var cw = new SimWorld(cMap, cCfg, 0x9560Cu, maxTanks: 1024, maxProjectiles: 1024);
+                var bIds = new List<int>(500);
+                var rIds = new List<int>(500);
+                for (int i = 0; i < 500; i++)
+                {
+                    int r = i / 10, c = i % 10;
+                    bIds.Add(cw.SpawnUnit(UnitKind.Rifleman, Team.Blue, FixVec2.FromInts(-140 + c * 3, -100 + r * 4), Fix32.Zero));
+                    rIds.Add(cw.SpawnUnit(UnitKind.Rifleman, Team.Red, FixVec2.FromInts(110 + c * 3, -100 + r * 4), Fix32.Pi));
+                }
+                cw.FormInfantrySquads(8);
+                cw.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.AttackMove, Team = Team.Blue, TargetPos = FixVec2.FromInts(40, 0), UnitIds = bIds.ToArray() });
+                cw.EnqueueCommand(new SimCommand { ExecuteTick = 1, Type = CommandType.AttackMove, Team = Team.Red, TargetPos = FixVec2.FromInts(-40, 0), UnitIds = rIds.ToArray() });
+
+                // Warm 2 ticks (tick 1 processes ExecuteCommand + initial 2 FlowField builds), measure next 30 ticks
+                cw.Step();
+                cw.Step();
+                var swCity = System.Diagnostics.Stopwatch.StartNew();
+                for (int t = 0; t < 30; t++) cw.Step();
+                swCity.Stop();
+                return (cw.LastStateHash, swCity.Elapsed.TotalMilliseconds / 30.0);
+            }
+
+            var city1T = RunUrbanSquads(false);
+            var cityMT = RunUrbanSquads(true);
+            Assert(city1T.cityHash == cityMT.cityHash, $"16C urban HasBuildings=true 1000-infantry 1T==MT hash bit-exact ({cityMT.cityHash:X16})");
+            Assert(cityMT.cityAvgMs < 25.0, $"16C urban HasBuildings=true 1000-infantry avg={cityMT.cityAvgMs:0.00} ms/step < 25ms (1T={city1T.cityAvgMs:0.00}ms, zero cache thrashing)");
         }
     }
 }

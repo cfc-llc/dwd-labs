@@ -24,6 +24,8 @@ namespace Dwd.SimCore
         public readonly Fix32 CellSize;
         public readonly byte[] StaticFlags;
         public readonly byte[] DynamicBlocked;
+        private readonly int cellSizeShift;
+        private bool pendingDynamicVersionBump;
         public int DynamicVersion { get; private set; }
         public bool HasBuildings { get; set; }
 
@@ -51,6 +53,14 @@ namespace Dwd.SimCore
             OriginX = originX;
             OriginZ = originZ;
             CellSize = cellSize;
+            int shift = -1;
+            if (cellSize.Raw > 0 && (cellSize.Raw & (cellSize.Raw - 1)) == 0)
+            {
+                int v = cellSize.Raw;
+                shift = 0;
+                while ((v & 1) == 0) { v >>= 1; shift++; }
+            }
+            cellSizeShift = shift;
             StaticFlags = new byte[width * height];
             DynamicBlocked = new byte[width * height];
             if (staticFlags != null)
@@ -66,18 +76,22 @@ namespace Dwd.SimCore
 
         public int WorldToCellX(Fix32 x)
         {
-            int c = ((x - OriginX) / CellSize).ToIntFloor();
-            if (c < 0) return 0;
-            if (c >= Width) return Width - 1;
-            return c;
+            long d = (long)x.Raw - OriginX.Raw;
+            if (d <= 0) return 0;
+            int c = cellSizeShift >= 0
+                ? (int)(d >> cellSizeShift)
+                : ((x - OriginX) / CellSize).ToIntFloor();
+            return c >= Width ? Width - 1 : c;
         }
 
         public int WorldToCellZ(Fix32 z)
         {
-            int c = ((z - OriginZ) / CellSize).ToIntFloor();
-            if (c < 0) return 0;
-            if (c >= Height) return Height - 1;
-            return c;
+            long d = (long)z.Raw - OriginZ.Raw;
+            if (d <= 0) return 0;
+            int c = cellSizeShift >= 0
+                ? (int)(d >> cellSizeShift)
+                : ((z - OriginZ) / CellSize).ToIntFloor();
+            return c >= Height ? Height - 1 : c;
         }
 
         public FixVec2 CellCenterWorld(int cx, int cz)
@@ -304,6 +318,11 @@ namespace Dwd.SimCore
 
         public void SetDynamicBlockedCircle(FixVec2 worldCenter, Fix32 radius, bool blocked)
         {
+            SetDynamicBlockedCircle(worldCenter, radius, blocked, deferVersionBump: false);
+        }
+
+        public void SetDynamicBlockedCircle(FixVec2 worldCenter, Fix32 radius, bool blocked, bool deferVersionBump)
+        {
             int cx0 = Math.Max(0, WorldToCellX(worldCenter.X - radius));
             int cx1 = Math.Min(Width - 1, WorldToCellX(worldCenter.X + radius));
             int cz0 = Math.Max(0, WorldToCellZ(worldCenter.Z - radius));
@@ -331,13 +350,26 @@ namespace Dwd.SimCore
             }
 
             if (changed)
+            {
+                if (deferVersionBump) pendingDynamicVersionBump = true;
+                else DynamicVersion++;
+            }
+        }
+
+        public void FlushPendingDynamicVersion()
+        {
+            if (pendingDynamicVersionBump)
+            {
+                pendingDynamicVersionBump = false;
                 DynamicVersion++;
+            }
         }
 
         public void ClearDynamic()
         {
             for (int i = 0; i < DynamicBlocked.Length; i++)
                 DynamicBlocked[i] = 0;
+            pendingDynamicVersionBump = false;
             DynamicVersion = 1;
         }
 
@@ -434,12 +466,49 @@ namespace Dwd.SimCore
             if (dist.Raw <= 0)
                 return !BlocksSight(WorldToCellX(a.X), WorldToCellZ(a.Z));
 
+            int w = Width;
+            int h = Height;
+            byte[] sf = StaticFlags;
+            int acx = WorldToCellX(a.X);
+            int acz = WorldToCellZ(a.Z);
+            if ((sf[acz * w + acx] & FlagBlockSight) != 0) return false;
+            int bcx = WorldToCellX(b.X);
+            int bcz = WorldToCellZ(b.Z);
+            if ((sf[bcz * w + bcx] & FlagBlockSight) != 0) return false;
+
             int steps = Math.Max(1, (dist * 2).ToIntFloor() + 1);
-            for (int s = 0; s <= steps; s++)
+            if (cellSizeShift >= 0)
+            {
+                long ox = OriginX.Raw;
+                long oz = OriginZ.Raw;
+                int shift = cellSizeShift;
+                int w1 = w - 1;
+                int h1 = h - 1;
+                long ax = a.X.Raw;
+                long az = a.Z.Raw;
+                long dxRaw = diff.X.Raw;
+                long dzRaw = diff.Z.Raw;
+                for (int s = 1; s < steps; s++)
+                {
+                    long px = ax + (dxRaw * s) / steps;
+                    long pz = az + (dzRaw * s) / steps;
+                    long rx = px - ox;
+                    int cx = rx <= 0 ? 0 : (int)(rx >> shift);
+                    if (cx > w1) cx = w1;
+                    long rz = pz - oz;
+                    int cz = rz <= 0 ? 0 : (int)(rz >> shift);
+                    if (cz > h1) cz = h1;
+                    if ((sf[cz * w + cx] & FlagBlockSight) != 0)
+                        return false;
+                }
+                return true;
+            }
+
+            for (int s = 1; s < steps; s++)
             {
                 Fix32 px = a.X + Fix32.FromRaw((int)(((long)diff.X.Raw * s) / steps));
                 Fix32 pz = a.Z + Fix32.FromRaw((int)(((long)diff.Z.Raw * s) / steps));
-                if (BlocksSight(WorldToCellX(px), WorldToCellZ(pz)))
+                if ((sf[WorldToCellZ(pz) * w + WorldToCellX(px)] & FlagBlockSight) != 0)
                     return false;
             }
             return true;

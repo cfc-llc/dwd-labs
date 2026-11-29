@@ -51,6 +51,8 @@ public class Stage9CBenchmark : MonoBehaviour
             int ticks = Math.Max(20, int.TryParse(Stage9BBenchmark.GetArg(args, "--ticks", "200"), out int tk) ? tk : 200);
             int warmupTicks = Math.Max(5, int.TryParse(Stage9BBenchmark.GetArg(args, "--warmup", "30"), out int wt) ? wt : 30);
             double stopMs = double.TryParse(Stage9BBenchmark.GetArg(args, "--stop-ms", "65"), NumberStyles.Float, CultureInfo.InvariantCulture, out double sm) ? sm : 65.0;
+            int squadSize = int.TryParse(Stage9BBenchmark.GetArg(args, "--squad-size", "0"), out int ss) ? Math.Max(0, ss) : 0;
+            bool singleThread = Stage9BBenchmark.HasArg(args, "--single-thread");
             string outJson = Stage9BBenchmark.GetArg(args, "--out", Path.Combine(Environment.CurrentDirectory, $"bench9c_sim_{mode}.json"));
 
             string gridPath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "stage8f_map_grid.bytes");
@@ -67,7 +69,8 @@ public class Stage9CBenchmark : MonoBehaviour
                 var grid = Stage9BBenchmark.CloneGrid(baseGrid);
                 var cfg = SimConfig.CreateDefault();
                 cfg.AllowTankWading = true;
-                var world = new SimWorld(grid, cfg, 0x9C9C0001u ^ (uint)n, maxTanks: n + 16, maxProjectiles: Math.Max(1024, n));
+                cfg.EnableParallel = !singleThread;
+                var world = new SimWorld(grid, cfg, 0x9C9C0001u ^ (uint)n, maxTanks: n + 16, maxProjectiles: Math.Max(2048, n));
 
                 int tanksN, infN;
                 if (mode == "tank")
@@ -89,6 +92,8 @@ public class Stage9CBenchmark : MonoBehaviour
                 SpawnBench9CArmies(world, grid, tanksN, infN);
                 if (world.TankCount < Math.Max(2, n / 2))
                     throw new Exception($"[Stage9C-Sim/{mode}] Spawned only {world.TankCount}/{n} units!");
+                if (squadSize > 1 && infN > 0)
+                    world.FormInfantrySquads(squadSize);
                 IssueBench9CBattleOrders(world, world.TankCount);
 
                 for (int w = 0; w < warmupTicks; w++)
@@ -131,12 +136,12 @@ public class Stage9CBenchmark : MonoBehaviour
                 int wrecks = world.TankCount - (blueAlive + redAlive);
 
                 rows.Add(string.Format(CultureInfo.InvariantCulture,
-                    "{{\"units\":{0},\"tanks\":{1},\"infantry\":{2},\"ticks\":{3},\"avg_sim_ms\":{4:0.000},\"p95_sim_ms\":{5:0.000},\"p99_sim_ms\":{6:0.000},\"max_sim_ms\":{7:0.000},\"effective_hz\":{8:0.0},\"within_20hz_avg\":{9},\"within_20hz_p99\":{10},\"fired\":{11},\"blue_alive\":{12},\"red_alive\":{13},\"wrecks\":{14},\"final_hash\":\"{15:X16}\"}}",
+                    "{{\"units\":{0},\"tanks\":{1},\"infantry\":{2},\"ticks\":{3},\"avg_sim_ms\":{4:0.000},\"p95_sim_ms\":{5:0.000},\"p99_sim_ms\":{6:0.000},\"max_sim_ms\":{7:0.000},\"effective_hz\":{8:0.0},\"within_20hz_avg\":{9},\"within_20hz_p99\":{10},\"fired\":{11},\"blue_alive\":{12},\"red_alive\":{13},\"wrecks\":{14},\"final_hash\":\"{15:X16}\",\"squads\":{16},\"parallel\":{17}}}",
                     n, tanksN, infN, ticks, avgMs, p95Ms, p99Ms, maxSingle, effHz,
                     okAvg ? "true" : "false", okP99 ? "true" : "false",
-                    firedCount, blueAlive, redAlive, wrecks, world.LastStateHash));
+                    firedCount, blueAlive, redAlive, wrecks, world.LastStateHash, world.SquadCount, !singleThread ? "true" : "false"));
 
-                Debug.Log($"[Stage9C-Sim/{mode}] units={n} (T={tanksN},I={infN}) avg={avgMs:0.000}ms p99={p99Ms:0.000}ms hz={effHz:0.0} fired={firedCount} hash={world.LastStateHash:X16}");
+                Debug.Log($"[Stage9C-Sim/{mode}] units={n} (T={tanksN},I={infN},sq={world.SquadCount},mt={!singleThread}) avg={avgMs:0.000}ms p99={p99Ms:0.000}ms hz={effHz:0.0} fired={firedCount} hash={world.LastStateHash:X16}");
 
                 if (avgMs > stopMs)
                 {
@@ -212,6 +217,8 @@ public class Stage9CBenchmark : MonoBehaviour
         int realLightsCount = int.TryParse(Stage9BBenchmark.GetArg(args, "--real-lights", realLightsDefault.ToString()), out int rlc) ? Math.Max(0, rlc) : realLightsDefault;
         bool simFreeze = Stage9BBenchmark.HasArg(args, "--sim-freeze");
         bool captureShots = Stage9BBenchmark.HasArg(args, "--capture-shots");
+        int squadSize = int.TryParse(Stage9BBenchmark.GetArg(args, "--squad-size", "0"), out int ss) ? Math.Max(0, ss) : 0;
+        bool singleThread = Stage9BBenchmark.HasArg(args, "--single-thread");
         bool wantCity = sceneMode == "city" || sceneMode == "both";
         bool wantForest = sceneMode == "forest" || sceneMode == "both";
         bool wantScgi = scgiArg == "on" || (scgiArg == "auto" && quality == "high");
@@ -263,8 +270,11 @@ public class Stage9CBenchmark : MonoBehaviour
         int totalUnits = tankCount + infCount;
         var cfg = SimConfig.CreateDefault();
         cfg.AllowTankWading = true;
-        var world = new SimWorld(grid, cfg, 0x9C000001u ^ (uint)totalUnits, maxTanks: totalUnits + 16, maxProjectiles: Math.Max(1024, totalUnits));
+        cfg.EnableParallel = !singleThread;
+        var world = new SimWorld(grid, cfg, 0x9C000001u ^ (uint)totalUnits, maxTanks: totalUnits + 16, maxProjectiles: Math.Max(2048, totalUnits));
         SpawnBench9CArmies(world, grid, tankCount, infCount);
+        if (squadSize > 1 && infCount > 0)
+            world.FormInfantrySquads(squadSize);
         IssueBench9CBattleOrders(world, world.TankCount);
 
         var camCtrl = bootstrap != null ? bootstrap.cameraController : FindFirstObjectByType<Stage9ACameraController>();
@@ -331,9 +341,25 @@ public class Stage9CBenchmark : MonoBehaviour
             for (int p = 0; p < halfPool; p++)
             {
                 hybridBluePool[p] = infSquads.CreateSoldierVisual(10000 + p, UnitKind.Rifleman, Team.Blue, skinnedHolder.transform);
-                if (hybridBluePool[p]?.Root != null) hybridBluePool[p].Root.SetActive(false);
+                if (hybridBluePool[p]?.Root != null)
+                {
+                    if (quality == "low")
+                    {
+                        foreach (var r in hybridBluePool[p].Root.GetComponentsInChildren<Renderer>(true))
+                            if (r != hybridBluePool[p].ContactShadowRenderer) r.shadowCastingMode = ShadowCastingMode.Off;
+                    }
+                    hybridBluePool[p].Root.SetActive(false);
+                }
                 hybridRedPool[p] = infSquads.CreateSoldierVisual(20000 + p, UnitKind.Rifleman, Team.Red, skinnedHolder.transform);
-                if (hybridRedPool[p]?.Root != null) hybridRedPool[p].Root.SetActive(false);
+                if (hybridRedPool[p]?.Root != null)
+                {
+                    if (quality == "low")
+                    {
+                        foreach (var r in hybridRedPool[p].Root.GetComponentsInChildren<Renderer>(true))
+                            if (r != hybridRedPool[p].ContactShadowRenderer) r.shadowCastingMode = ShadowCastingMode.Off;
+                    }
+                    hybridRedPool[p].Root.SetActive(false);
+                }
             }
         }
 
