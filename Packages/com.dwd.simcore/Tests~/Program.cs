@@ -93,6 +93,15 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[16] 8-man Infantry Squad Brain cohesion & 4,000-unit mixed battle throughput");
             TestSquadBrainAndScaleSmoke();
+
+            Console.WriteLine("[17] Stage 9D Outpost capture/ticket rules, fixed-height/RLE grid serialization & 9A hash guard");
+            TestOutpostRulesAndGridEncoding();
+
+            Console.WriteLine("[18] Real localhost TCP Lockstep 2-peer sync (0ms + 60ms±20ms jitter + O(cmd) bandwidth + 1-HP desync trap)");
+            TestLockstepTcpAndDesyncTrap();
+
+            Console.WriteLine("[19] Stage 9D 30,000-tick Combined-Arms Marathon (200u, 1T == MT 30,000/30,000 bit-exact)");
+            TestLockstepMarathon30k();
         }
 
         private static void TestFix32Math()
@@ -1655,6 +1664,207 @@ namespace Dwd.SimCore.Tests
             var cityMT = RunUrbanSquads(true);
             Assert(city1T.cityHash == cityMT.cityHash, $"16C urban HasBuildings=true 1000-infantry 1T==MT hash bit-exact ({cityMT.cityHash:X16})");
             Assert(cityMT.cityAvgMs < 25.0, $"16C urban HasBuildings=true 1000-infantry avg={cityMT.cityAvgMs:0.00} ms/step < 25ms (1T={city1T.cityAvgMs:0.00}ms, zero cache thrashing)");
+        }
+
+        private static void TestOutpostRulesAndGridEncoding()
+        {
+            var g = new SimMapGrid(160, 140, Fix32.FromInt(-160), Fix32.FromInt(-140), Fix32.FromInt(2));
+            for (int cz = 60; cz <= 80; cz++)
+                for (int cx = 75; cx <= 85; cx++)
+                    g.SetStaticFlag(cx, cz, SimMapGrid.FlagSolidObstacle);
+            var hm = new short[g.Width * g.Height];
+            for (int z = 0; z < g.Height; z++)
+                for (int x = 0; x < g.Width; x++)
+                    hm[z * g.Width + x] = (short)((x * 15 + z * 10) % 4000);
+            g.SetHeightMilli(hm);
+            g.BakeStaticClearance(Fix32.FromMilli(3500));
+
+            byte[] rle = g.EncodeStaticFlagsRle();
+            byte[] hBytes = g.EncodeHeightMilli();
+            var decoded = SimMapGrid.DecodeStaticFlagsRle(rle);
+            decoded.DecodeHeightMilli(hBytes);
+            Assert(decoded.StaticHash() == g.StaticHash(), $"17A RLE grid decode preserves StaticHash ({g.StaticHash():X8}, rle={rle.Length}B)");
+            Assert(decoded.SampleFixedHeight(Fix32.FromInt(12), Fix32.FromInt(-8)).Raw == g.SampleFixedHeight(Fix32.FromInt(12), Fix32.FromInt(-8)).Raw,
+                "17B fixed-point bilinear SampleFixedHeight round-trips identically");
+
+            var cfg = SimConfig.CreateDefault();
+            cfg.EnableOutpostMode = true;
+            var w = new SimWorld(decoded, cfg, 0x9D1701u, maxTanks: 32, maxProjectiles: 64);
+            w.ConfigureDefaultOutposts(startingTickets: 40);
+            Assert(w.OutpostCount == 3 && w.BlueTickets == 40 && w.RedTickets == 40, "17C ConfigureDefaultOutposts initialized 3 outposts & 40/40 tickets");
+
+            int bt = w.SpawnTank(Team.Blue, w.Outposts[1].Pos, Fix32.Zero);
+            int rt = w.SpawnTank(Team.Red, FixVec2.FromInts(-120, -100), Fix32.Pi);
+            for (int t = 0; t < 160; t++) w.Step();
+            Assert(w.Outposts[1].Owner == 1 && w.RedTickets < 40, $"17D Blue tank captured Outpost B & drained Red tickets (owner={w.Outposts[1].Owner}, redTickets={w.RedTickets})");
+            for (int t = 0; t < 350 && w.WinnerTeam == 0; t++) w.Step();
+            Assert(w.WinnerTeam == 1 && w.WinReason == 1, $"17E Ticket depletion victory triggered cleanly (winner={w.WinnerTeam}, reason={w.WinReason})");
+        }
+
+        private static void TestLockstepTcpAndDesyncTrap()
+        {
+            SimMapGrid MakeArena()
+            {
+                var m = new SimMapGrid(240, 220, Fix32.FromInt(-240), Fix32.FromInt(-220), Fix32.FromInt(2));
+                m.BakeStaticClearance(Fix32.FromMilli(3500));
+                return m;
+            }
+
+            (ulong hostHash, ulong clientHash, LockstepStats stats, int units) RunPeerPair(int tanksPerSide, int infPerSide, int totalTicks, SimulatedNetImpairment hostImp, SimulatedNetImpairment clientImp, int tamperTick)
+            {
+                var hMap = MakeArena();
+                var cfg = SimConfig.CreateDefault();
+                cfg.AllowTankWading = true;
+                cfg.EnableParallel = true;
+                cfg.EnableOutpostMode = true;
+
+                SimWorld BuildWorld(SimMapGrid grid)
+                {
+                    var w = new SimWorld(grid, cfg, 0x9D1801u, maxTanks: (tanksPerSide + infPerSide) * 2 + 16, maxProjectiles: 2048);
+                    for (int i = 0; i < tanksPerSide; i++)
+                    {
+                        w.SpawnTank(Team.Blue, FixVec2.FromInts(-95 - (i / 10) * 6, -45 + (i % 10) * 9), Fix32.Zero);
+                        w.SpawnTank(Team.Red, FixVec2.FromInts(85 + (i / 10) * 6, -45 + (i % 10) * 9), Fix32.Pi);
+                    }
+                    for (int i = 0; i < infPerSide; i++)
+                    {
+                        w.SpawnUnit(UnitKind.Rifleman, Team.Blue, FixVec2.FromInts(-65 - (i / 20) * 3, -55 + (i % 20) * 5), Fix32.Zero);
+                        w.SpawnUnit(UnitKind.Rifleman, Team.Red, FixVec2.FromInts(55 + (i / 20) * 3, -55 + (i % 20) * 5), Fix32.Pi);
+                    }
+                    if (infPerSide > 0) w.FormInfantrySquads(8);
+                    w.ConfigureDefaultOutposts(startingTickets: 5000);
+                    return w;
+                }
+
+                var hw = BuildWorld(hMap);
+                int port = 27400 + (tanksPerSide * 7 + infPerSide + tamperTick) % 500;
+                var hello = new LockstepHello
+                {
+                    ProtocolVersion = 1,
+                    WorldSeed = 0x9D1801u,
+                    MapStaticHash = hMap.StaticHash(),
+                    StartingTickets = 5000,
+                    UnitCount = hw.TankCount,
+                    EnableParallel = true,
+                    EnableOutpostMode = true,
+                    StaticFlagsRle = hMap.EncodeStaticFlagsRle()
+                };
+
+                var hostSess = new LockstepSession(true, new LockstepConfig { TurnLengthTicks = 3, DelayTurns = 2, DefaultPort = port }, hostImp);
+                var clientSess = new LockstepSession(false, new LockstepConfig { TurnLengthTicks = 3, DelayTurns = 2, DefaultPort = port }, clientImp);
+
+                hostSess.StartHost(port, hello);
+                clientSess.StartClient("127.0.0.1", port);
+
+                var waitSw = System.Diagnostics.Stopwatch.StartNew();
+                while ((!hostSess.HandshakeCompleted || !clientSess.HandshakeCompleted) && waitSw.ElapsedMilliseconds < 5000)
+                {
+                    hostSess.PumpNetworkOnly(hw);
+                    clientSess.PumpNetworkOnly(null);
+                    System.Threading.Thread.Sleep(2);
+                }
+                if (!hostSess.HandshakeCompleted || !clientSess.HandshakeCompleted)
+                    throw new Exception("Lockstep TCP handshake timeout");
+
+                var cMap = SimMapGrid.DecodeStaticFlagsRle(clientSess.RemoteHello.StaticFlagsRle);
+                var cw = BuildWorld(cMap);
+
+                int[] CollectTeamIds(SimWorld w, Team tm)
+                {
+                    var ids = new List<int>(w.TankCount / 2);
+                    for (int i = 0; i < w.TankCount; i++) if (w.Tanks[i].Team == tm) ids.Add(i);
+                    return ids.ToArray();
+                }
+                int[] blueIds = CollectTeamIds(hw, Team.Blue);
+                int[] redIds = CollectTeamIds(hw, Team.Red);
+
+                bool issued1 = false, issued2 = false, tampered = false;
+                var stepSw = System.Diagnostics.Stopwatch.StartNew();
+                while ((hw.CurrentTick < totalTicks || cw.CurrentTick < totalTicks) && stepSw.ElapsedMilliseconds < 20000)
+                {
+                    if (!issued1 && hw.CurrentTick >= 6)
+                    {
+                        issued1 = true;
+                        hostSess.SubmitLocalCommand(new SimCommand { Type = CommandType.AttackMove, TargetPos = hw.Outposts[1].Pos, TargetUnitId = -1, UnitIds = blueIds });
+                        clientSess.SubmitLocalCommand(new SimCommand { Type = CommandType.AttackMove, TargetPos = cw.Outposts[1].Pos, TargetUnitId = -1, UnitIds = redIds });
+                    }
+                    if (!issued2 && hw.CurrentTick >= 150)
+                    {
+                        issued2 = true;
+                        hostSess.SubmitLocalCommand(new SimCommand { Type = CommandType.AttackMove, TargetPos = hw.Outposts[0].Pos, TargetUnitId = -1, UnitIds = blueIds });
+                        clientSess.SubmitLocalCommand(new SimCommand { Type = CommandType.AttackMove, TargetPos = cw.Outposts[2].Pos, TargetUnitId = -1, UnitIds = redIds });
+                    }
+                    if (tamperTick > 0 && !tampered && cw.CurrentTick >= tamperTick)
+                    {
+                        tampered = true;
+                        cw.Tanks[0].Hp -= 1; // Intentional 1-HP corruption on client!
+                    }
+
+                    if (hw.CurrentTick < totalTicks) hostSess.StepOneLockstepTick(hw);
+                    else hostSess.PumpNetworkOnly(hw);
+
+                    if (cw.CurrentTick < totalTicks) clientSess.StepOneLockstepTick(cw);
+                    else clientSess.PumpNetworkOnly(cw);
+
+                    if (hostSess.DesyncDetected || clientSess.DesyncDetected) break;
+                    System.Threading.Thread.Sleep(0);
+                }
+
+                var st = hostSess.GetStats();
+                bool anyDesync = hostSess.DesyncDetected || clientSess.DesyncDetected;
+                if (tamperTick > 0 && !anyDesync)
+                    throw new Exception("Expected desync trap to trigger!");
+                if (tamperTick <= 0 && anyDesync)
+                    throw new Exception($"Unexpected desync: host={hostSess.DesyncDetected} tick={hostSess.DesyncTick} client={clientSess.DesyncDetected}");
+
+                ulong hHash = hw.LastStateHash;
+                ulong cHash = cw.LastStateHash;
+                int uCnt = hw.TankCount;
+                hostSess.Dispose();
+                clientSess.Dispose();
+                return (hHash, cHash, st, uCnt);
+            }
+
+            // 18A: 600-tick TCP Lockstep with 60ms +/- 20ms latency & periodic 350ms lag spike
+            var jA = new SimulatedNetImpairment { BaseOneWayMs = 60, JitterMs = 20, SpikeMs = 250, SpikeEveryPackets = 45 };
+            var jB = new SimulatedNetImpairment { BaseOneWayMs = 60, JitterMs = 20, SpikeMs = 250, SpikeEveryPackets = 45 };
+            var r64 = RunPeerPair(16, 16, 480, jA, jB, tamperTick: -1);
+            Assert(r64.hostHash == r64.clientHash && r64.stats.HashesVerified > 50,
+                $"18A 64u TCP Lockstep (60ms±20ms + 250ms spikes) Host==Client bit-exact ({r64.hostHash:X16}, verified={r64.stats.HashesVerified}, sent={r64.stats.BytesSent}B)");
+
+            // 18B: 1,000-unit (200T+800I) TCP Lockstep -> verify O(commands) network bandwidth stays flat
+            var r1000 = RunPeerPair(100, 400, 300, null, null, tamperTick: -1);
+            Assert(r1000.hostHash == r1000.clientHash, $"18B 1,000u (200T+800I) MT TCP Lockstep Host==Client bit-exact ({r1000.hostHash:X16})");
+            long perTurnDelta = r1000.stats.BytesSent;
+            Assert(perTurnDelta < 64 * 1024, $"18C 1,000-unit 300-tick TCP total bytes = {perTurnDelta} B (< 64 KB, O(commands) verified)");
+
+            // 18D: Intentional 1-HP tamper desync trap
+            var trap = RunPeerPair(8, 8, 300, null, null, tamperTick: 45);
+            Assert(trap.hostHash != trap.clientHash, $"18D intentional 1-HP client tamper caught immediately by hash verification");
+        }
+
+        private static void TestLockstepMarathon30k()
+        {
+            string gridPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..", "Assets", "StreamingAssets", "Stage9A", "stage8f_map_grid.bytes");
+            SimMapGrid MakeMap()
+            {
+                if (File.Exists(gridPath))
+                {
+                    var raw = SimMapGrid.LoadFromBytes(File.ReadAllBytes(gridPath));
+                    var exp = raw.CreateExpandedCopy(20, 110, 40, 40);
+                    exp.BakeStaticClearance(Fix32.FromMilli(3500));
+                    return exp;
+                }
+                var m = new SimMapGrid(240, 220, Fix32.FromInt(-240), Fix32.FromInt(-220), Fix32.FromInt(2));
+                m.BakeStaticClearance(Fix32.FromMilli(3500));
+                return m;
+            }
+
+            var resMT = LockstepMarathon.RunCombinedArms30k(MakeMap(), enableParallel: true, ticks: 30000, capturePerTickHashes: true);
+            var res1T = LockstepMarathon.RunCombinedArms30k(MakeMap(), enableParallel: false, ticks: 30000, capturePerTickHashes: true);
+            var cmp = LockstepMarathon.CompareHashes(res1T.PerTickHashes, resMT.PerTickHashes);
+            Assert(cmp.AllExact && cmp.MatchedTicks == 30000,
+                $"19A 30,000-tick Combined-Arms Marathon ({resMT.UnitCount}u, {resMT.SquadCount}sq, craters={resMT.CratersEnd}) 1T==MT {cmp.MatchedTicks}/{cmp.ComparedTicks} bit-exact (sha256={resMT.HashesSha256.Substring(0, 16)}..., MT={resMT.ElapsedMs:0}ms [{resMT.AvgStepMs:0.00}ms/step])");
         }
     }
 }

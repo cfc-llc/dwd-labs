@@ -30,6 +30,14 @@ namespace Dwd.SimCore
         public SimCrater[] Craters { get; private set; }
         public int CraterCount { get; private set; }
 
+        public const int MaxOutposts = 8;
+        public OutpostState[] Outposts { get; private set; }
+        public int OutpostCount { get; private set; }
+        public int BlueTickets { get; private set; }
+        public int RedTickets { get; private set; }
+        public byte WinnerTeam { get; private set; }  // 0=None, 1=Blue, 2=Red
+        public byte WinReason { get; private set; }   // 0=None, 1=Tickets, 2=Annihilation
+
         public struct CoverObstacle
         {
             public FixVec2 Pos;
@@ -120,6 +128,13 @@ namespace Dwd.SimCore
 
             Craters = new SimCrater[MaxCraters];
             CraterCount = 0;
+
+            Outposts = new OutpostState[MaxOutposts];
+            OutpostCount = 0;
+            BlueTickets = 500;
+            RedTickets = 500;
+            WinnerTeam = 0;
+            WinReason = 0;
 
             LastStateHash = ComputeStateHash();
         }
@@ -485,6 +500,18 @@ namespace Dwd.SimCore
         {
             if (cmd.ExecuteTick <= CurrentTick)
                 cmd.ExecuteTick = CurrentTick + Config.CommandDelayTicks;
+            EnqueueCommandInternal(cmd);
+        }
+
+        public void EnqueueLockedCommand(SimCommand cmd)
+        {
+            if (cmd.ExecuteTick < CurrentTick)
+                cmd.ExecuteTick = CurrentTick;
+            EnqueueCommandInternal(cmd);
+        }
+
+        private void EnqueueCommandInternal(SimCommand cmd)
+        {
             cmd.Seq = nextCommandSeq++;
 
             if (cmd.UnitIds != null && cmd.UnitIds.Length > 1)
@@ -559,6 +586,9 @@ namespace Dwd.SimCore
             UpdateProjectiles();
 
             CurrentTick++;
+
+            if (Config.EnableOutpostMode && OutpostCount > 0 && WinnerTeam == 0)
+                StepOutposts();
 
             for (int i = 0; i < TankCount; i++)
                 CaptureSnapshot(i, ref CurrTankSnapshots[i]);
@@ -3993,6 +4023,24 @@ namespace Dwd.SimCore
                     h = Fnv(h, (uint)Craters[i].Pos.Z.Raw);
                     h = Fnv(h, (uint)Craters[i].Radius.Raw);
                     h = Fnv(h, (uint)Craters[i].Depth.Raw);
+                }
+            }
+
+            if (Config.EnableOutpostMode)
+            {
+                h = Fnv(h, (uint)BlueTickets);
+                h = Fnv(h, (uint)RedTickets);
+                h = Fnv(h, WinnerTeam);
+                h = Fnv(h, WinReason);
+                h = Fnv(h, (uint)OutpostCount);
+                for (int i = 0; i < OutpostCount; i++)
+                {
+                    ref readonly OutpostState op = ref Outposts[i];
+                    h = Fnv(h, (uint)op.Pos.X.Raw);
+                    h = Fnv(h, (uint)op.Pos.Z.Raw);
+                    h = Fnv(h, op.Owner);
+                    h = Fnv(h, (uint)op.CaptureProgress);
+                    h = Fnv(h, op.Contested);
                 }
             }
 

@@ -70,6 +70,16 @@ namespace Dwd.SimCore
         public int CreatedTick;
     }
 
+    public struct OutpostState
+    {
+        public int Id;
+        public FixVec2 Pos;
+        public Fix32 CaptureRadius;
+        public byte Owner;          // 0=Neutral, 1=Blue, 2=Red
+        public int CaptureProgress; // -100 (Red) .. 0 (Neutral) .. +100 (Blue)
+        public byte Contested;      // 1 when both teams inside CaptureRadius
+    }
+
     public struct SimConfig
     {
         public int TickRate;
@@ -96,6 +106,7 @@ namespace Dwd.SimCore
         public Fix32 ArrivalRadius;
         public bool AllowTankWading;
         public bool EnableParallel;
+        public bool EnableOutpostMode;
 
         public static SimConfig CreateDefault()
         {

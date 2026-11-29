@@ -67,6 +67,14 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                 bench9c.StartFromArgs(args);
                 return;
             }
+            if (string.Equals(args[i], "--bench9d-marathon", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench9d-lan-auto", StringComparison.OrdinalIgnoreCase))
+            {
+                var ctrl9d = GetComponent<Stage9DLockstepController>() ?? gameObject.AddComponent<Stage9DLockstepController>();
+                ctrl9d.bootstrap = bootstrap;
+                ctrl9d.StartFromArgs(args);
+                return;
+            }
         }
     }
 

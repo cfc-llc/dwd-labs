@@ -316,12 +316,252 @@ namespace Dwd.SimCore
 
             CurrentTick++;
 
+            if (Config.EnableOutpostMode && OutpostCount > 0 && WinnerTeam == 0)
+                StepOutposts();
+
             for (int i = 0; i < BikeCount; i++)
                 CaptureBikeSnapshot(i, ref CurrBikeSnapshots[i]);
             for (int i = 0; i < Projectiles.Length; i++)
                 CaptureProjectileSnapshot(i, ref CurrProjectileSnapshots[i]);
 
             LastStateHash = ComputeStateHash();
+        }
+
+        public void ConfigureDefaultOutposts(int startingTickets = 500)
+        {
+            FixVec2 SnapWalkable(int x, int z)
+            {
+                int cx = Map.WorldToCellX(Fix32.FromInt(x));
+                int cz = Map.WorldToCellZ(Fix32.FromInt(z));
+                if (Map.IsBlocked(cx, cz) && Map.FindNearestWalkableCell(cx, cz, 24, false, out int nx, out int nz))
+                    return Map.CellCenterWorld(nx, nz);
+                return FixVec2.FromInts(x, z);
+            }
+
+            Outposts[0] = new OutpostState
+            {
+                Id = 0,
+                Pos = SnapWalkable(10, 62),
+                CaptureRadius = Fix32.FromInt(18),
+                Owner = 0,
+                CaptureProgress = 0,
+                Contested = 0
+            };
+            Outposts[1] = new OutpostState
+            {
+                Id = 1,
+                Pos = SnapWalkable(58, -10),
+                CaptureRadius = Fix32.FromInt(18),
+                Owner = 0,
+                CaptureProgress = 0,
+                Contested = 0
+            };
+            Outposts[2] = new OutpostState
+            {
+                Id = 2,
+                Pos = SnapWalkable(6, -66),
+                CaptureRadius = Fix32.FromInt(18),
+                Owner = 0,
+                CaptureProgress = 0,
+                Contested = 0
+            };
+            OutpostCount = 3;
+            BlueTickets = startingTickets;
+            RedTickets = startingTickets;
+            WinnerTeam = 0;
+            WinReason = 0;
+            LastStateHash = ComputeStateHash();
+        }
+
+        private void StepOutposts()
+        {
+            int blueOwned = 0;
+            int redOwned = 0;
+
+            for (int o = 0; o < OutpostCount; o++)
+            {
+                ref OutpostState op = ref Outposts[o];
+                long rSq = (long)op.CaptureRadius.Raw * op.CaptureRadius.Raw;
+                long ox = op.Pos.X.Raw;
+                long oz = op.Pos.Z.Raw;
+
+                int blueWeight = 0;
+                int redWeight = 0;
+                for (int i = 0; i < TankCount; i++)
+                {
+                    ref readonly TankState t = ref Tanks[i];
+                    if (t.Alive == 0 || t.Kind == UnitKind.Drone) continue;
+                    long dx = t.Pos.X.Raw - ox;
+                    long dz = t.Pos.Z.Raw - oz;
+                    if (dx * dx + dz * dz > rSq) continue;
+                    int w = t.Kind == UnitKind.Tank ? 3 : 1;
+                    if (t.Team == Team.Blue) blueWeight += w;
+                    else redWeight += w;
+                }
+
+                if (blueWeight > 0 && redWeight > 0)
+                {
+                    op.Contested = 1;
+                }
+                else
+                {
+                    op.Contested = 0;
+                    int delta = 0;
+                    if (blueWeight > 0)
+                        delta = Math.Min(4, 1 + (blueWeight - 1) / 3);
+                    else if (redWeight > 0)
+                        delta = -Math.Min(4, 1 + (redWeight - 1) / 3);
+
+                    if (delta != 0)
+                    {
+                        int np = op.CaptureProgress + delta;
+                        if (np > 100) np = 100;
+                        if (np < -100) np = -100;
+                        op.CaptureProgress = np;
+
+                        if (np == 100) op.Owner = 1;
+                        else if (np == -100) op.Owner = 2;
+                        else if ((op.Owner == 1 && np <= 0) || (op.Owner == 2 && np >= 0))
+                            op.Owner = 0;
+                    }
+                }
+
+                if (op.Owner == 1) blueOwned++;
+                else if (op.Owner == 2) redOwned++;
+            }
+
+            if ((CurrentTick % 20) == 0)
+            {
+                if (blueOwned > 0) RedTickets = Math.Max(0, RedTickets - blueOwned * 2);
+                if (redOwned > 0) BlueTickets = Math.Max(0, BlueTickets - redOwned * 2);
+            }
+
+            int blueAlive = CountAlive(Team.Blue);
+            int redAlive = CountAlive(Team.Red);
+            if (BlueTickets <= 0 && RedTickets <= 0)
+            {
+                WinnerTeam = (byte)(blueAlive >= redAlive ? 1 : 2);
+                WinReason = 1;
+            }
+            else if (RedTickets <= 0)
+            {
+                WinnerTeam = 1;
+                WinReason = 1;
+            }
+            else if (BlueTickets <= 0)
+            {
+                WinnerTeam = 2;
+                WinReason = 1;
+            }
+            else if (TankCount > 0 && CurrentTick > 10)
+            {
+                if (redAlive == 0 && blueAlive > 0) { WinnerTeam = 1; WinReason = 2; }
+                else if (blueAlive == 0 && redAlive > 0) { WinnerTeam = 2; WinReason = 2; }
+            }
+        }
+
+        public int RespawnMarathonReinforcementWave(Team team, int targetAlive, FixVec2 spawnBase, Fix32 facing, int[] outRevivedIds)
+        {
+            int curAlive = CountAlive(team);
+            int need = targetAlive - curAlive;
+            if (need <= 0) return 0;
+
+            int revived = 0;
+            for (int i = 0; i < TankCount && revived < need; i++)
+            {
+                ref TankState t = ref Tanks[i];
+                if (t.Team != team || t.Alive != 0) continue;
+                int row = revived / 6;
+                int col = revived % 6;
+                FixVec2 off = FixVec2.FromInts(col * 6 - 15, (row - 2) * 6);
+                FixVec2 pos = spawnBase + off;
+                if (t.Kind != UnitKind.Drone)
+                {
+                    int cx = Map.WorldToCellX(pos.X);
+                    int cz = Map.WorldToCellZ(pos.Z);
+                    bool wade = t.Kind == UnitKind.Tank && Config.AllowTankWading;
+                    if (Map.IsBlocked(cx, cz, wade) && Map.FindNearestWalkableCell(cx, cz, 24, wade, out int wx, out int wz))
+                        pos = Map.CellCenterWorld(wx, wz);
+                }
+
+                Fix32 normAng = Fix32.NormalizeAngle(facing);
+                t.Alive = 1;
+                t.Pos = pos;
+                t.Vel = FixVec2.Zero;
+                t.HullAngle = normAng;
+                t.HullAngVel = Fix32.Zero;
+                t.TurretAngle = normAng;
+                t.Hp = t.MaxHp;
+                t.ReloadTicks = 0;
+                t.OrderType = OrderType.None;
+                t.OrderTargetPos = pos;
+                t.AssignedGoalPos = pos;
+                t.FlowGoalPos = pos;
+                t.TacticalAnchor = pos;
+                t.HasTacticalAnchor = 0;
+                t.TacticalRole = 0;
+                t.HomePos = pos;
+                t.OrderTargetId = -1;
+                t.LastAttackerId = -1;
+                t.Arrived = 1;
+                t.StuckTicks = 0;
+                t.LastProgressPos = pos;
+                t.ProgressCheckTicks = 0;
+                t.IsFiring = 0;
+                t.AimTargetPos = pos;
+                t.Cover = CoverKind.None;
+                t.IsProne = 0;
+                t.MountedBikeId = -1;
+                t.TargetBikeId = -1;
+                t.HasCoverGoal = 0;
+                t.CoverEvalCooldown = 0;
+                t.Altitude = t.Kind == UnitKind.Drone ? Fix32.FromInt(14) : Fix32.Zero;
+                t.VerticalVel = Fix32.Zero;
+                t.EvadeTicks = 0;
+                t.AoeDisperseTicks = 0;
+                t.CachedEnemyId = -1;
+                t.CachedEnemyAge = 0;
+
+                if (i < wallContactTicks.Length)
+                {
+                    wallContactTicks[i] = 0;
+                    prevStepDelta[i] = FixVec2.Zero;
+                    oscWindowAnchor[i] = pos;
+                    oscPathAccum[i] = Fix32.Zero;
+                    oscWindowTick[i] = 0;
+                    oscReversalCount[i] = 0;
+                    calmHoldTicks[i] = 0;
+                    bypassSide[i] = 0;
+                    bypassHoldTicks[i] = 0;
+                }
+                CaptureSnapshot(i, ref PrevTankSnapshots[i]);
+                CaptureSnapshot(i, ref CurrTankSnapshots[i]);
+                if (outRevivedIds != null && revived < outRevivedIds.Length)
+                    outRevivedIds[revived] = i;
+                revived++;
+            }
+            if (revived > 0)
+            {
+                LastStateHash = ComputeStateHash();
+            }
+            return revived;
+        }
+
+        public string DumpDesyncDiagnostic(int maxUnits = 24)
+        {
+            var sb = new System.Text.StringBuilder(2048);
+            sb.AppendFormat(System.Globalization.CultureInfo.InvariantCulture,
+                "Tick={0} Hash=0x{1:X16} Rng=0x{2:X8} Units={3} Blue={4} Red={5} Tickets={6}/{7}\n",
+                CurrentTick, LastStateHash, Rng.State, TankCount, CountAlive(Team.Blue), CountAlive(Team.Red), BlueTickets, RedTickets);
+            int limit = Math.Min(TankCount, Math.Max(1, maxUnits));
+            for (int i = 0; i < limit; i++)
+            {
+                ref readonly TankState t = ref Tanks[i];
+                sb.AppendFormat(System.Globalization.CultureInfo.InvariantCulture,
+                    "  U[{0}] {1}/{2} Alive={3} HP={4} Pos=({5},{6}) Vel=({7},{8}) Ord={9} Squad={10}\n",
+                    t.Id, t.Team, t.Kind, t.Alive, t.Hp, t.Pos.X.Raw, t.Pos.Z.Raw, t.Vel.X.Raw, t.Vel.Z.Raw, t.OrderType, t.SquadId);
+            }
+            return sb.ToString();
         }
 
         private void PrewarmFlowFieldsForMassTick()

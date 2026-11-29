@@ -85,6 +85,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public bool HasLastMoveOrder { get; private set; }
     public bool AutoBattleEnabled { get; private set; }
     public bool HeadlightsEnabled { get; private set; } = true;
+    public Team LocalPlayerTeam { get; set; } = Team.Blue;
+    public Stage9DLockstepController LockstepController { get; set; }
+    public bool IsLockstepActive => LockstepController != null && LockstepController.IsActive;
     int lastAutoBattleIssueTick = -100;
     byte[] cachedGridBytes;
     string cachedTapeJson;
@@ -93,6 +96,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     Rect GetResetButtonRect() => new Rect(Screen.width - 116f, 10f, 104f, 30f);
     Rect GetCityRebuildButtonRect() => new Rect(Screen.width - 252f, 46f, 128f, 28f);
     Rect GetCityDensityButtonRect() => new Rect(Screen.width - 116f, 46f, 104f, 28f);
+    Rect GetLanButtonRect() => new Rect(Screen.width - 252f, 78f, 240f, 28f);
 
     float simAccumulator;
     const float FixedSimDt = 0.05f; // 20 Hz
@@ -165,6 +169,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     void Awake()
     {
         activeInstance = this;
+        LockstepController = GetComponent<Stage9DLockstepController>() ?? gameObject.AddComponent<Stage9DLockstepController>();
+        LockstepController.bootstrap = this;
         IsAutomatedMode = HasAutomatedArgs();
         if (!IsAutomatedMode && !Application.isBatchMode)
         {
@@ -193,7 +199,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 string.Equals(args[i], "--bench9b", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench9b-sim", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench9c", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(args[i], "--bench9c-sim", StringComparison.OrdinalIgnoreCase))
+                string.Equals(args[i], "--bench9c-sim", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench9d-marathon", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench9d-lan-auto", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -215,13 +223,25 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             cameraController.cam.enabled = true;
         }
 
-        if (IsAutomatedMode)
+        if (IsAutomatedMode || HasLanCliArgs())
         {
-            // BenchmarkRunner drives initialization and replay/benchmark explicitly
+            // BenchmarkRunner or Stage9DLockstepController drives initialization
             return;
         }
 
         InitializeMatchFromStreamingAssets();
+    }
+
+    static bool HasLanCliArgs()
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "--lan-host", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--lan-join", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     public void InitializeMatchFromStreamingAssets()
@@ -336,6 +356,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
     public void ResetMatch()
     {
+        if (IsLockstepActive) return;
         AutoBattleEnabled = false;
         HasLastMoveOrder = false;
         lastAutoBattleIssueTick = -100;
@@ -345,6 +366,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
     public void RebuildCityRandom()
     {
+        if (IsLockstepActive) return;
         cityRandomNonce++;
         uint seed = (uint)(Environment.TickCount ^ Guid.NewGuid().GetHashCode() ^ (int)(cityRandomNonce * 2654435761u));
         if (seed == 0u) seed = 104729u;
@@ -459,7 +481,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         return GetLightsButtonRect().Contains(guiPt)
             || GetResetButtonRect().Contains(guiPt)
             || GetCityRebuildButtonRect().Contains(guiPt)
-            || GetCityDensityButtonRect().Contains(guiPt);
+            || GetCityDensityButtonRect().Contains(guiPt)
+            || GetLanButtonRect().Contains(guiPt)
+            || (LockstepController != null && LockstepController.IsPointerOverLanGui(guiPt));
     }
 
     public void InitializeFromGridAndUnits(SimMapGrid grid, CommandTape tape, bool includeInfantry = false, bool allowWading = false, bool includeDrones = false)
@@ -500,6 +524,21 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         var cfg = SimConfig.CreateDefault();
         cfg.AllowTankWading = allowWading;
         World = new SimWorld(MapGrid, cfg, seed);
+        populate?.Invoke(World);
+        CaptureArmyDeploymentZones();
+        ClearVisuals();
+        BuildAllTankVisuals();
+        IsInitialized = true;
+    }
+
+    public void InitializeLockstepWorld(SimMapGrid grid, SimConfig cfg, uint seed, int maxTanks, int maxProjectiles, Action<SimWorld> populate, Team localTeam)
+    {
+        LocalPlayerTeam = localTeam;
+        MapGrid = grid;
+        MapGrid.ClearDynamic();
+        cleanMapGridCells = (byte[])MapGrid.StaticFlags.Clone();
+        World = new SimWorld(MapGrid, cfg, seed, maxTanks, maxProjectiles);
+        World.GroundHeightSampler = MapGrid.SampleFixedHeight;
         populate?.Invoke(World);
         CaptureArmyDeploymentZones();
         ClearVisuals();
@@ -944,15 +983,17 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         Array.Sort(ids);
         LastMoveOrderPos = targetPos;
         HasLastMoveOrder = true;
-        World.EnqueueCommand(new SimCommand
+        var cmd = new SimCommand
         {
             ExecuteTick = World.CurrentTick + World.Config.CommandDelayTicks,
             Type = type,
-            Team = Team.Blue,
+            Team = LocalPlayerTeam,
             TargetPos = targetPos,
             TargetUnitId = -1,
             UnitIds = ids
-        });
+        };
+        if (IsLockstepActive) LockstepController.SubmitLocalCommand(cmd);
+        else World.EnqueueCommand(cmd);
     }
 
     public void IssueAttackCommand(int targetEnemyId)
@@ -961,15 +1002,17 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         var ids = new int[SelectedUnitIds.Count];
         SelectedUnitIds.CopyTo(ids);
         Array.Sort(ids);
-        World.EnqueueCommand(new SimCommand
+        var cmd = new SimCommand
         {
             ExecuteTick = World.CurrentTick + World.Config.CommandDelayTicks,
             Type = CommandType.AttackUnit,
-            Team = Team.Blue,
+            Team = LocalPlayerTeam,
             TargetPos = FixVec2.Zero,
             TargetUnitId = targetEnemyId,
             UnitIds = ids
-        });
+        };
+        if (IsLockstepActive) LockstepController.SubmitLocalCommand(cmd);
+        else World.EnqueueCommand(cmd);
     }
 
     public void IssueStopCommand()
@@ -978,19 +1021,22 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         var ids = new int[SelectedUnitIds.Count];
         SelectedUnitIds.CopyTo(ids);
         Array.Sort(ids);
-        World.EnqueueCommand(new SimCommand
+        var cmd = new SimCommand
         {
             ExecuteTick = World.CurrentTick + World.Config.CommandDelayTicks,
             Type = CommandType.Stop,
-            Team = Team.Blue,
+            Team = LocalPlayerTeam,
             TargetPos = FixVec2.Zero,
             TargetUnitId = -1,
             UnitIds = ids
-        });
+        };
+        if (IsLockstepActive) LockstepController.SubmitLocalCommand(cmd);
+        else World.EnqueueCommand(cmd);
     }
 
     public void ToggleAutoBattle()
     {
+        if (IsLockstepActive) return;
         AutoBattleEnabled = !AutoBattleEnabled;
         if (AutoBattleEnabled && World != null)
         {
@@ -1035,7 +1081,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         if (!additive) SelectedUnitIds.Clear();
         foreach (int id in ids)
         {
-            if (id >= 0 && id < World.TankCount && World.Tanks[id].Alive != 0 && World.Tanks[id].Team == Team.Blue)
+            if (id >= 0 && id < World.TankCount && World.Tanks[id].Alive != 0 && World.Tanks[id].Team == LocalPlayerTeam)
                 SelectedUnitIds.Add(id);
         }
         RefreshSelectionRings();
@@ -1102,6 +1148,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             }
         }
         if (!IsInitialized || IsAutomatedMode || World == null) return;
+        if (IsLockstepActive) return;
         if (AutoBattleEnabled && World.CurrentTick - lastAutoBattleIssueTick >= 20)
         {
             IssueAutoBattleForTeam(Team.Blue);
@@ -1140,6 +1187,22 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         SimStepSamplesMs.Add(ms);
 
         World.DrainEvents(eventBuffer);
+        ProcessDrainedEvents();
+    }
+
+    public void FlushExternalStepMetrics(double stepMs)
+    {
+        LastSimStepMs = (float)stepMs;
+        simMsAccum += stepMs;
+        simStepCount++;
+        AvgSimStepMs = simMsAccum / simStepCount;
+        SimStepSamplesMs.Add(stepMs);
+        World.DrainEvents(eventBuffer);
+        ProcessDrainedEvents();
+    }
+
+    void ProcessDrainedEvents()
+    {
         if (vfxController != null && eventBuffer.Count > 0)
         {
             for (int i = 0; i < eventBuffer.Count; i++)
@@ -1821,8 +1884,18 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             GUI.DrawTexture(cityDensityRect, whiteTex);
             GUI.color = Color.white;
             string densLabel = cityTargetCount > 0 ? $"建筑:{cityTargetCount}栋" : "街区:关";
-            if (GUI.Button(cityDensityRect, densLabel))
+            if (GUI.Button(cityDensityRect, densLabel) && !IsLockstepActive)
                 CycleCityDensity();
+
+            if (!IsLockstepActive && LockstepController != null)
+            {
+                Rect lanRect = GetLanButtonRect();
+                GUI.color = new Color(0.12f, 0.34f, 0.28f, 0.94f);
+                GUI.DrawTexture(lanRect, whiteTex);
+                GUI.color = Color.white;
+                if (GUI.Button(lanRect, "9D 双机联机前哨争夺 [N]"))
+                    LockstepController.ToggleLobby();
+            }
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.68f);
             GUI.DrawTexture(new Rect(12f, Screen.height - 34f, 1340f, 24f), whiteTex);

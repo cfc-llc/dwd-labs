@@ -78,6 +78,10 @@ public class Stage9AInputController : MonoBehaviour
         {
             bootstrap.ToggleAutoBattle();
         }
+        if (kb != null && kb.nKey.wasPressedThisFrame && bootstrap.LockstepController != null && !bootstrap.IsLockstepActive)
+        {
+            bootstrap.LockstepController.ToggleLobby();
+        }
         if (kb != null && kb.tKey.wasPressedThisFrame)
         {
             bootstrap.ToggleHeadlights();
@@ -178,7 +182,7 @@ public class Stage9AInputController : MonoBehaviour
             for (int i = 0; i < bootstrap.TankVisuals.Count; i++)
             {
                 var tv = bootstrap.TankVisuals[i];
-                if (tv.Team == Team.Blue && bootstrap.World.Tanks[tv.UnitId].Alive != 0 &&
+                if (tv.Team == bootstrap.LocalPlayerTeam && bootstrap.World.Tanks[tv.UnitId].Alive != 0 &&
                     (hit.collider == tv.PickCollider || hit.transform.IsChildOf(tv.Root.transform)))
                 {
                     pickedId = tv.UnitId;
@@ -194,7 +198,7 @@ public class Stage9AInputController : MonoBehaviour
             for (int i = 0; i < bootstrap.TankVisuals.Count; i++)
             {
                 var tv = bootstrap.TankVisuals[i];
-                if (tv.Team != Team.Blue || bootstrap.World.Tanks[tv.UnitId].Alive == 0) continue;
+                if (tv.Team != bootstrap.LocalPlayerTeam || bootstrap.World.Tanks[tv.UnitId].Alive == 0) continue;
                 Vector3 sp = cam.WorldToScreenPoint(tv.Root.transform.position + Vector3.up);
                 if (sp.z <= 0f) continue;
                 float dSq = (new Vector2(sp.x, sp.y) - screenPos).sqrMagnitude;
@@ -224,7 +228,7 @@ public class Stage9AInputController : MonoBehaviour
         for (int i = 0; i < bootstrap.TankVisuals.Count; i++)
         {
             var tv = bootstrap.TankVisuals[i];
-            if (tv.Team != Team.Blue || bootstrap.World.Tanks[tv.UnitId].Alive == 0) continue;
+            if (tv.Team != bootstrap.LocalPlayerTeam || bootstrap.World.Tanks[tv.UnitId].Alive == 0) continue;
             Vector3 sp = cam.WorldToScreenPoint(tv.Root.transform.position + Vector3.up * 0.8f);
             if (sp.z <= 0f) continue;
             if (sp.x >= minX && sp.x <= maxX && sp.y >= minY && sp.y <= maxY)
@@ -246,7 +250,7 @@ public class Stage9AInputController : MonoBehaviour
             for (int i = 0; i < bootstrap.TankVisuals.Count; i++)
             {
                 var tv = bootstrap.TankVisuals[i];
-                if (tv.Team == Team.Red && bootstrap.World.Tanks[tv.UnitId].Alive != 0 &&
+                if (tv.Team != bootstrap.LocalPlayerTeam && bootstrap.World.Tanks[tv.UnitId].Alive != 0 &&
                     (unitHit.collider == tv.PickCollider || unitHit.transform.IsChildOf(tv.Root.transform)))
                 {
                     enemyId = tv.UnitId;

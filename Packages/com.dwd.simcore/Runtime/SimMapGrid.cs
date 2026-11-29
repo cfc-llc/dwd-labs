@@ -24,6 +24,7 @@ namespace Dwd.SimCore
         public readonly Fix32 CellSize;
         public readonly byte[] StaticFlags;
         public readonly byte[] DynamicBlocked;
+        public short[] HeightMilli;
         private readonly int cellSizeShift;
         private bool pendingDynamicVersionBump;
         public int DynamicVersion { get; private set; }
@@ -612,6 +613,123 @@ namespace Dwd.SimCore
                 h = (h ^ StaticFlags[i]) * 16777619u;
             }
             return h;
+        }
+
+        public void SetHeightMilli(short[] heights)
+        {
+            if (heights == null || heights.Length != Width * Height)
+                throw new ArgumentException($"HeightMilli length must equal {Width * Height}");
+            HeightMilli = heights;
+        }
+
+        /// <summary>
+        /// Deterministic pure-integer bilinear ground height sampler (eliminates PhysX differences across CPUs/engines).
+        /// </summary>
+        public Fix32 SampleFixedHeight(Fix32 worldX, Fix32 worldZ)
+        {
+            if (HeightMilli == null || HeightMilli.Length != Width * Height)
+                return Fix32.Zero;
+
+            long fxRaw = ((long)(worldX.Raw - OriginX.Raw) << 16) / CellSize.Raw - (Fix32.OneRaw >> 1);
+            long fzRaw = ((long)(worldZ.Raw - OriginZ.Raw) << 16) / CellSize.Raw - (Fix32.OneRaw >> 1);
+
+            int x0 = (int)(fxRaw >> 16);
+            int z0 = (int)(fzRaw >> 16);
+            int tx = (int)(fxRaw & 0xFFFF);
+            int tz = (int)(fzRaw & 0xFFFF);
+
+            if (x0 < 0) { x0 = 0; tx = 0; }
+            else if (x0 >= Width - 1) { x0 = Width - 2; tx = 65536; }
+            if (z0 < 0) { z0 = 0; tz = 0; }
+            else if (z0 >= Height - 1) { z0 = Height - 2; tz = 65536; }
+
+            int x1 = x0 + 1;
+            int z1 = z0 + 1;
+            long h00 = HeightMilli[z0 * Width + x0];
+            long h10 = HeightMilli[z0 * Width + x1];
+            long h01 = HeightMilli[z1 * Width + x0];
+            long h11 = HeightMilli[z1 * Width + x1];
+
+            long omx = 65536L - tx;
+            long omz = 65536L - tz;
+            long hBot = (h00 * omx + h10 * tx) >> 16;
+            long hTop = (h01 * omx + h11 * tx) >> 16;
+            long hMilli = (hBot * omz + hTop * tz) >> 16;
+            return Fix32.FromMilli((int)hMilli);
+        }
+
+        public byte[] EncodeStaticFlagsRle()
+        {
+            using (var ms = new MemoryStream(StaticFlags.Length / 4 + 32))
+            using (var bw = new BinaryWriter(ms))
+            {
+                bw.Write(Width);
+                bw.Write(Height);
+                bw.Write(OriginX.Raw);
+                bw.Write(OriginZ.Raw);
+                bw.Write(CellSize.Raw);
+                bw.Write(HasBuildings);
+                int n = StaticFlags.Length;
+                int i = 0;
+                while (i < n)
+                {
+                    byte val = StaticFlags[i];
+                    ushort run = 1;
+                    while (i + run < n && StaticFlags[i + run] == val && run < ushort.MaxValue)
+                        run++;
+                    bw.Write(run);
+                    bw.Write(val);
+                    i += run;
+                }
+                bw.Flush();
+                return ms.ToArray();
+            }
+        }
+
+        public static SimMapGrid DecodeStaticFlagsRle(byte[] payload)
+        {
+            using (var ms = new MemoryStream(payload))
+            using (var br = new BinaryReader(ms))
+            {
+                int w = br.ReadInt32();
+                int h = br.ReadInt32();
+                Fix32 ox = Fix32.FromRaw(br.ReadInt32());
+                Fix32 oz = Fix32.FromRaw(br.ReadInt32());
+                Fix32 cs = Fix32.FromRaw(br.ReadInt32());
+                bool hasBuildings = br.ReadBoolean();
+                byte[] flags = new byte[w * h];
+                int pos = 0;
+                while (pos < flags.Length && ms.Position < ms.Length)
+                {
+                    ushort run = br.ReadUInt16();
+                    byte val = br.ReadByte();
+                    int end = Math.Min(flags.Length, pos + run);
+                    for (int k = pos; k < end; k++) flags[k] = val;
+                    pos = end;
+                }
+                var grid = new SimMapGrid(w, h, ox, oz, cs, flags);
+                grid.HasBuildings = hasBuildings;
+                return grid;
+            }
+        }
+
+        public byte[] EncodeHeightMilli()
+        {
+            if (HeightMilli == null || HeightMilli.Length == 0) return Array.Empty<byte>();
+            var bytes = new byte[HeightMilli.Length * 2];
+            Buffer.BlockCopy(HeightMilli, 0, bytes, 0, bytes.Length);
+            return bytes;
+        }
+
+        public void DecodeHeightMilli(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length == 0) return;
+            int expected = Width * Height * 2;
+            if (bytes.Length != expected)
+                throw new InvalidDataException($"HeightMilli payload size mismatch: {bytes.Length} vs {expected}");
+            var arr = new short[Width * Height];
+            Buffer.BlockCopy(bytes, 0, arr, 0, expected);
+            HeightMilli = arr;
         }
     }
 }
