@@ -191,7 +191,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 string.Equals(args[i], "--infantry-showcase", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--city-showcase", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench9b", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(args[i], "--bench9b-sim", StringComparison.OrdinalIgnoreCase))
+                string.Equals(args[i], "--bench9b-sim", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench9c", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench9c-sim", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;

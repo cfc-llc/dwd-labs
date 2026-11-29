@@ -304,6 +304,7 @@ public static class Stage9ABuilder
         benchRunner.bootstrap = bootstrap;
 
         EnsureStage9BInstancedTemplates();
+        Stage9CVatBaker.BakeInfantryAssets();
 
         EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene(), ScenePath);
         AssetDatabase.SaveAssets();
@@ -313,7 +314,8 @@ public static class Stage9ABuilder
             "Assets/Stage9A/Materials/Mat_Tank_ArmorRed.mat",
             "Assets/Resources/Stage9B_TankInstanced_Template.mat",
             "Assets/Resources/Stage9B_HeadlightBeam_Template.mat",
-            "Assets/Resources/Stage9B_Tracer_Template.mat"
+            "Assets/Resources/Stage9B_Tracer_Template.mat",
+            "Assets/Resources/Stage9C_InfantryVat_Template.mat"
         });
         string blueYaml = File.ReadAllText("Assets/Stage9A/Materials/Mat_Tank_ArmorBlue.mat");
         if (!blueYaml.Contains("_PaintMode: 1") || !blueYaml.Contains("_TeamColor:") || !blueYaml.Contains("_TeamColorAlpha: 0.75"))
@@ -322,7 +324,8 @@ public static class Stage9ABuilder
         {
             "Assets/Resources/Stage9B_TankInstanced_Template.mat",
             "Assets/Resources/Stage9B_HeadlightBeam_Template.mat",
-            "Assets/Resources/Stage9B_Tracer_Template.mat"
+            "Assets/Resources/Stage9B_Tracer_Template.mat",
+            "Assets/Resources/Stage9C_InfantryVat_Template.mat"
         })
         {
             string tplYaml = File.ReadAllText(tplPath);
@@ -358,9 +361,11 @@ public static class Stage9ABuilder
 
         Shader tankFallback = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Resources/Stage9B_TankInstanced.shader");
         Shader beamFallback = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Resources/Stage9B_HeadlightBeam.shader");
+        Shader vatFallback = AssetDatabase.LoadAssetAtPath<Shader>("Assets/Resources/Stage9C_InfantryVat.shader");
         CreateOrUpdateTemplate("Assets/Resources/Stage9B_TankInstanced_Template.mat", "Stage9B/TankInstanced", tankFallback);
         CreateOrUpdateTemplate("Assets/Resources/Stage9B_HeadlightBeam_Template.mat", "Stage9B/HeadlightBeam", beamFallback);
         CreateOrUpdateTemplate("Assets/Resources/Stage9B_Tracer_Template.mat", "Universal Render Pipeline/Unlit", Shader.Find("Sprites/Default"));
+        CreateOrUpdateTemplate("Assets/Resources/Stage9C_InfantryVat_Template.mat", "Stage9C/InfantryVat", vatFallback);
     }
 
     static Material CreateOrUpdateTankMat(string path, Material template, Color color, float metallic, float roughness,

@@ -41,7 +41,7 @@ public class Stage9BBenchmark : MonoBehaviour
         StartCoroutine(RunVisualBenchCoroutine(args));
     }
 
-    static bool HasArg(string[] args, string flag)
+    internal static bool HasArg(string[] args, string flag)
     {
         for (int i = 0; i < args.Length; i++)
             if (string.Equals(args[i], flag, StringComparison.OrdinalIgnoreCase))
@@ -49,7 +49,7 @@ public class Stage9BBenchmark : MonoBehaviour
         return false;
     }
 
-    static string GetArg(string[] args, string flag, string def)
+    internal static string GetArg(string[] args, string flag, string def)
     {
         for (int i = 0; i + 1 < args.Length; i++)
             if (string.Equals(args[i], flag, StringComparison.OrdinalIgnoreCase))
@@ -949,7 +949,7 @@ public class Stage9BBenchmark : MonoBehaviour
     // -------------------------------------------------------------------------
     // Helpers: Expanded Grid, Opposing Armies, Forest & City, Instancing, Weather/Quality
     // -------------------------------------------------------------------------
-    static SimMapGrid CreateBenchExpandedGrid(SimMapGrid rawGrid, bool stampCity, bool stampExtraForest, List<Vector3> forestPositions)
+    internal static SimMapGrid CreateBenchExpandedGrid(SimMapGrid rawGrid, bool stampCity, bool stampExtraForest, List<Vector3> forestPositions)
     {
         var exp = Stage9ARtsBootstrap.CreateExpandedPlayableGrid(rawGrid);
         if (stampCity)
@@ -1011,15 +1011,15 @@ public class Stage9BBenchmark : MonoBehaviour
         return exp;
     }
 
-    static SimMapGrid CloneGrid(SimMapGrid src)
+    internal static SimMapGrid CloneGrid(SimMapGrid src)
     {
-        var copy = new SimMapGrid(src.Width, src.Height, src.CellSize, src.OriginX, src.OriginZ);
+        var copy = new SimMapGrid(src.Width, src.Height, src.OriginX, src.OriginZ, src.CellSize);
         Buffer.BlockCopy(src.StaticFlags, 0, copy.StaticFlags, 0, src.StaticFlags.Length);
         copy.HasBuildings = src.HasBuildings;
         return copy;
     }
 
-    static void SpawnOpposingArmies(SimWorld world, SimMapGrid grid, int totalTanks, bool spreadWide)
+    internal static void SpawnOpposingArmies(SimWorld world, SimMapGrid grid, int totalTanks, bool spreadWide)
     {
         int blueTarget = totalTanks / 2;
         int redTarget = totalTanks - blueTarget;
@@ -1060,7 +1060,7 @@ public class Stage9BBenchmark : MonoBehaviour
         SpawnSide(Team.Red, redTarget, 165f, +1, Fix32.Pi);
     }
 
-    static void IssueSweepBattleOrders(SimWorld world, int totalTanks)
+    internal static void IssueSweepBattleOrders(SimWorld world, int totalTanks)
     {
         var blueIds = new List<int>(totalTanks / 2 + 8);
         var redIds = new List<int>(totalTanks / 2 + 8);
@@ -1096,14 +1096,14 @@ public class Stage9BBenchmark : MonoBehaviour
         }
     }
 
-    sealed class ForestBatch
+    internal sealed class ForestBatch
     {
         public Mesh Mesh;
         public Material[] Materials;
         public Matrix4x4[][] Chunks;
     }
 
-    List<ForestBatch> BuildDenseForest(bool wantForest, bool wantCity, out List<Vector3> outPositions)
+    internal List<ForestBatch> BuildDenseForest(bool wantForest, bool wantCity, out List<Vector3> outPositions)
     {
         outPositions = new List<Vector3>(1600);
         var batches = new List<ForestBatch>();
@@ -1187,7 +1187,7 @@ public class Stage9BBenchmark : MonoBehaviour
         return batches;
     }
 
-    void ConfigureQualityAndWeather(Stage8Controller s8, string quality, string state, bool wantScgi)
+    internal void ConfigureQualityAndWeather(Stage8Controller s8, string quality, string state, bool wantScgi)
     {
         if (s8 == null) return;
         bool isHigh = quality == "high";
@@ -1246,7 +1246,7 @@ public class Stage9BBenchmark : MonoBehaviour
         }
     }
 
-    void BuildInstancedResources(
+    internal void BuildInstancedResources(
         out Material[] lod0Mats, out Material[] lod1Mats, out Material lod2Mat, out Mesh lod2Mesh,
         out Mesh coneMesh, out Mesh flareMesh, out Material coneMat,
         out Material tracerBlueMat, out Material tracerRedMat, out Mesh tracerCubeMesh)
@@ -1309,7 +1309,7 @@ public class Stage9BBenchmark : MonoBehaviour
         DestroyImmediate(tmpCube);
     }
 
-    static void SubmitTankPart(Mesh mesh, Material[] roleMats, string[] roles, Matrix4x4[] matrices, int count, MaterialPropertyBlock mpb, ShadowCastingMode shadowMode)
+    internal static void SubmitTankPart(Mesh mesh, Material[] roleMats, string[] roles, Matrix4x4[] matrices, int count, MaterialPropertyBlock mpb, ShadowCastingMode shadowMode)
     {
         if (mesh == null || count <= 0) return;
         int smCount = mesh.subMeshCount;
@@ -1392,7 +1392,7 @@ public class Stage9BBenchmark : MonoBehaviour
         }
     }
 
-    Light[] BuildHeadlightPool(int count)
+    internal Light[] BuildHeadlightPool(int count)
     {
         var arr = new Light[count];
         var holder = new GameObject("Stage9B_HeadlightPool");
@@ -1415,7 +1415,7 @@ public class Stage9BBenchmark : MonoBehaviour
         return arr;
     }
 
-    static Mesh BuildLod2ProxyMesh()
+    internal static Mesh BuildLod2ProxyMesh()
     {
         // 20-tri low-poly Object 279 hull + turret proxy (faces -Z)
         var verts = new List<Vector3>(64);
@@ -1462,7 +1462,7 @@ public class Stage9BBenchmark : MonoBehaviour
         return m;
     }
 
-    static Mesh BuildHeadlightConeMesh()
+    internal static Mesh BuildHeadlightConeMesh()
     {
         // Forward wedge fan (-Z) hovering cleanly above terrain slope
         var m = new Mesh { name = "HeadlightGroundCone" };
@@ -1484,7 +1484,7 @@ public class Stage9BBenchmark : MonoBehaviour
         return m;
     }
 
-    static Mesh BuildHeadlightFlareMesh()
+    internal static Mesh BuildHeadlightFlareMesh()
     {
         // Crossed billboard quad glint at headlight bezel
         var m = new Mesh { name = "HeadlightFlareGlint" };
@@ -1506,7 +1506,7 @@ public class Stage9BBenchmark : MonoBehaviour
         return m;
     }
 
-    static bool IsSphereInFrustum(Plane[] planes, Vector3 center, float radius)
+    internal static bool IsSphereInFrustum(Plane[] planes, Vector3 center, float radius)
     {
         for (int i = 0; i < 6; i++)
             if (planes[i].GetDistanceToPoint(center) < -radius)
@@ -1514,7 +1514,7 @@ public class Stage9BBenchmark : MonoBehaviour
         return true;
     }
 
-    static void PositionCamera(Camera cam, Vector3 target, float dist, float pitchDeg, float yawDeg)
+    internal static void PositionCamera(Camera cam, Vector3 target, float dist, float pitchDeg, float yawDeg)
     {
         Quaternion rot = Quaternion.Euler(pitchDeg, yawDeg, 0f);
         Vector3 pos = target - rot * Vector3.forward * dist;
@@ -1525,7 +1525,7 @@ public class Stage9BBenchmark : MonoBehaviour
         Shader.SetGlobalVector("_Stage8ActiveCamPos", pos);
     }
 
-    static Vector3 ComputeTeamCentroid(SimWorld world, Team team)
+    internal static Vector3 ComputeTeamCentroid(SimWorld world, Team team)
     {
         Vector3 sum = Vector3.zero;
         int cnt = 0;
@@ -1538,7 +1538,7 @@ public class Stage9BBenchmark : MonoBehaviour
         return cnt > 0 ? sum / cnt : Vector3.zero;
     }
 
-    static void CaptureScreenPng(string path)
+    internal static void CaptureScreenPng(string path)
     {
         var tex = ScreenCapture.CaptureScreenshotAsTexture();
         if (tex == null) return;
@@ -1546,7 +1546,7 @@ public class Stage9BBenchmark : MonoBehaviour
         Destroy(tex);
     }
 
-    static List<int> ParseIntList(string csv)
+    internal static List<int> ParseIntList(string csv)
     {
         var list = new List<int>();
         foreach (string part in csv.Split(','))
@@ -1555,7 +1555,7 @@ public class Stage9BBenchmark : MonoBehaviour
         return list;
     }
 
-    static uint HashU(uint x)
+    internal static uint HashU(uint x)
     {
         x ^= x >> 16; x *= 0x7feb352du;
         x ^= x >> 15; x *= 0x846ca68bu;
@@ -1563,7 +1563,7 @@ public class Stage9BBenchmark : MonoBehaviour
         return x;
     }
 
-    static string EscapeJson(string s)
+    internal static string EscapeJson(string s)
     {
         if (string.IsNullOrEmpty(s)) return "";
         return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", " ").Replace("\n", " ");

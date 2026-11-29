@@ -59,6 +59,14 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                 bench9b.StartFromArgs(args);
                 return;
             }
+            if (string.Equals(args[i], "--bench9c-sim", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench9c", StringComparison.OrdinalIgnoreCase))
+            {
+                var bench9c = GetComponent<Stage9CBenchmark>() ?? gameObject.AddComponent<Stage9CBenchmark>();
+                bench9c.bootstrap = bootstrap;
+                bench9c.StartFromArgs(args);
+                return;
+            }
         }
     }
 
