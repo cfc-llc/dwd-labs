@@ -798,6 +798,139 @@ public sealed class Stage9FCityDistrict
         return false;
     }
 
+    struct DistrictHub
+    {
+        public Vector2 Center;
+        public float AngleDeg;
+        public int Profile; // 0=Downtown, 1=Kabuki/Kitsch, 2=Industrial, 3=OuterSprawl
+    }
+
+    struct OrganicLot
+    {
+        public Vector2 Pos;
+        public float MaxW;
+        public float MaxD;
+        public float Yaw;
+        public BuildingArchetype Arch;
+        public float SortScore;
+    }
+
+    static bool IsLotTerrainAndZoneValid(
+        Vector2 wp,
+        float halfRad,
+        float minBoundX,
+        float maxBoundX,
+        float minBoundZ,
+        float maxBoundZ,
+        Func<float, float, float> sampleTerrainY,
+        SimMapGrid grid,
+        IReadOnlyList<Rect> excludedZoneRects,
+        IReadOnlyList<Vector2> excludedUnitPoints)
+    {
+        if (wp.x < minBoundX || wp.x > maxBoundX || wp.y < minBoundZ || wp.y > maxBoundZ) return false;
+        if (Vector2.Distance(wp, new Vector2(-11.0f, -6.7f)) < 43.5f) return false;
+        if (Vector2.Distance(wp, new Vector2(2.0f, -50.0f)) < 21.0f) return false;
+        if (Vector2.Distance(wp, new Vector2(-14.0f, -34.0f)) < 14.0f) return false;
+
+        if (grid != null)
+        {
+            int cx = grid.WorldToCellX(Fix32.FromMilli((int)(wp.x * 1000f)));
+            int cz = grid.WorldToCellZ(Fix32.FromMilli((int)(wp.y * 1000f)));
+            if (!grid.InBounds(cx, cz) || grid.IsRawStaticBlocked(cx, cz) || (grid.StaticFlags[cz * grid.Width + cx] & SimMapGrid.FlagForest) != 0) return false;
+            for (int ox = -4; ox <= 4; ox += 4)
+            {
+                for (int oz = -4; oz <= 4; oz += 4)
+                {
+                    int tx = cx + ox, tz = cz + oz;
+                    if (!grid.InBounds(tx, tz) || grid.IsRawStaticBlocked(tx, tz) || (grid.StaticFlags[tz * grid.Width + tx] & SimMapGrid.FlagForest) != 0)
+                        return false;
+                }
+            }
+        }
+
+        for (int rx = -1; rx <= 1; rx++)
+        {
+            for (int rz = -1; rz <= 1; rz++)
+            {
+                Stage9ARtsBootstrap.SampleGroundSurface(wp.x + rx * 6.8f, wp.y + rz * 6.8f, out _, out _, out bool isRoad);
+                if (isRoad) return false;
+            }
+        }
+
+        float y0 = sampleTerrainY(wp.x, wp.y);
+        if (y0 > 10.5f || y0 < -1.1f) return false;
+        float yX = sampleTerrainY(wp.x + 5f, wp.y);
+        float yZ = sampleTerrainY(wp.x, wp.y + 5f);
+        if (Mathf.Abs(yX - y0) > 2.2f || Mathf.Abs(yZ - y0) > 2.2f) return false;
+
+        if (IsPointInExcludedZones(wp, halfRad + 2.0f, halfRad + 7.5f, excludedZoneRects, excludedUnitPoints)) return false;
+        return true;
+    }
+
+    static BuildingArchetype PickArchetypeForHub(int profile, ref DetRng rng, float normDist)
+    {
+        float r = rng.NextF();
+        if (profile == 0 || normDist < 0.30f) // Downtown Core
+        {
+            if (r < 0.32f) return BuildingArchetype.MegabuildingHBlock;
+            if (r < 0.58f) return BuildingArchetype.NeoMilitaristCitadel;
+            if (r < 0.80f) return BuildingArchetype.KabukiNeonSlum;
+            if (r < 0.92f) return BuildingArchetype.KitschMarketArcade;
+            return BuildingArchetype.EntropismPipeWorks;
+        }
+        if (profile == 1) // Kabuki Slum & Night Market
+        {
+            if (r < 0.42f) return BuildingArchetype.KabukiNeonSlum;
+            if (r < 0.72f) return BuildingArchetype.KitschMarketArcade;
+            if (r < 0.88f) return BuildingArchetype.MegabuildingHBlock;
+            return BuildingArchetype.EntropismPipeWorks;
+        }
+        if (profile == 2) // Eastern Pipeworks Industrial Yard
+        {
+            if (r < 0.40f) return BuildingArchetype.EntropismPipeWorks;
+            if (r < 0.68f) return BuildingArchetype.BadlandsRelayTower;
+            if (r < 0.84f) return BuildingArchetype.KitschMarketArcade;
+            return BuildingArchetype.KabukiNeonSlum;
+        }
+        // Outer Sprawl mixed
+        if (r < 0.26f) return BuildingArchetype.EntropismPipeWorks;
+        if (r < 0.50f) return BuildingArchetype.KabukiNeonSlum;
+        if (r < 0.70f) return BuildingArchetype.KitschMarketArcade;
+        if (r < 0.86f) return BuildingArchetype.BadlandsRelayTower;
+        return BuildingArchetype.MegabuildingHBlock;
+    }
+
+    static void PickFootprintForArchetype(BuildingArchetype arch, ref DetRng rng, out float maxW, out float maxD)
+    {
+        switch (arch)
+        {
+            case BuildingArchetype.MegabuildingHBlock:
+                maxW = rng.Range(12.2f, 16.0f);
+                maxD = rng.Range(9.4f, 12.6f);
+                break;
+            case BuildingArchetype.NeoMilitaristCitadel:
+                maxW = rng.Range(10.4f, 13.8f);
+                maxD = rng.Range(10.2f, 13.6f);
+                break;
+            case BuildingArchetype.KitschMarketArcade:
+                maxW = rng.Range(12.2f, 15.6f);
+                maxD = rng.Range(8.0f, 10.4f);
+                break;
+            case BuildingArchetype.KabukiNeonSlum:
+                maxW = rng.Range(7.8f, 11.4f);
+                maxD = rng.Range(7.6f, 10.4f);
+                break;
+            case BuildingArchetype.EntropismPipeWorks:
+                maxW = rng.Range(10.4f, 13.8f);
+                maxD = rng.Range(9.0f, 11.8f);
+                break;
+            default: // BadlandsRelayTower
+                maxW = rng.Range(8.4f, 11.4f);
+                maxD = rng.Range(8.0f, 10.4f);
+                break;
+        }
+    }
+
     public void BuildDistrict(
         uint seed,
         int targetCount,
@@ -821,10 +954,6 @@ public sealed class Stage9FCityDistrict
         var mat = GetOrCreateMaterial();
         var rng = new DetRng(seed);
 
-        // Wide navigable Cyberpunk street grid across expanded Eastern desert sector
-        float blockPitch = targetCount <= 60 ? 25.0f : (targetCount <= 140 ? 23.5f : 22.0f);
-        float avenueEvery = 3f;
-
         float minBoundX = -160f, maxBoundX = 340f, minBoundZ = -200f, maxBoundZ = 200f;
         if (grid != null)
         {
@@ -837,130 +966,306 @@ public sealed class Stage9FCityDistrict
             maxBoundZ = oz + grid.Height * cs - 14f;
         }
 
-        var candidates = new List<(Vector2 pos, float maxW, float maxD, float yaw, float distScore)>(768);
-        Vector2 cityCenter = new Vector2(148f + rng.Range(-10f, 10f), -58f + rng.Range(-10f, 10f));
-        // Axis-aligned grid (0 deg) ensures crisp 2m SimMapGrid alignment with zero staircase wall edges
-        const float gridAngleDeg = 0f;
-        Vector2 axX = Vector2.right;
-        Vector2 axZ = Vector2.up;
+        // ---------------------------------------------------------------------
+        // 1) Curved Seed-Driven Boulevards & 3 Open Urban Plazas (Anti-Grid Backbone)
+        // ---------------------------------------------------------------------
+        float slopeA = rng.Range(-0.24f, -0.04f);
+        float ampA = rng.Range(16f, 28f);
+        float freqA = rng.Range(0.017f, 0.026f);
+        float phaseA = rng.Range(0f, 6.283f);
 
-        int halfSpan = targetCount <= 60 ? 8 : (targetCount <= 120 ? 11 : 14);
-        for (int gz = -halfSpan; gz <= halfSpan; gz++)
+        float xCross = rng.Range(148f, 192f);
+        float slopeB = rng.Range(-0.30f, 0.30f);
+        float ampB = rng.Range(12f, 22f);
+        float phaseB = rng.Range(0f, 6.283f);
+
+        float EvalZBoulevardA(float x, out float dzdx)
         {
-            for (int gx = -halfSpan; gx <= halfSpan; gx++)
+            float dx = x - 46f;
+            dzdx = slopeA + ampA * freqA * Mathf.Cos(dx * freqA + phaseA);
+            return -26f + slopeA * dx + ampA * Mathf.Sin(dx * freqA + phaseA);
+        }
+
+        float EvalXBoulevardB(float z, out float dxdy)
+        {
+            float dz = z + 60f;
+            dxdy = slopeB + ampB * 0.021f * Mathf.Cos(dz * 0.021f + phaseB);
+            return xCross + slopeB * dz + ampB * Mathf.Sin(dz * 0.021f + phaseB);
+        }
+
+        float zIntersect = EvalZBoulevardA(xCross, out _);
+        Vector2[] plazaCenters =
+        {
+            new Vector2(xCross, zIntersect),
+            new Vector2(rng.Range(98f, 130f), rng.Range(-132f, -94f)),
+            new Vector2(rng.Range(222f, 264f), rng.Range(-88f, -34f)),
+        };
+        float[] plazaRadii = { 21f, 17f, 17f };
+
+        bool HitsBoulevardOrPlaza(Vector2 wp, float halfRad)
+        {
+            if (wp.x >= 44f)
             {
-                float aveOffX = Mathf.Floor(gx / avenueEvery) * 10.0f;
-                float aveOffZ = Mathf.Floor(gz / avenueEvery) * 10.0f;
-                float lx = gx * blockPitch + aveOffX + rng.Range(-1.2f, 1.2f);
-                float lz = gz * blockPitch + aveOffZ + rng.Range(-1.2f, 1.2f);
-                Vector2 wp = cityCenter + axX * lx + axZ * lz;
+                float zA = EvalZBoulevardA(wp.x, out float dzdx);
+                float perpDistA = Mathf.Abs(wp.y - zA) / Mathf.Sqrt(1f + dzdx * dzdx);
+                if (perpDistA < 10.5f + halfRad) return true;
+            }
+            float xB = EvalXBoulevardB(wp.y, out float dxdy);
+            float perpDistB = Mathf.Abs(wp.x - xB) / Mathf.Sqrt(1f + dxdy * dxdy);
+            if (perpDistB < 9.5f + halfRad) return true;
 
-                if (wp.x < minBoundX || wp.x > maxBoundX || wp.y < minBoundZ || wp.y > maxBoundZ) continue;
-                if (Vector2.Distance(wp, new Vector2(-11.0f, -6.7f)) < 43.5f) continue;
-                if (Vector2.Distance(wp, new Vector2(2.0f, -50.0f)) < 21.0f) continue;
-                if (Vector2.Distance(wp, new Vector2(-14.0f, -34.0f)) < 14.0f) continue;
+            for (int p = 0; p < plazaCenters.Length; p++)
+            {
+                float rLim = plazaRadii[p] + halfRad;
+                if ((wp - plazaCenters[p]).sqrMagnitude < rLim * rLim) return true;
+            }
+            return false;
+        }
 
-                if (grid != null)
-                {
-                    int cx = grid.WorldToCellX(Fix32.FromMilli((int)(wp.x * 1000f)));
-                    int cz = grid.WorldToCellZ(Fix32.FromMilli((int)(wp.y * 1000f)));
-                    if (!grid.InBounds(cx, cz) || grid.IsRawStaticBlocked(cx, cz) || (grid.StaticFlags[cz * grid.Width + cx] & SimMapGrid.FlagForest) != 0) continue;
-                    bool cornerBlocked = false;
-                    for (int ox = -4; ox <= 4; ox += 4)
-                    {
-                        for (int oz = -4; oz <= 4; oz += 4)
-                        {
-                            int tx = cx + ox, tz = cz + oz;
-                            if (!grid.InBounds(tx, tz) || grid.IsRawStaticBlocked(tx, tz) || (grid.StaticFlags[tz * grid.Width + tx] & SimMapGrid.FlagForest) != 0)
-                            { cornerBlocked = true; break; }
-                        }
-                        if (cornerBlocked) break;
-                    }
-                    if (cornerBlocked) continue;
-                }
+        // ---------------------------------------------------------------------
+        // 2) 4 Differently Rotated Sub-District Hubs
+        // ---------------------------------------------------------------------
+        float d0Ang = rng.Range(-28f, 28f);
+        DistrictHub[] hubs =
+        {
+            new DistrictHub { Center = new Vector2(xCross + rng.Range(-14f, 14f), zIntersect + rng.Range(-14f, 14f)), AngleDeg = d0Ang, Profile = 0 },
+            new DistrictHub { Center = new Vector2(rng.Range(78f, 112f), rng.Range(-122f, -76f)), AngleDeg = d0Ang + rng.Range(18f, 42f), Profile = 1 },
+            new DistrictHub { Center = new Vector2(rng.Range(222f, 275f), rng.Range(-138f, -74f)), AngleDeg = d0Ang - rng.Range(22f, 48f), Profile = 2 },
+            new DistrictHub { Center = new Vector2(rng.Range(222f, 286f), rng.Range(14f, 76f)), AngleDeg = rng.Range(-35f, 35f), Profile = 3 },
+        };
 
-                bool hitsRoad = false;
-                for (int rx = -1; rx <= 1 && !hitsRoad; rx++)
-                {
-                    for (int rz = -1; rz <= 1 && !hitsRoad; rz++)
-                    {
-                        Stage9ARtsBootstrap.SampleGroundSurface(wp.x + rx * 6.8f, wp.y + rz * 6.8f, out _, out _, out bool isRoad);
-                        if (isRoad) hitsRoad = true;
-                    }
-                }
-                if (hitsRoad) continue;
+        var streetLots = new List<OrganicLot>(160);
+        var hubLots = new List<OrganicLot>(768);
 
-                float y0 = sampleTerrainY(wp.x, wp.y);
-                if (y0 > 10.5f || y0 < -1.1f) continue;
-                float yX = sampleTerrainY(wp.x + 5f, wp.y);
-                float yZ = sampleTerrainY(wp.x, wp.y + 5f);
-                if (Mathf.Abs(yX - y0) > 2.2f || Mathf.Abs(yZ - y0) > 2.2f) continue;
+        // Stage A: Curved Boulevard-Hugging Organic Street Frontage Lots (~30-35% of city)
+        for (float x = 58f; x < maxBoundX - 18f; x += rng.Range(15.5f, 24.5f))
+        {
+            float zRoad = EvalZBoulevardA(x, out float dzdx);
+            float roadAngleDeg = Mathf.Atan2(dzdx, 1f) * Mathf.Rad2Deg;
+            Vector2 tangent = new Vector2(1f, dzdx).normalized;
+            Vector2 normal = new Vector2(-tangent.y, tangent.x);
 
-                float maxW = Mathf.Clamp(blockPitch - 10.5f, 8.2f, 13.0f);
-                float maxD = Mathf.Clamp(blockPitch - 10.5f, 8.2f, 13.0f);
-                float halfRad = Mathf.Max(maxW, maxD) * 0.52f;
-                if (IsPointInExcludedZones(wp, halfRad + 2.0f, halfRad + 7.5f, excludedZoneRects, excludedUnitPoints)) continue;
-                float yaw = gridAngleDeg + rng.RangeInt(0, 4) * 90f;
-                float dist = Vector2.Distance(wp, cityCenter) + rng.Range(0f, 18f);
-                candidates.Add((wp, maxW, maxD, yaw, dist));
+            for (int s = -1; s <= 1; s += 2)
+            {
+                if (rng.Chance(0.16f)) continue;
+                int profile = x < 128f ? 1 : (x < 215f ? 0 : 2);
+                BuildingArchetype arch = PickArchetypeForHub(profile, ref rng, 0.25f);
+                PickFootprintForArchetype(arch, ref rng, out float mw, out float md);
+                float halfD = md * 0.5f;
+                float halfRad = Mathf.Sqrt(mw * mw + md * md) * 0.5f;
+                float setback = 10.5f + halfD + rng.Range(1.4f, 5.2f);
+                Vector2 wp = new Vector2(x, zRoad) + normal * (s * setback);
+                if (!IsLotTerrainAndZoneValid(wp, halfRad, minBoundX, maxBoundX, minBoundZ, maxBoundZ, sampleTerrainY, grid, excludedZoneRects, excludedUnitPoints))
+                    continue;
+                // Must stay clear of Boulevard B & plazas
+                float xB = EvalXBoulevardB(wp.y, out float dxdyB);
+                if (Mathf.Abs(wp.x - xB) / Mathf.Sqrt(1f + dxdyB * dxdyB) < 9.5f + halfRad) continue;
+                bool inPlaza = false;
+                for (int p = 0; p < plazaCenters.Length; p++)
+                    if ((wp - plazaCenters[p]).sqrMagnitude < (plazaRadii[p] + halfRad) * (plazaRadii[p] + halfRad)) { inPlaza = true; break; }
+                if (inPlaza) continue;
+
+                float yaw = -roadAngleDeg + (s < 0 ? 180f : 0f) + rng.Range(-5f, 5f);
+                streetLots.Add(new OrganicLot { Pos = wp, MaxW = mw, MaxD = md, Yaw = yaw, Arch = arch, SortScore = rng.NextF() });
             }
         }
 
-        candidates.Sort((a, b) => a.distScore.CompareTo(b.distScore));
-
-        int placed = 0;
-        for (int i = 0; i < candidates.Count && placed < TargetCount; i++)
+        for (float z = minBoundZ + 20f; z < maxBoundZ - 20f; z += rng.Range(16.0f, 25.5f))
         {
-            var cand = candidates[i];
-            bool overlaps = false;
+            float xRoad = EvalXBoulevardB(z, out float dxdy);
+            float roadAngleDeg = Mathf.Atan2(1f, dxdy) * Mathf.Rad2Deg;
+            Vector2 tangent = new Vector2(dxdy, 1f).normalized;
+            Vector2 normal = new Vector2(-tangent.y, tangent.x);
+
+            for (int s = -1; s <= 1; s += 2)
+            {
+                if (rng.Chance(0.18f)) continue;
+                int profile = z > 5f ? 3 : (Mathf.Abs(z - zIntersect) < 42f ? 0 : 2);
+                BuildingArchetype arch = PickArchetypeForHub(profile, ref rng, 0.30f);
+                PickFootprintForArchetype(arch, ref rng, out float mw, out float md);
+                float halfD = md * 0.5f;
+                float halfRad = Mathf.Sqrt(mw * mw + md * md) * 0.5f;
+                float setback = 9.5f + halfD + rng.Range(1.4f, 5.2f);
+                Vector2 wp = new Vector2(xRoad, z) + normal * (s * setback);
+                if (!IsLotTerrainAndZoneValid(wp, halfRad, minBoundX, maxBoundX, minBoundZ, maxBoundZ, sampleTerrainY, grid, excludedZoneRects, excludedUnitPoints))
+                    continue;
+                if (wp.x >= 44f)
+                {
+                    float zA = EvalZBoulevardA(wp.x, out float dzdxA);
+                    if (Mathf.Abs(wp.y - zA) / Mathf.Sqrt(1f + dzdxA * dzdxA) < 10.5f + halfRad) continue;
+                }
+                bool inPlaza = false;
+                for (int p = 0; p < plazaCenters.Length; p++)
+                    if ((wp - plazaCenters[p]).sqrMagnitude < (plazaRadii[p] + halfRad) * (plazaRadii[p] + halfRad)) { inPlaza = true; break; }
+                if (inPlaza) continue;
+
+                float yaw = -roadAngleDeg + (s < 0 ? 180f : 0f) + rng.Range(-5f, 5f);
+                streetLots.Add(new OrganicLot { Pos = wp, MaxW = mw, MaxD = md, Yaw = yaw, Arch = arch, SortScore = rng.NextF() });
+            }
+        }
+        streetLots.Sort((a, b) => a.SortScore.CompareTo(b.SortScore));
+
+        // Stage B: Multi-District Rotated Perturbed Scatter
+        int hubSpan = TargetCount <= 80 ? 5 : (TargetCount <= 130 ? 6 : 8);
+        for (int h = 0; h < hubs.Length; h++)
+        {
+            var hub = hubs[h];
+            float rad = hub.AngleDeg * Mathf.Deg2Rad;
+            Vector2 axX = new Vector2(Mathf.Cos(rad), Mathf.Sin(rad));
+            Vector2 axZ = new Vector2(-axX.y, axX.x);
+
+            for (int gz = -hubSpan; gz <= hubSpan; gz++)
+            {
+                for (int gx = -hubSpan; gx <= hubSpan; gx++)
+                {
+                    if (rng.Chance(0.20f)) continue;
+                    float spacing = TargetCount > 130 ? rng.Range(18.5f, 23.0f) : rng.Range(20.0f, 25.0f);
+                    float lx = gx * spacing + rng.Range(-5.8f, 5.8f);
+                    float lz = gz * spacing + rng.Range(-5.8f, 5.8f);
+                    Vector2 wp = hub.Center + axX * lx + axZ * lz;
+
+                    float distHub = Vector2.Distance(wp, hub.Center);
+                    float normDist = Mathf.Clamp01(distHub / 95f);
+                    BuildingArchetype arch = PickArchetypeForHub(hub.Profile, ref rng, normDist);
+                    PickFootprintForArchetype(arch, ref rng, out float mw, out float md);
+                    float halfRad = Mathf.Sqrt(mw * mw + md * md) * 0.5f;
+
+                    if (HitsBoulevardOrPlaza(wp, halfRad)) continue;
+                    if (!IsLotTerrainAndZoneValid(wp, halfRad, minBoundX, maxBoundX, minBoundZ, maxBoundZ, sampleTerrainY, grid, excludedZoneRects, excludedUnitPoints))
+                        continue;
+
+                    float extraTwist = hub.Profile == 1 ? rng.Range(-10f, 10f) : rng.Range(-4.5f, 4.5f);
+                    float yaw = -hub.AngleDeg + rng.RangeInt(0, 4) * 90f + extraTwist;
+                    hubLots.Add(new OrganicLot
+                    {
+                        Pos = wp,
+                        MaxW = mw,
+                        MaxD = md,
+                        Yaw = yaw,
+                        Arch = arch,
+                        SortScore = distHub + rng.Range(0f, 26f)
+                    });
+                }
+            }
+        }
+        hubLots.Sort((a, b) => a.SortScore.CompareTo(b.SortScore));
+
+        // Combine Stage A frontage (~34% cap) + Stage B scatter (~65% cap), leaving ~35% for Stage C tight compound annexes
+        int stageACap = Mathf.RoundToInt(TargetCount * 0.34f);
+        int stageBCap = Mathf.RoundToInt(TargetCount * 0.65f);
+        int placed = 0;
+
+        bool TryPlaceIndependentLot(in OrganicLot cand)
+        {
+            float candRad = Mathf.Sqrt(cand.MaxW * cand.MaxW + cand.MaxD * cand.MaxD) * 0.5f;
             for (int j = 0; j < buildings.Count; j++)
             {
                 var eb = buildings[j];
-                float minDist = Mathf.Max(cand.maxW, cand.maxD) * 0.52f + Mathf.Max(eb.HalfW, eb.HalfD) + 2.0f;
-                float dx = cand.pos.x - eb.Center.x;
-                float dz = cand.pos.y - eb.Center.z;
+                float ebRad = Mathf.Sqrt(eb.HalfW * eb.HalfW + eb.HalfD * eb.HalfD);
+                float minDist = candRad + ebRad + (TargetCount > 130 ? 3.8f : 4.8f);
+                float dx = cand.Pos.x - eb.Center.x;
+                float dz = cand.Pos.y - eb.Center.z;
                 if (dx * dx + dz * dz < minDist * minDist)
+                    return false;
+            }
+            uint bSeed = rng.NextU() ^ (uint)(placed * 2654435761u);
+            var rec = SpawnSingleBuilding(placed, cand.Arch, cand.Pos, cand.MaxW, cand.MaxD, cand.Yaw, bSeed, sampleTerrainY, mat);
+            buildings.Add(rec);
+            TotalTriangles += rec.TriangleCount;
+            placed++;
+            return true;
+        }
+
+        for (int i = 0; i < streetLots.Count && placed < stageACap; i++)
+            TryPlaceIndependentLot(streetLots[i]);
+
+        for (int i = 0; i < hubLots.Count && placed < stageBCap; i++)
+            TryPlaceIndependentLot(hubLots[i]);
+
+        // Stage C: Tightly Tucked Clustered Companion Buildings (fused into 2- and 3-building compound silhouettes, zero trap alleys)
+        int parentSnapshotCount = buildings.Count;
+        var parentOrder = new int[parentSnapshotCount];
+        for (int i = 0; i < parentSnapshotCount; i++) parentOrder[i] = i;
+        for (int i = parentSnapshotCount - 1; i > 0; i--)
+        {
+            int swap = rng.RangeInt(0, i + 1);
+            int tmp = parentOrder[i]; parentOrder[i] = parentOrder[swap]; parentOrder[swap] = tmp;
+        }
+
+        BuildingArchetype[] companionTypes = { BuildingArchetype.KabukiNeonSlum, BuildingArchetype.KitschMarketArcade, BuildingArchetype.EntropismPipeWorks, BuildingArchetype.BadlandsRelayTower };
+        for (int clusterPass = 0; clusterPass < 2 && placed < TargetCount; clusterPass++)
+        {
+            for (int k = 0; k < parentSnapshotCount && placed < TargetCount; k++)
+            {
+                if (clusterPass == 1 && rng.Chance(0.45f)) continue;
+                int pIdx = parentOrder[k];
+                var parentB = buildings[pIdx];
+                if (parentB.Archetype == BuildingArchetype.NeoMilitaristCitadel) continue;
+
+                BuildingArchetype cArch = companionTypes[rng.RangeInt(0, companionTypes.Length)];
+                float cw = rng.Range(7.4f, 10.8f);
+                float cd = rng.Range(7.4f, 9.8f);
+                float cHalfRad = Mathf.Sqrt(cw * cw + cd * cd) * 0.5f;
+
+                float pRad = parentB.YawDeg * Mathf.Deg2Rad;
+                Vector2 pRight = new Vector2(Mathf.Cos(pRad), -Mathf.Sin(pRad));
+                Vector2 pFwd = new Vector2(Mathf.Sin(pRad), Mathf.Cos(pRad));
+                Vector2[] sideNormals = { pRight, -pRight, pFwd, -pFwd };
+                float[] sideParentHalf = { parentB.HalfW, parentB.HalfW, parentB.HalfD, parentB.HalfD };
+                float[] sideChildHalf = { cw * 0.5f, cw * 0.5f, cd * 0.5f, cd * 0.5f };
+
+                int startSide = rng.RangeInt(0, 4);
+                for (int attempt = 0; attempt < 4; attempt++)
                 {
-                    overlaps = true;
+                    int s = (startSide + attempt) % 4;
+                    float gap = rng.Range(1.0f, 1.8f);
+                    Vector2 cPos = new Vector2(parentB.Center.x, parentB.Center.z) + sideNormals[s] * (sideParentHalf[s] + sideChildHalf[s] + gap);
+
+                    if (HitsBoulevardOrPlaza(cPos, cHalfRad)) continue;
+                    if (!IsLotTerrainAndZoneValid(cPos, cHalfRad, minBoundX, maxBoundX, minBoundZ, maxBoundZ, sampleTerrainY, grid, excludedZoneRects, excludedUnitPoints))
+                        continue;
+
+                    bool blocksOther = false;
+                    for (int j = 0; j < buildings.Count; j++)
+                    {
+                        if (j == pIdx) continue;
+                        var eb = buildings[j];
+                        float ebRad = Mathf.Sqrt(eb.HalfW * eb.HalfW + eb.HalfD * eb.HalfD);
+                        float minDist = cHalfRad + ebRad + (TargetCount > 130 ? 3.8f : 4.6f);
+                        float dx = cPos.x - eb.Center.x;
+                        float dz = cPos.y - eb.Center.z;
+                        if (dx * dx + dz * dz < minDist * minDist)
+                        {
+                            blocksOther = true;
+                            break;
+                        }
+                    }
+                    if (blocksOther) continue;
+
+                    float cYaw = parentB.YawDeg + rng.Range(-4f, 4f);
+                    uint bSeed = rng.NextU() ^ (uint)(placed * 2654435761u);
+                    var rec = SpawnSingleBuilding(placed, cArch, cPos, cw, cd, cYaw, bSeed, sampleTerrainY, mat);
+                    buildings.Add(rec);
+                    TotalTriangles += rec.TriangleCount;
+                    placed++;
                     break;
                 }
             }
-            if (overlaps) continue;
+        }
 
-            float normDist = Mathf.Clamp01(cand.distScore / 95f);
-            BuildingArchetype arch = PickArchetype(ref rng, normDist);
-            uint bSeed = rng.NextU() ^ (uint)(placed * 2654435761u);
-            var rec = SpawnSingleBuilding(placed, arch, cand.pos, cand.maxW, cand.maxD, cand.yaw, bSeed, sampleTerrainY, mat);
-            buildings.Add(rec);
-            TotalTriangles += rec.TriangleCount;
+        // Top off any remaining slots from leftover hub lots if TargetCount still not reached
+        for (int i = 0; i < hubLots.Count && placed < TargetCount; i++)
+            TryPlaceIndependentLot(hubLots[i]);
 
-            if (grid != null) StampBuildingToGrid(grid, rec);
-            placed++;
+        // Defer grid stamping until all layout passes finish so Stages A/B/C never self-collide
+        if (grid != null)
+        {
+            for (int i = 0; i < buildings.Count; i++)
+                StampBuildingToGrid(grid, buildings[i]);
         }
 
         // Build district-level inter-building catenary cables, overhead pipe bridges, and street utility poles
         BuildDistrictConnections(ref rng, sampleTerrainY, mat, excludedZoneRects, excludedUnitPoints);
-    }
-
-    static BuildingArchetype PickArchetype(ref DetRng rng, float normDist)
-    {
-        float r = rng.NextF();
-        if (normDist < 0.45f)
-        {
-            if (r < 0.28f) return BuildingArchetype.MegabuildingHBlock;
-            if (r < 0.52f) return BuildingArchetype.NeoMilitaristCitadel;
-            if (r < 0.76f) return BuildingArchetype.KabukiNeonSlum;
-            if (r < 0.90f) return BuildingArchetype.KitschMarketArcade;
-            return BuildingArchetype.EntropismPipeWorks;
-        }
-        else
-        {
-            if (r < 0.25f) return BuildingArchetype.EntropismPipeWorks;
-            if (r < 0.48f) return BuildingArchetype.KabukiNeonSlum;
-            if (r < 0.68f) return BuildingArchetype.KitschMarketArcade;
-            if (r < 0.85f) return BuildingArchetype.BadlandsRelayTower;
-            return BuildingArchetype.MegabuildingHBlock;
-        }
     }
 
     BuildingRecord SpawnSingleBuilding(
@@ -988,8 +1293,8 @@ public sealed class Stage9FCityDistrict
         Color neonColA = DirectNeonColors[rng.RangeInt(0, DirectNeonColors.Length)];
         Color neonColB = DirectNeonColors[rng.RangeInt(0, DirectNeonColors.Length)];
 
-        float w = Mathf.Clamp(rng.Range(maxW * 0.72f, maxW * 0.96f), 7.4f, maxW);
-        float d = Mathf.Clamp(rng.Range(maxD * 0.72f, maxD * 0.96f), 7.4f, maxD);
+        float w = Mathf.Clamp(rng.Range(maxW * 0.84f, maxW), 7.4f, maxW);
+        float d = Mathf.Clamp(rng.Range(maxD * 0.84f, maxD), 7.4f, maxD);
         float skirt = 2.4f;
         float totalH = 12f;
         int floors = 4;
