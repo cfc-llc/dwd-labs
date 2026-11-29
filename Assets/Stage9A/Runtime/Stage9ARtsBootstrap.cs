@@ -62,6 +62,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public Stage9AGroundMarks GroundMarks { get; private set; }
     public Stage9ACraterTerrain CraterTerrain { get; private set; }
     public Stage9FCityDistrict CityDistrict { get; private set; }
+    GameObject bikeJumpRampGo;
     byte[] cleanMapGridCells;
     readonly List<Rect> armyDeployExclusionRects = new List<Rect>(4);
     readonly List<Vector2> initialUnitExclusionPts = new List<Vector2>(256);
@@ -142,6 +143,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         public Transform[] DroneRotors;
         public Vector3 DroneWorldPos;
         public float DroneCrashVelY;
+        public bool HasVisPose;
+        public Vector2 VisXZ;
+        public float VisYawDeg;
         public readonly Stage9AGroundMarks.TrackRibbonState TrackRibbon = new Stage9AGroundMarks.TrackRibbonState(4);
     }
 
@@ -460,7 +464,11 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             World.SpawnTank(u.Team, new FixVec2(Fix32.FromRaw(u.PosXRaw), Fix32.FromRaw(u.PosZRaw)), Fix32.FromRaw(u.FacingRaw));
         }
         if (includeInfantry)
+        {
+            EnsureBikeJumpRamp();
+            World.GroundHeightSampler = (fx, fz) => Fix32.FromMilli(Mathf.RoundToInt(SampleTerrainY(fx.Raw / 65536f, fz.Raw / 65536f) * 1000f));
             World.SpawnCombinedArmsInfantry();
+        }
         if (includeDrones)
             World.SpawnDefaultDrones();
 
@@ -1292,9 +1300,27 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             return;
         }
 
-        float x = Mathf.Lerp(ToFloat(prev.Pos.X), ToFloat(curr.Pos.X), alpha);
-        float z = Mathf.Lerp(ToFloat(prev.Pos.Z), ToFloat(curr.Pos.Z), alpha);
-        float hullYaw = Mathf.LerpAngle(SimAngleToUnityYaw(prev.HullAngle), SimAngleToUnityYaw(curr.HullAngle), alpha);
+        float rawX = Mathf.Lerp(ToFloat(prev.Pos.X), ToFloat(curr.Pos.X), alpha);
+        float rawZ = Mathf.Lerp(ToFloat(prev.Pos.Z), ToFloat(curr.Pos.Z), alpha);
+        float rawHullYaw = Mathf.LerpAngle(SimAngleToUnityYaw(prev.HullAngle), SimAngleToUnityYaw(curr.HullAngle), alpha);
+        float rawSpd = Mathf.Abs(ToFloat(curr.ForwardSpeed));
+        Vector2 rawXZ = new Vector2(rawX, rawZ);
+        if (frameDt <= 0f || !tv.HasVisPose || (rawXZ - tv.VisXZ).sqrMagnitude > 16f)
+        {
+            tv.VisXZ = rawXZ;
+            tv.VisYawDeg = rawHullYaw;
+            tv.HasVisPose = true;
+        }
+        else
+        {
+            if (rawSpd >= 0.25f || (rawXZ - tv.VisXZ).magnitude >= 0.07f)
+                tv.VisXZ = Vector2.Lerp(tv.VisXZ, rawXZ, Mathf.Clamp01(frameDt * 20f));
+            if (rawSpd >= 0.25f || Mathf.Abs(Mathf.DeltaAngle(rawHullYaw, tv.VisYawDeg)) >= 2.0f)
+                tv.VisYawDeg = Mathf.LerpAngle(tv.VisYawDeg, rawHullYaw, Mathf.Clamp01(frameDt * 20f));
+        }
+        float x = tv.VisXZ.x;
+        float z = tv.VisXZ.y;
+        float hullYaw = tv.VisYawDeg;
         float turretYaw = Mathf.LerpAngle(SimAngleToUnityYaw(prev.TurretAngle), SimAngleToUnityYaw(curr.TurretAngle), alpha);
 
         SampleTankSupportPose(x, z, hullYaw, out float gy, out Vector3 gNormal);
@@ -1428,6 +1454,148 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         if (tv.TracksRenderer != null) tv.TracksRenderer.SetPropertyBlock(tv.BurnMpb);
     }
 
+    void EnsureBikeJumpRamp()
+    {
+        if (bikeJumpRampGo != null) return;
+
+        // Wasteland stunt ramp near Blue SW staging: rises smoothly West->East across x in [-7..+3], z in [-90.5..-81.5]
+        const float minX = -7.0f;
+        const float maxX = 3.0f;
+        const float dropX = 4.2f;
+        const float minZ = -90.5f;
+        const float maxZ = -81.5f;
+        const float lipHeight = 3.2f;
+        const int segX = 10;
+
+        float[] xs = new float[segX + 2];
+        float[] topY = new float[segX + 2];
+        float[] botY = new float[segX + 2];
+
+        float zMid = 0.5f * (minZ + maxZ);
+        for (int i = 0; i <= segX; i++)
+        {
+            float u = (float)i / segX;
+            float x = Mathf.Lerp(minX, maxX, u);
+            float groundMax = Mathf.Max(
+                SampleBaseTerrainY(x, minZ),
+                Mathf.Max(SampleBaseTerrainY(x, zMid), SampleBaseTerrainY(x, maxZ)));
+            float groundMin = Mathf.Min(
+                SampleBaseTerrainY(x, minZ),
+                Mathf.Min(SampleBaseTerrainY(x, zMid), SampleBaseTerrainY(x, maxZ)));
+            float rise = lipHeight * (0.72f * u + 0.28f * u * u);
+            xs[i] = x;
+            topY[i] = groundMax + rise;
+            botY[i] = groundMin - 0.35f;
+        }
+        {
+            float groundMinD = Mathf.Min(
+                SampleBaseTerrainY(dropX, minZ),
+                Mathf.Min(SampleBaseTerrainY(dropX, zMid), SampleBaseTerrainY(dropX, maxZ)));
+            xs[segX + 1] = dropX;
+            topY[segX + 1] = groundMinD - 0.15f;
+            botY[segX + 1] = groundMinD - 0.35f;
+        }
+
+        var verts = new List<Vector3>(256);
+        var tris = new List<int>(512);
+        void AddQuad(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+        {
+            int idx = verts.Count;
+            verts.Add(a); verts.Add(b); verts.Add(c); verts.Add(d);
+            tris.Add(idx); tris.Add(idx + 1); tris.Add(idx + 2);
+            tris.Add(idx); tris.Add(idx + 2); tris.Add(idx + 3);
+        }
+
+        for (int i = 0; i < xs.Length - 1; i++)
+        {
+            float x0 = xs[i], x1 = xs[i + 1];
+            float y0 = topY[i], y1 = topY[i + 1];
+            float b0 = botY[i], b1 = botY[i + 1];
+
+            // Top driving deck (+Y normal)
+            AddQuad(
+                new Vector3(x0, y0, minZ),
+                new Vector3(x0, y0, maxZ),
+                new Vector3(x1, y1, maxZ),
+                new Vector3(x1, y1, minZ));
+            // South side wall (-Z normal)
+            AddQuad(
+                new Vector3(x0, b0, minZ),
+                new Vector3(x0, y0, minZ),
+                new Vector3(x1, y1, minZ),
+                new Vector3(x1, b1, minZ));
+            // North side wall (+Z normal)
+            AddQuad(
+                new Vector3(x1, b1, maxZ),
+                new Vector3(x1, y1, maxZ),
+                new Vector3(x0, y0, maxZ),
+                new Vector3(x0, b0, maxZ));
+        }
+
+        var mesh = new Mesh { name = "Stage9A_BikeJumpRampMesh" };
+        mesh.SetVertices(verts);
+        mesh.SetTriangles(tris, 0);
+        mesh.RecalculateNormals();
+        mesh.RecalculateBounds();
+
+        bikeJumpRampGo = new GameObject("Stage9A_BikeJumpRamp");
+        bikeJumpRampGo.layer = Stage8Layers.Ground;
+        var mf = bikeJumpRampGo.AddComponent<MeshFilter>();
+        mf.sharedMesh = mesh;
+        var mr = bikeJumpRampGo.AddComponent<MeshRenderer>();
+        Shader litSh = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Sprites/Default");
+        var deckMat = new Material(litSh);
+        if (deckMat.HasProperty("_BaseColor")) deckMat.SetColor("_BaseColor", new Color(0.24f, 0.25f, 0.27f));
+        deckMat.color = new Color(0.24f, 0.25f, 0.27f);
+        mr.sharedMaterial = deckMat;
+        mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+        mr.receiveShadows = true;
+        var mc = bikeJumpRampGo.AddComponent<MeshCollider>();
+        mc.sharedMesh = mesh;
+        Physics.SyncTransforms();
+
+        // Hazard lip stripes & low side guardrails (non-collider visual accents)
+        var railMat = new Material(litSh);
+        if (railMat.HasProperty("_BaseColor")) railMat.SetColor("_BaseColor", new Color(0.11f, 0.12f, 0.14f));
+        railMat.color = new Color(0.11f, 0.12f, 0.14f);
+        var warnYellow = new Material(litSh);
+        if (warnYellow.HasProperty("_BaseColor")) warnYellow.SetColor("_BaseColor", new Color(0.95f, 0.72f, 0.12f));
+        warnYellow.color = new Color(0.95f, 0.72f, 0.12f);
+        var warnBlack = new Material(litSh);
+        if (warnBlack.HasProperty("_BaseColor")) warnBlack.SetColor("_BaseColor", new Color(0.08f, 0.08f, 0.09f));
+        warnBlack.color = new Color(0.08f, 0.08f, 0.09f);
+
+        float slopeRad = Mathf.Atan2(topY[segX] - topY[0], maxX - minX);
+        float rampLen = Mathf.Sqrt((maxX - minX) * (maxX - minX) + (topY[segX] - topY[0]) * (topY[segX] - topY[0]));
+        float midY = 0.5f * (topY[0] + topY[segX]);
+        for (int side = -1; side <= 1; side += 2)
+        {
+            var rail = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Destroy(rail.GetComponent<Collider>());
+            rail.name = side < 0 ? "RampRail_S" : "RampRail_N";
+            rail.transform.SetParent(bikeJumpRampGo.transform, false);
+            rail.transform.position = new Vector3(0.5f * (minX + maxX), midY + 0.22f, side < 0 ? minZ + 0.12f : maxZ - 0.12f);
+            rail.transform.rotation = Quaternion.Euler(0f, 0f, slopeRad * Mathf.Rad2Deg);
+            rail.transform.localScale = new Vector3(rampLen, 0.44f, 0.22f);
+            rail.GetComponent<MeshRenderer>().sharedMaterial = railMat;
+        }
+
+        float lipSlopeDeg = Mathf.Atan2(topY[segX] - topY[segX - 1], xs[segX] - xs[segX - 1]) * Mathf.Rad2Deg;
+        float stripeW = (maxZ - minZ - 0.5f) / 9f;
+        for (int s = 0; s < 9; s++)
+        {
+            var block = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Destroy(block.GetComponent<Collider>());
+            block.name = $"LipChevron_{s}";
+            block.transform.SetParent(bikeJumpRampGo.transform, false);
+            float sz = Mathf.Lerp(minZ + 0.25f + stripeW * 0.5f, maxZ - 0.25f - stripeW * 0.5f, s / 8f);
+            block.transform.position = new Vector3(maxX - 0.45f, topY[segX] - 0.05f, sz);
+            block.transform.rotation = Quaternion.Euler(0f, 0f, lipSlopeDeg);
+            block.transform.localScale = new Vector3(0.95f, 0.14f, stripeW * 0.92f);
+            block.GetComponent<MeshRenderer>().sharedMaterial = (s % 2 == 0) ? warnYellow : warnBlack;
+        }
+    }
+
     public static float SampleBaseTerrainY(float x, float z)
     {
         if (Physics.Raycast(new Vector3(x, 200f, z), Vector3.down, out RaycastHit hit, 400f, Stage8Layers.GroundMask, QueryTriggerInteraction.Ignore))
@@ -1444,6 +1612,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             string cname = hit.collider != null ? hit.collider.gameObject.name : "";
             isHardRoad = cname.IndexOf("Road", StringComparison.OrdinalIgnoreCase) >= 0
                 || cname.IndexOf("Lake", StringComparison.OrdinalIgnoreCase) >= 0
+                || cname.IndexOf("Ramp", StringComparison.OrdinalIgnoreCase) >= 0
                 || y <= -1.48f;
             var inst = activeInstance;
             if (inst != null && inst.CraterTerrain != null && inst.World != null && inst.World.CraterCount > 0)

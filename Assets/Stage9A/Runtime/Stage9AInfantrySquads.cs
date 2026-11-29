@@ -118,6 +118,9 @@ public class Stage9AInfantrySquads : MonoBehaviour
         public bool NextFootRight;
         public Transform ContactShadow;
         public MeshRenderer ContactShadowRenderer;
+        public bool HasVisPose;
+        public Vector2 VisXZ;
+        public float VisYawDeg;
         internal LodMixer Lod0;
         internal LodMixer Lod1;
         internal Stage9AProceduralRider.SoldierRigBindings BindingsLod0;
@@ -143,6 +146,10 @@ public class Stage9AInfantrySquads : MonoBehaviour
         public float MarkWheelDist;
         public float DustCooldown;
         public Transform ContactShadow;
+        public bool HasVisPose;
+        public Vector2 VisXZ;
+        public float VisYawDeg;
+        public bool WasAirborne;
         public readonly List<WheelEntry> Wheels = new List<WheelEntry>(4);
         public Stage9AProceduralRider.VehicleRideSockets Sockets;
         public readonly Stage9AGroundMarks.TrackRibbonState TireRibbon = new Stage9AGroundMarks.TrackRibbonState(1);
@@ -610,9 +617,34 @@ public class Stage9AInfantrySquads : MonoBehaviour
     public void UpdateBikeVisual(BikeVisual bv, in BikeSnapshot prev, in BikeSnapshot curr, float alpha, float frameDt = 0f)
     {
         if (bv == null || bv.Root == null) return;
-        float x = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.X), Stage9ARtsBootstrap.ToFloat(curr.Pos.X), alpha);
-        float z = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.Z), Stage9ARtsBootstrap.ToFloat(curr.Pos.Z), alpha);
-        float yawRad = Mathf.LerpAngle(Stage9ARtsBootstrap.ToFloat(prev.Yaw) * Mathf.Rad2Deg, Stage9ARtsBootstrap.ToFloat(curr.Yaw) * Mathf.Rad2Deg, alpha) * Mathf.Deg2Rad;
+        float rawX = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.X), Stage9ARtsBootstrap.ToFloat(curr.Pos.X), alpha);
+        float rawZ = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.Z), Stage9ARtsBootstrap.ToFloat(curr.Pos.Z), alpha);
+        float rawYawDeg = Mathf.LerpAngle(Stage9ARtsBootstrap.ToFloat(prev.Yaw) * Mathf.Rad2Deg, Stage9ARtsBootstrap.ToFloat(curr.Yaw) * Mathf.Rad2Deg, alpha);
+
+        float wdPrev = Stage9ARtsBootstrap.ToFloat(prev.WheelDist);
+        float wdCurr = Stage9ARtsBootstrap.ToFloat(curr.WheelDist);
+        float wheelDist = Mathf.Lerp(wdPrev, wdCurr, alpha);
+        float bikeSpeed = Mathf.Abs(wdCurr - wdPrev) / 0.05f;
+        bool isAirborne = curr.Airborne != 0 || (prev.Airborne != 0 && alpha < 0.999f);
+
+        Vector2 rawXZ = new Vector2(rawX, rawZ);
+        if (frameDt <= 0f || !bv.HasVisPose || (rawXZ - bv.VisXZ).sqrMagnitude > 16f || isAirborne || bv.WasAirborne != (curr.Airborne != 0))
+        {
+            bv.VisXZ = rawXZ;
+            bv.VisYawDeg = rawYawDeg;
+            bv.HasVisPose = true;
+        }
+        else
+        {
+            if (bikeSpeed >= 0.25f || (rawXZ - bv.VisXZ).magnitude >= 0.06f)
+                bv.VisXZ = Vector2.Lerp(bv.VisXZ, rawXZ, Mathf.Clamp01(frameDt * 22f));
+            if (bikeSpeed >= 0.25f || Mathf.Abs(Mathf.DeltaAngle(rawYawDeg, bv.VisYawDeg)) >= 2.0f)
+                bv.VisYawDeg = Mathf.LerpAngle(bv.VisYawDeg, rawYawDeg, Mathf.Clamp01(frameDt * 22f));
+        }
+
+        float x = bv.VisXZ.x;
+        float z = bv.VisXZ.y;
+        float yawRad = bv.VisYawDeg * Mathf.Deg2Rad;
         Vector3 fwd = new Vector3(Mathf.Cos(yawRad), 0f, Mathf.Sin(yawRad));
         if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
         else fwd.Normalize();
@@ -624,21 +656,37 @@ public class Stage9AInfantrySquads : MonoBehaviour
         Stage9ARtsBootstrap.SampleGroundSurface(rx, rz, out float yR, out _, out bool rearRoad);
         Stage9ARtsBootstrap.SampleGroundSurface(x, z, out float yC, out _, out bool centerRoad);
 
-        float avgY = Mathf.Max(yC, (yF + yR) * 0.5f) - ((centerRoad || rearRoad) ? 0.004f : 0.020f);
-        Vector3 slopeFwd = new Vector3(fx - rx, yF - yR, fz - rz);
-        if (slopeFwd.sqrMagnitude < 1e-4f) slopeFwd = fwd;
-        else slopeFwd.Normalize();
+        if (isAirborne)
+        {
+            float worldY = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.WorldY), Stage9ARtsBootstrap.ToFloat(curr.WorldY), alpha);
+            float pitchDeg = -Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.PitchRad), Stage9ARtsBootstrap.ToFloat(curr.PitchRad), alpha) * Mathf.Rad2Deg;
+            bv.Root.transform.SetPositionAndRotation(
+                new Vector3(x, worldY, z),
+                Quaternion.LookRotation(fwd, Vector3.up) * Quaternion.Euler(pitchDeg, 0f, 0f));
+        }
+        else
+        {
+            float avgY = Mathf.Max(yC, (yF + yR) * 0.5f) - ((centerRoad || rearRoad) ? 0.004f : 0.020f);
+            Vector3 slopeFwd = new Vector3(fx - rx, yF - yR, fz - rz);
+            if (slopeFwd.sqrMagnitude < 1e-4f) slopeFwd = fwd;
+            else slopeFwd.Normalize();
 
-        float leanDeg = curr.RiderUnitId < 0 ? 7f : 0f;
-        bv.Root.transform.SetPositionAndRotation(
-            new Vector3(x, avgY, z),
-            Quaternion.LookRotation(slopeFwd, Vector3.up) * Quaternion.Euler(0f, 0f, leanDeg));
+            float leanDeg = curr.RiderUnitId >= 0
+                ? Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.RollRad), Stage9ARtsBootstrap.ToFloat(curr.RollRad), alpha) * Mathf.Rad2Deg
+                : (bikeSpeed > 0.20f ? 0f : 5f);
+            bv.Root.transform.SetPositionAndRotation(
+                new Vector3(x, avgY, z),
+                Quaternion.LookRotation(slopeFwd, Vector3.up) * Quaternion.Euler(0f, 0f, leanDeg));
+
+            if (bv.WasAirborne && curr.Airborne == 0 && frameDt > 0f && vfxController != null)
+            {
+                vfxController.SpawnTrackDust(new Vector3(rx, yR + 0.16f, rz));
+                vfxController.SpawnTrackDust(new Vector3(fx, yF + 0.16f, fz));
+            }
+        }
+        bv.WasAirborne = curr.Airborne != 0;
         bv.GroundPos = bv.Root.transform.position;
 
-        float wdPrev = Stage9ARtsBootstrap.ToFloat(prev.WheelDist);
-        float wdCurr = Stage9ARtsBootstrap.ToFloat(curr.WheelDist);
-        float wheelDist = Mathf.Lerp(wdPrev, wdCurr, alpha);
-        float bikeSpeed = Mathf.Abs(wdCurr - wdPrev) / 0.05f;
         float angleDeg = (wheelDist / (0.33f * infantryScale)) * Mathf.Rad2Deg;
         float blurAlpha = Mathf.SmoothStep(2.2f, 10.5f, bikeSpeed) * 0.30f;
 
@@ -660,7 +708,7 @@ public class Stage9AInfantrySquads : MonoBehaviour
             }
         }
 
-        if (frameDt > 0f)
+        if (frameDt > 0f && !isAirborne)
         {
             if (wheelDist - bv.MarkWheelDist >= 0.38f)
             {
@@ -747,9 +795,31 @@ public class Stage9AInfantrySquads : MonoBehaviour
     {
         if (sv == null || sv.Root == null) return;
 
-        float x = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.X), Stage9ARtsBootstrap.ToFloat(curr.Pos.X), alpha);
-        float z = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.Z), Stage9ARtsBootstrap.ToFloat(curr.Pos.Z), alpha);
-        float hullRad = Mathf.LerpAngle(Stage9ARtsBootstrap.ToFloat(prev.HullAngle) * Mathf.Rad2Deg, Stage9ARtsBootstrap.ToFloat(curr.HullAngle) * Mathf.Rad2Deg, alpha) * Mathf.Deg2Rad;
+        float rawX = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.X), Stage9ARtsBootstrap.ToFloat(curr.Pos.X), alpha);
+        float rawZ = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.Z), Stage9ARtsBootstrap.ToFloat(curr.Pos.Z), alpha);
+        float rawYawDeg = Mathf.LerpAngle(Stage9ARtsBootstrap.ToFloat(prev.HullAngle) * Mathf.Rad2Deg, Stage9ARtsBootstrap.ToFloat(curr.HullAngle) * Mathf.Rad2Deg, alpha);
+        float dx = Stage9ARtsBootstrap.ToFloat(curr.Pos.X - prev.Pos.X);
+        float dz = Stage9ARtsBootstrap.ToFloat(curr.Pos.Z - prev.Pos.Z);
+        float simSpeed = Mathf.Sqrt(dx * dx + dz * dz) / 0.05f;
+        float speed = Mathf.Max(simSpeed, Stage9ARtsBootstrap.ToFloat(curr.ForwardSpeed));
+
+        Vector2 rawXZ = new Vector2(rawX, rawZ);
+        if (frameDt <= 0f || !sv.HasVisPose || (rawXZ - sv.VisXZ).sqrMagnitude > 16f || curr.MountedBikeId >= 0 || curr.Alive == 0)
+        {
+            sv.VisXZ = rawXZ;
+            sv.VisYawDeg = rawYawDeg;
+            sv.HasVisPose = true;
+        }
+        else
+        {
+            if (speed >= 0.30f || (rawXZ - sv.VisXZ).magnitude >= 0.06f)
+                sv.VisXZ = Vector2.Lerp(sv.VisXZ, rawXZ, Mathf.Clamp01(frameDt * 22f));
+            if (speed >= 0.30f || curr.IsFiring != 0 || Mathf.Abs(Mathf.DeltaAngle(rawYawDeg, sv.VisYawDeg)) >= 2.0f)
+                sv.VisYawDeg = Mathf.LerpAngle(sv.VisYawDeg, rawYawDeg, Mathf.Clamp01(frameDt * 22f));
+        }
+        float x = sv.VisXZ.x;
+        float z = sv.VisXZ.y;
+        float hullRad = sv.VisYawDeg * Mathf.Deg2Rad;
         Vector3 facingFwd = new Vector3(Mathf.Cos(hullRad), 0f, Mathf.Sin(hullRad));
         if (facingFwd.sqrMagnitude < 1e-4f) facingFwd = Vector3.forward;
         Vector3 facingRotFwd = facingFwd;
@@ -761,11 +831,6 @@ public class Stage9AInfantrySquads : MonoBehaviour
         sv.Root.transform.position = new Vector3(x, gy, z);
         sv.GroundPos = sv.Root.transform.position;
         Vector2 currXZ = new Vector2(x, z);
-
-        float dx = Stage9ARtsBootstrap.ToFloat(curr.Pos.X - prev.Pos.X);
-        float dz = Stage9ARtsBootstrap.ToFloat(curr.Pos.Z - prev.Pos.Z);
-        float simSpeed = Mathf.Sqrt(dx * dx + dz * dz) / 0.05f;
-        float speed = Mathf.Max(simSpeed, Stage9ARtsBootstrap.ToFloat(curr.ForwardSpeed));
 
         bool alive = curr.Alive != 0;
         if (!alive)

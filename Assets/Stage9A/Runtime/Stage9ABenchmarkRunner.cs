@@ -1168,7 +1168,116 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         yield return new WaitForEndOfFrame();
         CaptureScreenPng(Path.Combine(outDir, "city_seed3_dense150.png"));
 
-        // 6) Live Urban March & Reachability Probe (verify no hidden ±140 wall + send ALL Blue ground units deep to (195, -80) for 700 ticks)
+        // 5.5) Blue Stunt Ramp Jump + Mid-Air No-Steer Verification
+        bool bikeJumpAchieved = false;
+        int bikeJumpAirTicks = 0;
+        float bikeJumpMaxClearance = 0f;
+        bool bikeJumpUnsteeredAir = true;
+        bool capturedMidairShot = false;
+        int stuntSoldierId = -1;
+        float bestStuntDist = float.MaxValue;
+        Vector2 rampBikeStart = new Vector2(-25f, -86f);
+        for (int i = 0; i < bootstrap.World.TankCount; i++)
+        {
+            TankState u = bootstrap.World.Tanks[i];
+            if (u.Alive == 0 || u.Team != Team.Blue || u.Kind == UnitKind.Tank || u.Kind == UnitKind.Drone) continue;
+            float d = Vector2.Distance(new Vector2(Stage9ARtsBootstrap.ToFloat(u.Pos.X), Stage9ARtsBootstrap.ToFloat(u.Pos.Z)), rampBikeStart);
+            if (d < bestStuntDist) { bestStuntDist = d; stuntSoldierId = i; }
+        }
+        if (stuntSoldierId >= 0)
+        {
+            bootstrap.World.EnqueueCommand(new SimCommand
+            {
+                ExecuteTick = bootstrap.World.CurrentTick + 1,
+                Type = CommandType.Move,
+                Team = Team.Blue,
+                UnitIds = new[] { stuntSoldierId },
+                TargetPos = FixVec2.FromInts(36, -86)
+            });
+
+            int launchedBikeId = -1;
+            Fix32 launchYaw = Fix32.Zero;
+            bool sentTurnInterrupt = false;
+            for (int tick = 0; tick < 240; tick++)
+            {
+                bootstrap.World.Step();
+                TankState su = bootstrap.World.Tanks[stuntSoldierId];
+                if (su.MountedBikeId >= 0 && su.MountedBikeId < bootstrap.World.BikeCount)
+                {
+                    BikeState bk = bootstrap.World.Bikes[su.MountedBikeId];
+                    if (bk.Airborne != 0)
+                    {
+                        if (!bikeJumpAchieved)
+                        {
+                            bikeJumpAchieved = true;
+                            launchedBikeId = su.MountedBikeId;
+                            launchYaw = bk.Yaw;
+                        }
+                        bikeJumpAirTicks++;
+                        float gx = Stage9ARtsBootstrap.ToFloat(bk.Pos.X);
+                        float gz = Stage9ARtsBootstrap.ToFloat(bk.Pos.Z);
+                        float gy = Stage9ARtsBootstrap.SampleTerrainY(gx, gz);
+                        float clearance = Stage9ARtsBootstrap.ToFloat(bk.WorldY) - gy;
+                        if (clearance > bikeJumpMaxClearance) bikeJumpMaxClearance = clearance;
+
+                        if (bikeJumpAirTicks == 2 && !sentTurnInterrupt)
+                        {
+                            sentTurnInterrupt = true;
+                            bootstrap.World.EnqueueCommand(new SimCommand
+                            {
+                                ExecuteTick = bootstrap.World.CurrentTick + 1,
+                                Type = CommandType.Move,
+                                Team = Team.Blue,
+                                UnitIds = new[] { stuntSoldierId },
+                                TargetPos = FixVec2.FromInts(10, -155)
+                            });
+                        }
+                        if (sentTurnInterrupt && bikeJumpAirTicks > 2)
+                        {
+                            float dYaw = Mathf.Abs(Stage9ARtsBootstrap.ToFloat(Fix32.DeltaAngle(bk.Yaw, launchYaw)));
+                            if (dYaw > 0.05f) bikeJumpUnsteeredAir = false;
+                        }
+                        if (!capturedMidairShot && (bikeJumpAirTicks >= 6 || bk.VerticalVel.Raw <= 32768))
+                        {
+                            capturedMidairShot = true;
+                            bootstrap.SyncVisuals(1f, 0f);
+                            if (camCtrl?.cam != null)
+                            {
+                                float bx = Stage9ARtsBootstrap.ToFloat(bk.Pos.X);
+                                float by = Stage9ARtsBootstrap.ToFloat(bk.WorldY);
+                                float bz = Stage9ARtsBootstrap.ToFloat(bk.Pos.Z);
+                                Vector3 cp = new Vector3(bx - 12f, Mathf.Max(7.0f, by + 3.0f), bz - 16f);
+                                Vector3 look = new Vector3(bx - 1.5f, Mathf.Max(2.2f, by - 0.5f), bz);
+                                camCtrl.cam.transform.SetPositionAndRotation(cp, Quaternion.LookRotation((look - cp).normalized, Vector3.up));
+                                camCtrl.cam.fieldOfView = 46f;
+                                Shader.SetGlobalVector("_Stage8ActiveCamPos", cp);
+                            }
+                            yield return null;
+                            yield return new WaitForEndOfFrame();
+                            CaptureScreenPng(Path.Combine(outDir, "city_bike_jump_midair.png"));
+                        }
+                    }
+                    else if (bikeJumpAchieved && launchedBikeId >= 0)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        if (!capturedMidairShot)
+        {
+            bootstrap.SyncVisuals(1f, 0f);
+            yield return null;
+            yield return new WaitForEndOfFrame();
+            CaptureScreenPng(Path.Combine(outDir, "city_bike_jump_midair.png"));
+        }
+
+        // Reset clean world + dense city before full-army 900-tick urban march probe
+        grid = Stage9ARtsBootstrap.CreateExpandedPlayableGrid(SimMapGrid.LoadFromBytes(File.ReadAllBytes(gridPath)));
+        bootstrap.InitializeFromGridAndUnits(grid, tape, includeInfantry: true, allowWading: true, includeDrones: true);
+        bootstrap.RebuildCityWithSeed(350377u, 220);
+
+        // 6) Live Urban March & Reachability Probe (verify no hidden ±140 wall + send ALL Blue ground units deep to (195, -80) for 900 ticks)
         FixVec2 blueStage = FixVec2.FromInts(-55, -75);
         FlowField ffDeep = bootstrap.World.FlowFields.GetOrCompute(
             grid.WorldToCellX(Fix32.FromInt(210)),
@@ -1210,13 +1319,16 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
 
         int jitterReversals = 0;
         int tankJitterReversals = 0;
+        int bikeJitterReversals = 0;
+        int infantryJitterReversals = 0;
         for (int tick = 0; tick < 900; tick++)
         {
             bootstrap.World.Step();
             for (int i = 0; i < bootstrap.World.TankCount; i++)
             {
-                if (bootstrap.World.Tanks[i].Alive == 0 || bootstrap.World.Tanks[i].Kind == UnitKind.Drone) continue;
-                Vector2 curP = new Vector2(Stage9ARtsBootstrap.ToFloat(bootstrap.World.Tanks[i].Pos.X), Stage9ARtsBootstrap.ToFloat(bootstrap.World.Tanks[i].Pos.Z));
+                TankState u = bootstrap.World.Tanks[i];
+                if (u.Alive == 0 || u.Kind == UnitKind.Drone) continue;
+                Vector2 curP = new Vector2(Stage9ARtsBootstrap.ToFloat(u.Pos.X), Stage9ARtsBootstrap.ToFloat(u.Pos.Z));
                 Vector2 step = curP - prevUnitPos[i];
                 float stepMag = step.magnitude;
                 float prevMag = prevUnitStep[i].magnitude;
@@ -1225,8 +1337,12 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                     if (Vector2.Dot(prevUnitStep[i], step) < -0.35f * prevMag * stepMag)
                     {
                         jitterReversals++;
-                        if (bootstrap.World.Tanks[i].Kind == UnitKind.Tank)
+                        if (u.Kind == UnitKind.Tank)
                             tankJitterReversals++;
+                        else if (u.MountedBikeId >= 0)
+                            bikeJitterReversals++;
+                        else
+                            infantryJitterReversals++;
                     }
                 }
                 prevUnitPos[i] = curP;
@@ -1281,6 +1397,10 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         sb.AppendLine($"  \"grid_size\": \"{grid.Width}x{grid.Height}\",");
         sb.AppendLine($"  \"deep_city_reachable\": {(deepCityReachable ? "true" : "false")},");
         sb.AppendLine($"  \"south_zone_reachable\": {(southZoneReachable ? "true" : "false")},");
+        sb.AppendLine($"  \"bike_jump_achieved\": {(bikeJumpAchieved ? "true" : "false")},");
+        sb.AppendLine($"  \"bike_jump_air_ticks\": {bikeJumpAirTicks},");
+        sb.AppendLine($"  \"bike_jump_max_clearance\": {bikeJumpMaxClearance.ToString("0.00", CultureInfo.InvariantCulture)},");
+        sb.AppendLine($"  \"bike_jump_unsteered_air\": {(bikeJumpUnsteeredAir ? "true" : "false")},");
         sb.AppendLine($"  \"seed1\": {{ \"seed\": 104729, \"buildings\": {seed1Cnt}, \"tris\": {seed1Tris}, \"build_ms\": {seed1Ms.ToString("0.00", CultureInfo.InvariantCulture)} }},");
         sb.AppendLine($"  \"seed2\": {{ \"seed\": 224737, \"buildings\": {seed2Cnt}, \"build_ms\": {seed2Ms.ToString("0.00", CultureInfo.InvariantCulture)} }},");
         sb.AppendLine($"  \"seed3_dense\": {{ \"seed\": 350377, \"buildings\": {seed3Cnt}, \"tris\": {seed3Tris}, \"build_ms\": {seed3Ms.ToString("0.00", CultureInfo.InvariantCulture)}, \"fps_30f\": {denseFps.ToString("0.0", CultureInfo.InvariantCulture)} }},");
@@ -1291,11 +1411,13 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         sb.AppendLine($"  \"urban_march_avg_final_x\": {avgFinalX.ToString("0.0", CultureInfo.InvariantCulture)},");
         sb.AppendLine($"  \"urban_march_min_final_x\": {minFinalX.ToString("0.0", CultureInfo.InvariantCulture)},");
         sb.AppendLine($"  \"urban_march_tank_jitter_reversals\": {tankJitterReversals},");
+        sb.AppendLine($"  \"urban_march_bike_jitter_reversals\": {bikeJitterReversals},");
+        sb.AppendLine($"  \"urban_march_infantry_jitter_reversals\": {infantryJitterReversals},");
         sb.AppendLine($"  \"urban_march_jitter_reversals\": {jitterReversals},");
         sb.AppendLine($"  \"urban_march_wall_overlaps\": {wallOverlapEnd}");
         sb.AppendLine("}");
         File.WriteAllText(Path.Combine(outDir, "city_showcase_unity.json"), sb.ToString(), new UTF8Encoding(false));
-        Debug.Log($"[Stage9F] City Showcase PASS: grid={grid.Width}x{grid.Height} deepReach={deepCityReachable} southReach={southZoneReachable} seed1={seed1Cnt}({seed1Ms:0.0}ms) seed2={seed2Cnt}({seed2Ms:0.0}ms) dense={seed3Cnt}({seed3Ms:0.0}ms, {denseFps:0.0} FPS) past140={blueTanksPast140}/{blueTanksAlive} nearGoal={blueTanksNearGoal}/{blueTanksAlive} avgX={avgFinalX:0.0} minX={minFinalX:0.0} tankJitter={tankJitterReversals} totalJitter={jitterReversals} wallOverlap={wallOverlapEnd}");
+        Debug.Log($"[Stage9F] City Showcase PASS: grid={grid.Width}x{grid.Height} deepReach={deepCityReachable} southReach={southZoneReachable} jump={bikeJumpAchieved}(ticks={bikeJumpAirTicks}, clear={bikeJumpMaxClearance:0.00}m, noSteer={bikeJumpUnsteeredAir}) seed1={seed1Cnt}({seed1Ms:0.0}ms) seed2={seed2Cnt}({seed2Ms:0.0}ms) dense={seed3Cnt}({seed3Ms:0.0}ms, {denseFps:0.0} FPS) past140={blueTanksPast140}/{blueTanksAlive} nearGoal={blueTanksNearGoal}/{blueTanksAlive} avgX={avgFinalX:0.0} minX={minFinalX:0.0} tankJitter={tankJitterReversals} bikeJitter={bikeJitterReversals} infJitter={infantryJitterReversals} wallOverlap={wallOverlapEnd}");
         Application.Quit(0);
     }
 

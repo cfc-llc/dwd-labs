@@ -183,7 +183,14 @@ namespace Dwd.SimCore
         public int Id;
         public byte Active;
         public FixVec2 Pos;
+        public FixVec2 Vel;
         public Fix32 Yaw;
+        public Fix32 WorldY;
+        public Fix32 VerticalVel;
+        public Fix32 PitchRad;
+        public Fix32 RollRad;
+        public byte Airborne;
+        public byte GroundInit;
         public int RiderUnitId;
         public int ReservedByUnitId;
         public Fix32 WheelDist;
@@ -269,6 +276,10 @@ namespace Dwd.SimCore
         public byte Active;
         public FixVec2 Pos;
         public Fix32 Yaw;
+        public Fix32 WorldY;
+        public Fix32 PitchRad;
+        public Fix32 RollRad;
+        public byte Airborne;
         public int RiderUnitId;
         public Fix32 WheelDist;
     }

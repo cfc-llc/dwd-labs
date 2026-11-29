@@ -54,6 +54,16 @@ namespace Dwd.SimCore
         private readonly byte[] roleBuffer = new byte[128];
         private readonly FixVec2[] preStepPos;
         private readonly byte[] wallContactTicks;
+        private readonly FixVec2[] prevStepDelta;
+        private readonly FixVec2[] oscWindowAnchor;
+        private readonly Fix32[] oscPathAccum;
+        private readonly byte[] oscWindowTick;
+        private readonly byte[] oscReversalCount;
+        private readonly byte[] calmHoldTicks;
+        private readonly sbyte[] bypassSide;
+        private readonly byte[] bypassHoldTicks;
+        private readonly byte[] bikeSeekStuckTicks;
+        public Func<Fix32, Fix32, Fix32> GroundHeightSampler;
         private int nextCommandSeq = 1;
 
         public SimWorld(SimMapGrid map, SimConfig config, uint seed = 0x13579BDFu, int maxTanks = 128, int maxProjectiles = 256)
@@ -70,6 +80,15 @@ namespace Dwd.SimCore
             Tanks = new TankState[maxTanks];
             preStepPos = new FixVec2[maxTanks];
             wallContactTicks = new byte[maxTanks];
+            prevStepDelta = new FixVec2[maxTanks];
+            oscWindowAnchor = new FixVec2[maxTanks];
+            oscPathAccum = new Fix32[maxTanks];
+            oscWindowTick = new byte[maxTanks];
+            oscReversalCount = new byte[maxTanks];
+            calmHoldTicks = new byte[maxTanks];
+            bypassSide = new sbyte[maxTanks];
+            bypassHoldTicks = new byte[maxTanks];
+            bikeSeekStuckTicks = new byte[maxTanks];
             PrevTankSnapshots = new TankSnapshot[maxTanks];
             CurrTankSnapshots = new TankSnapshot[maxTanks];
 
@@ -104,6 +123,15 @@ namespace Dwd.SimCore
             if (TankCount >= Tanks.Length) throw new InvalidOperationException("Unit capacity exceeded");
             int id = TankCount++;
             wallContactTicks[id] = 0;
+            prevStepDelta[id] = FixVec2.Zero;
+            oscWindowAnchor[id] = pos;
+            oscPathAccum[id] = Fix32.Zero;
+            oscWindowTick[id] = 0;
+            oscReversalCount[id] = 0;
+            calmHoldTicks[id] = 0;
+            bypassSide[id] = 0;
+            bypassHoldTicks[id] = 0;
+            bikeSeekStuckTicks[id] = 0;
             if (kind != UnitKind.Drone)
             {
                 int cx = Map.WorldToCellX(pos.X);
@@ -186,6 +214,9 @@ namespace Dwd.SimCore
             coverObstacles.Add(new CoverObstacle { Pos = new FixVec2(Fix32.FromMilli(12200),  Fix32.FromMilli(7200)),   Radius = Fix32.FromMilli(850) });
         }
 
+        private Fix32 SampleGroundHeight(FixVec2 pos) =>
+            GroundHeightSampler != null ? GroundHeightSampler(pos.X, pos.Z) : Fix32.Zero;
+
         public int SpawnBike(FixVec2 pos, Fix32 yaw)
         {
             if (BikeCount >= MaxBikes) return -1;
@@ -195,12 +226,20 @@ namespace Dwd.SimCore
                 pos = Map.CellCenterWorld(wx, wz);
 
             int id = BikeCount++;
+            Fix32 gY = SampleGroundHeight(pos);
             Bikes[id] = new BikeState
             {
                 Id = id,
                 Active = 1,
                 Pos = pos,
+                Vel = FixVec2.Zero,
                 Yaw = Fix32.NormalizeAngle(yaw),
+                WorldY = gY,
+                VerticalVel = Fix32.Zero,
+                PitchRad = Fix32.Zero,
+                RollRad = Fix32.Zero,
+                Airborne = 0,
+                GroundInit = (byte)(GroundHeightSampler != null ? 1 : 0),
                 RiderUnitId = -1,
                 ReservedByUnitId = -1,
                 WheelDist = Fix32.Zero
@@ -226,6 +265,9 @@ namespace Dwd.SimCore
             };
             for (int i = 0; i < blueStaging.Length; i++)
                 SpawnBike(blueStaging[i], blueFacing);
+
+            // Dedicated Blue test bike lined up straight west of the wasteland stunt ramp (x = -7..+3, z = -86)
+            SpawnBike(new FixVec2(Fix32.FromInt(-25), Fix32.FromInt(-86)), Fix32.Zero);
 
             FixVec2[] redStaging =
             {
@@ -298,6 +340,9 @@ namespace Dwd.SimCore
             SpawnUnit(UnitKind.Sniper, Team.Red, new FixVec2(Fix32.FromInt(14), Fix32.FromInt(4)), redFacing);
             SpawnUnit(UnitKind.Sniper, Team.Red, new FixVec2(Fix32.FromInt(50), Fix32.FromInt(9)), redFacing);
             SpawnUnit(UnitKind.Sniper, Team.Red, new FixVec2(Fix32.FromInt(48), Fix32.FromInt(5)), redFacing);
+
+            // Dedicated Blue scout right behind the ramp runway bike (-25, -86) for jump testing
+            SpawnUnit(UnitKind.Rifleman, Team.Blue, new FixVec2(Fix32.FromInt(-27), Fix32.FromInt(-86)), Fix32.Zero);
 
             SpawnMapEMotos(10);
         }
@@ -487,15 +532,8 @@ namespace Dwd.SimCore
             UpdateTanks();
             ResolveCollisions();
             EnforceMaxTickDisplacement();
-            for (int i = 0; i < TankCount; i++)
-            {
-                int mbid = Tanks[i].MountedBikeId;
-                if (Tanks[i].Alive != 0 && mbid >= 0 && mbid < BikeCount)
-                {
-                    Bikes[mbid].Pos = Tanks[i].Pos;
-                    Bikes[mbid].Yaw = Tanks[i].HullAngle;
-                }
-            }
+            StepBikeVerticalPhysics(Config.TickDt);
+            StepAntiTwitchMonitor();
             UpdateProjectiles();
 
             CurrentTick++;
@@ -922,6 +960,12 @@ namespace Dwd.SimCore
                     moveDir = t.AoeDisperseDir;
                 }
 
+                if (Map.HasBuildings && calmHoldTicks[i] > 0)
+                {
+                    calmHoldTicks[i]--;
+                    wantsMove = false;
+                }
+
                 ApplyHullSteeringAndDrive(i, ref t, wantsMove, moveDir, fireTargetId, dt, forestTurnScale);
 
                 // Turret tracking & firing
@@ -1321,14 +1365,20 @@ namespace Dwd.SimCore
             if (bid >= 0 && bid < BikeCount)
             {
                 ref BikeState b = ref Bikes[bid];
-                FixVec2 right = new FixVec2(-Fix32.Sin(b.Yaw), Fix32.Cos(b.Yaw));
-                FixVec2 parkPos = t.Pos + right * Fix32.FromMilli(950);
-                int cx = Map.WorldToCellX(parkPos.X);
-                int cz = Map.WorldToCellZ(parkPos.Z);
-                b.Pos = !Map.IsBlocked(cx, cz) ? parkPos : t.Pos;
+                if (b.Airborne != 0) return;
+                b.Pos = t.Pos;
+                b.Vel = t.Vel;
                 b.Yaw = t.HullAngle;
+                b.RollRad = Fix32.Zero;
                 b.RiderUnitId = -1;
                 b.ReservedByUnitId = -1;
+
+                FixVec2 right = new FixVec2(-Fix32.Sin(b.Yaw), Fix32.Cos(b.Yaw));
+                FixVec2 stepOff = t.Pos + right * Fix32.FromMilli(950);
+                int cx = Map.WorldToCellX(stepOff.X);
+                int cz = Map.WorldToCellZ(stepOff.Z);
+                if (!Map.IsBlocked(cx, cz))
+                    t.Pos = stepOff;
             }
             t.MountedBikeId = -1;
             t.TargetBikeId = -1;
@@ -1469,6 +1519,19 @@ namespace Dwd.SimCore
             t.Cover = CoverKind.None;
             t.IsProne = 0;
 
+            // Airborne motorcycles follow pure ballistic momentum with zero rider control or dismount
+            if (t.MountedBikeId >= 0 && t.MountedBikeId < BikeCount && Bikes[t.MountedBikeId].Airborne != 0)
+            {
+                t.IsFiring = 0;
+                t.AimTargetPos = t.Pos + FixVec2.FromDirAngle(t.HullAngle) * Fix32.FromInt(6);
+                t.HullAngVel = Fix32.Zero;
+                FixVec2 airMove = t.Vel * dt;
+                t.Pos = t.Pos + airMove;
+                t.TrackDist = t.TrackDist + airMove.Length();
+                Bikes[t.MountedBikeId].WheelDist += airMove.Length();
+                return;
+            }
+
             bool groundFireActive = false;
             FixVec2 groundFirePos = FixVec2.Zero;
 
@@ -1580,13 +1643,17 @@ namespace Dwd.SimCore
                 }
             }
 
-            // E-Moto instant dismount on combat encounter or arrival
+            bool calmHolding = calmHoldTicks[selfId] > 0;
+            if (calmHolding)
+                calmHoldTicks[selfId]--;
+
+            // E-Moto instant dismount on combat encounter or arrival (suppressed while calm-holding bypass pause)
             if (fireTargetId >= 0)
             {
                 ReleaseBikeReservation(ref t);
                 if (t.MountedBikeId >= 0) DismountBike(ref t);
             }
-            else if (t.MountedBikeId >= 0)
+            else if (t.MountedBikeId >= 0 && !calmHolding)
             {
                 Fix32 goalDist = FixVec2.Distance(t.Pos, t.AssignedGoalPos);
                 if (!wantsMove || t.OrderType == OrderType.None || goalDist <= Fix32.FromMilli(2400))
@@ -1602,7 +1669,10 @@ namespace Dwd.SimCore
                 {
                     ref readonly BikeState rb = ref Bikes[t.TargetBikeId];
                     if (rb.Active == 0 || rb.RiderUnitId >= 0 || (rb.ReservedByUnitId >= 0 && rb.ReservedByUnitId != selfId))
+                    {
                         t.TargetBikeId = -1;
+                        bikeSeekStuckTicks[selfId] = 0;
+                    }
                 }
                 if (t.TargetBikeId < 0)
                 {
@@ -1625,6 +1695,7 @@ namespace Dwd.SimCore
                         {
                             Bikes[bestBid].ReservedByUnitId = selfId;
                             t.TargetBikeId = bestBid;
+                            bikeSeekStuckTicks[selfId] = 0;
                         }
                     }
                 }
@@ -1637,14 +1708,42 @@ namespace Dwd.SimCore
                         int bid = t.TargetBikeId;
                         t.MountedBikeId = bid;
                         t.TargetBikeId = -1;
+                        bikeSeekStuckTicks[selfId] = 0;
                         Bikes[bid].RiderUnitId = selfId;
                         Bikes[bid].ReservedByUnitId = selfId;
                         t.Pos = Bikes[bid].Pos;
+                        t.HullAngle = Bikes[bid].Yaw;
+                        t.TurretAngle = Bikes[bid].Yaw;
+                        t.HullAngVel = Fix32.Zero;
+                        t.Vel = Bikes[bid].Vel;
                     }
                     else
                     {
-                        wantsMove = true;
-                        moveDir = (bikePos - t.Pos).Normalized();
+                        if (t.Vel.Length() < Fix32.FromMilli(400))
+                            bikeSeekStuckTicks[selfId]++;
+                        else
+                            bikeSeekStuckTicks[selfId] = 0;
+
+                        if (bikeSeekStuckTicks[selfId] > 25)
+                        {
+                            ReleaseBikeReservation(ref t);
+                            bikeSeekStuckTicks[selfId] = 0;
+                        }
+                        else
+                        {
+                            wantsMove = true;
+                            if (Map.HasClearWalkLine(t.Pos, bikePos))
+                            {
+                                moveDir = (bikePos - t.Pos).Normalized();
+                            }
+                            else
+                            {
+                                int bgx = Map.WorldToCellX(bikePos.X);
+                                int bgz = Map.WorldToCellZ(bikePos.Z);
+                                FixVec2 ffDir = FlowFields.GetOrCompute(bgx, bgz, CurrentTick).SampleDirection(Map, t.Pos);
+                                moveDir = ffDir.LengthSqRaw() > 0 ? ffDir : (bikePos - t.Pos).Normalized();
+                            }
+                        }
                     }
                 }
             }
@@ -1699,7 +1798,13 @@ namespace Dwd.SimCore
                 moveDir = t.AoeDisperseDir;
             }
 
-            ApplyInfantrySteeringAndDrive(selfId, ref t, wantsMove, moveDir, fireTargetId, dt);
+            if (calmHolding)
+                wantsMove = false;
+
+            if (t.MountedBikeId >= 0)
+                ApplyBikeSteeringAndDrive(selfId, ref t, wantsMove, moveDir, dt);
+            else
+                ApplyInfantrySteeringAndDrive(selfId, ref t, wantsMove, moveDir, fireTargetId, dt);
 
             if (t.MountedBikeId < 0 && !wantsMove && (fireTargetId >= 0 || groundFireActive))
             {
@@ -1739,17 +1844,18 @@ namespace Dwd.SimCore
             }
         }
 
-        private void ApplyInfantrySteeringAndDrive(int selfId, ref TankState t, bool wantsMove, FixVec2 moveDir, int fireTargetId, Fix32 dt)
+        private void ApplyBikeSteeringAndDrive(int selfId, ref TankState t, bool wantsMove, FixVec2 moveDir, Fix32 dt)
         {
-            bool mounted = t.MountedBikeId >= 0;
+            int bid = t.MountedBikeId;
             bool inForest = Map.IsForestWorld(t.Pos);
-            Fix32 maxSpeed = mounted
-                ? Fix32.FromMilli(11500) * (inForest ? Fix32.FromMilli(820) : Fix32.One)
-                : GetUnitSpeed(t.Kind) * (inForest ? GetForestSpeedMul(t.Kind) : Fix32.One);
-            Fix32 accel = Fix32.FromInt(mounted ? 20 : 18);
-            Fix32 decel = Fix32.FromInt(mounted ? 26 : 24);
-            Fix32 turnRate = Fix32.FromInt(mounted ? 8 : (t.Kind == UnitKind.Rifleman ? 12 : 10));
-            Fix32 selfR = mounted ? Fix32.FromMilli(1100) : GetUnitRadius(t.Kind);
+            Fix32 maxSpeed = Fix32.FromInt(12) * (inForest ? Fix32.FromMilli(820) : Fix32.One);
+            Fix32 accel = Fix32.FromMilli(9500);
+            Fix32 brakeDecel = Fix32.FromInt(14);
+            Fix32 tractionAccel = Fix32.FromInt(22);
+            Fix32 maxTurnRate = Fix32.FromMilli(3200);
+            Fix32 turnAccel = Fix32.FromInt(11);
+            Fix32 yawDeadband = Fix32.FromMilli(45);
+            Fix32 selfR = Fix32.FromMilli(1100);
 
             if (wantsMove && moveDir.LengthSqRaw() > 0)
             {
@@ -1761,16 +1867,175 @@ namespace Dwd.SimCore
                 {
                     int otherId = queryBuffer[k];
                     if (otherId == selfId) continue;
+                    if (Tanks[otherId].Kind == UnitKind.Drone) continue;
                     if (Tanks[otherId].Alive == 0 && Tanks[otherId].Kind != UnitKind.Tank) continue;
 
                     FixVec2 diff = t.Pos - Tanks[otherId].Pos;
                     Fix32 d = diff.Length();
-                    Fix32 otherR = Tanks[otherId].Alive == 0 ? Fix32.FromMilli(3800) : GetUnitRadius(Tanks[otherId].Kind);
-                    Fix32 comfort = (selfR + otherR) * Fix32.FromMilli(1450);
+                    if (d <= Fix32.Epsilon) continue;
+
+                    bool isFootSoldier = Tanks[otherId].Alive != 0 && Tanks[otherId].Kind != UnitKind.Tank && Tanks[otherId].MountedBikeId < 0;
+                    if (isFootSoldier)
+                    {
+                        Fix32 footComfort = Fix32.FromMilli(2000);
+                        if (d < footComfort)
+                        {
+                            Fix32 fw = (footComfort - d) / footComfort;
+                            sepForce = sepForce + (diff / d) * (fw * Fix32.FromMilli(350));
+                        }
+                        continue;
+                    }
+
+                    Fix32 otherR = Tanks[otherId].Alive == 0
+                        ? Fix32.FromMilli(3800)
+                        : (Tanks[otherId].MountedBikeId >= 0 ? Fix32.FromMilli(1100) : GetUnitRadius(Tanks[otherId].Kind));
+                    Fix32 comfort = (selfR + otherR) * Fix32.FromMilli(1250);
+                    if (d < comfort)
+                    {
+                        FixVec2 away = diff / d;
+                        Fix32 w = (comfort - d) / comfort;
+                        Fix32 aheadDot = FixVec2.Dot(refDir, -away);
+                        sepForce = sepForce + away * (w * Fix32.FromMilli(900));
+                        if (aheadDot > Fix32.FromMilli(500))
+                        {
+                            if (bypassHoldTicks[selfId] == 0 || bypassSide[selfId] == 0)
+                            {
+                                Fix32 cross = refDir.X * (-away.Z) - refDir.Z * (-away.X);
+                                if (Fix32.Abs(cross) < Fix32.FromMilli(100))
+                                    bypassSide[selfId] = (sbyte)(otherId < selfId ? 1 : -1);
+                                else
+                                    bypassSide[selfId] = (sbyte)(cross >= Fix32.Zero ? 1 : -1);
+                                bypassHoldTicks[selfId] = 18;
+                            }
+                            FixVec2 tang = bypassSide[selfId] >= 0
+                                ? new FixVec2(refDir.Z, -refDir.X)
+                                : new FixVec2(-refDir.Z, refDir.X);
+                            sepForce = sepForce + tang * (w * Fix32.FromMilli(1150));
+                        }
+                    }
+                }
+
+                if (Map.HasBuildings && wallContactTicks[selfId] > 0)
+                    sepForce = sepForce * Fix32.FromMilli(400);
+
+                Fix32 backComp = FixVec2.Dot(sepForce, refDir);
+                Fix32 maxBack = -Fix32.FromMilli(350);
+                if (backComp < maxBack)
+                    sepForce = sepForce - refDir * (backComp - maxBack);
+
+                Fix32 maxSepMag = Fix32.One;
+                if (sepForce.LengthSqRaw() > (long)maxSepMag.Raw * maxSepMag.Raw)
+                    sepForce = sepForce.Normalized() * maxSepMag;
+
+                FixVec2 steer = refDir + sepForce;
+                FixVec2 steerDir = steer.LengthSqRaw() > 0 ? steer.Normalized() : refDir;
+                Fix32 targetYaw = Fix32.Atan2(steerDir.Z, steerDir.X);
+                Fix32 angErr = Fix32.DeltaAngle(t.HullAngle, targetYaw);
+                Fix32 absAngErr = Fix32.Abs(angErr);
+                Fix32 desiredAngVel = Fix32.Zero;
+                if (absAngErr > yawDeadband)
+                {
+                    Fix32 brakeAngVel = Fix32.Sqrt(turnAccel * 2 * absAngErr);
+                    Fix32 mag = Fix32.Min(maxTurnRate, brakeAngVel);
+                    desiredAngVel = angErr.Raw >= 0 ? mag : -mag;
+                }
+                t.HullAngVel = MoveTowardsFix(t.HullAngVel, desiredAngVel, turnAccel * dt);
+                t.HullAngle = Fix32.NormalizeAngle(t.HullAngle + t.HullAngVel * dt);
+                t.TurretAngle = t.HullAngle;
+
+                FixVec2 hullFwd = FixVec2.FromDirAngle(t.HullAngle);
+                Fix32 align = FixVec2.Dot(hullFwd, steerDir);
+                Fix32 speedScale = align >= Fix32.FromMilli(550)
+                    ? align
+                    : (align >= Fix32.FromMilli(200) ? ((align - Fix32.FromMilli(200)) * Fix32.FromMilli(1570)) : Fix32.Zero);
+                Fix32 desiredSpeed = maxSpeed * speedScale;
+
+                Fix32 distToSlot = FixVec2.Distance(t.Pos, t.AssignedGoalPos);
+                if (distToSlot < Fix32.FromInt(7))
+                {
+                    Fix32 brakeDist = Fix32.Max(Fix32.Zero, distToSlot - Fix32.FromMilli(300));
+                    Fix32 cap = Fix32.Sqrt(brakeDecel * 2 * brakeDist);
+                    desiredSpeed = Fix32.Min(desiredSpeed, Fix32.Max(Fix32.FromMilli(1200), cap));
+                }
+
+                Fix32 curFwdSpeed = Fix32.Max(Fix32.Zero, FixVec2.Dot(t.Vel, hullFwd));
+                Fix32 rate = desiredSpeed > curFwdSpeed ? accel : brakeDecel;
+                Fix32 nextSpeed = MoveTowardsFix(curFwdSpeed, desiredSpeed, rate * dt);
+                t.Vel = MoveTowardsVec(t.Vel, hullFwd * nextSpeed, tractionAccel * dt);
+
+                if (bid >= 0 && bid < BikeCount)
+                {
+                    Fix32 targetRoll = Fix32.Clamp((t.HullAngVel * curFwdSpeed) * Fix32.FromMilli(24), -Fix32.FromMilli(420), Fix32.FromMilli(420));
+                    Bikes[bid].RollRad = MoveTowardsFix(Bikes[bid].RollRad, targetRoll, Fix32.FromMilli(2800) * dt);
+                }
+            }
+            else
+            {
+                t.HullAngVel = MoveTowardsFix(t.HullAngVel, Fix32.Zero, turnAccel * dt);
+                t.HullAngle = Fix32.NormalizeAngle(t.HullAngle + t.HullAngVel * dt);
+                t.TurretAngle = t.HullAngle;
+                t.Vel = MoveTowardsVec(t.Vel, FixVec2.Zero, brakeDecel * dt);
+                if (bid >= 0 && bid < BikeCount)
+                    Bikes[bid].RollRad = MoveTowardsFix(Bikes[bid].RollRad, Fix32.Zero, Fix32.FromMilli(2800) * dt);
+            }
+
+            FixVec2 stepMove = t.Vel * dt;
+            t.Pos = t.Pos + stepMove;
+            t.TrackDist = t.TrackDist + stepMove.Length();
+            if (bid >= 0 && bid < BikeCount)
+                Bikes[bid].WheelDist += stepMove.Length();
+        }
+
+        private void ApplyInfantrySteeringAndDrive(int selfId, ref TankState t, bool wantsMove, FixVec2 moveDir, int fireTargetId, Fix32 dt)
+        {
+            bool inForest = Map.IsForestWorld(t.Pos);
+            Fix32 maxSpeed = GetUnitSpeed(t.Kind) * (inForest ? GetForestSpeedMul(t.Kind) : Fix32.One);
+            Fix32 accel = Fix32.FromInt(18);
+            Fix32 decel = Fix32.FromInt(24);
+            Fix32 turnRate = Fix32.FromInt(t.Kind == UnitKind.Rifleman ? 12 : 10);
+            Fix32 selfR = GetUnitRadius(t.Kind);
+
+            if (wantsMove && moveDir.LengthSqRaw() > 0)
+            {
+                FixVec2 refDir = moveDir.Normalized();
+                FixVec2 sepForce = FixVec2.Zero;
+                Fix32 queryRad = Fix32.FromInt(7);
+                int nCount = Spatial.QueryRadius(t.Pos, queryRad, Tanks, queryBuffer, queryBuffer.Length);
+                for (int k = 0; k < nCount; k++)
+                {
+                    int otherId = queryBuffer[k];
+                    if (otherId == selfId) continue;
+                    if (Tanks[otherId].Kind == UnitKind.Drone) continue;
+                    if (Tanks[otherId].Alive == 0 && Tanks[otherId].Kind != UnitKind.Tank) continue;
+
+                    FixVec2 diff = t.Pos - Tanks[otherId].Pos;
+                    Fix32 d = diff.Length();
+                    Fix32 otherR = Tanks[otherId].Alive == 0
+                        ? Fix32.FromMilli(3800)
+                        : (Tanks[otherId].MountedBikeId >= 0 ? Fix32.FromMilli(1100) : GetUnitRadius(Tanks[otherId].Kind));
+                    Fix32 comfort = (selfR + otherR) * Fix32.FromMilli(1250);
                     if (d > Fix32.Epsilon && d < comfort)
                     {
+                        FixVec2 away = diff / d;
                         Fix32 w = (comfort - d) / comfort;
-                        sepForce = sepForce + diff.Normalized() * (w * Fix32.FromMilli(1250));
+                        Fix32 aheadDot = FixVec2.Dot(refDir, -away);
+                        sepForce = sepForce + away * (w * Fix32.FromMilli(950));
+                        if (aheadDot > Fix32.FromMilli(550))
+                        {
+                            if (bypassHoldTicks[selfId] == 0 || bypassSide[selfId] == 0)
+                            {
+                                Fix32 cross = refDir.X * (-away.Z) - refDir.Z * (-away.X);
+                                if (Fix32.Abs(cross) < Fix32.FromMilli(100))
+                                    bypassSide[selfId] = (sbyte)(otherId < selfId ? 1 : -1);
+                                else
+                                    bypassSide[selfId] = (sbyte)(cross >= Fix32.Zero ? 1 : -1);
+                                bypassHoldTicks[selfId] = 18;
+                            }
+                            FixVec2 tang = bypassSide[selfId] >= 0
+                                ? new FixVec2(refDir.Z, -refDir.X)
+                                : new FixVec2(-refDir.Z, refDir.X);
+                            sepForce = sepForce + tang * (w * Fix32.FromMilli(900));
+                        }
                     }
                 }
 
@@ -1780,11 +2045,17 @@ namespace Dwd.SimCore
                     turnRate = turnRate * Fix32.FromMilli(650);
                 }
 
-                FixVec2 steer = (refDir + sepForce);
+                Fix32 backComp = FixVec2.Dot(sepForce, refDir);
+                Fix32 maxBack = -Fix32.FromMilli(450);
+                if (backComp < maxBack)
+                    sepForce = sepForce - refDir * (backComp - maxBack);
+
+                Fix32 maxSepMag = Fix32.FromMilli(1050);
+                if (sepForce.LengthSqRaw() > (long)maxSepMag.Raw * maxSepMag.Raw)
+                    sepForce = sepForce.Normalized() * maxSepMag;
+
+                FixVec2 steer = refDir + sepForce;
                 FixVec2 steerDir = steer.LengthSqRaw() > 0 ? steer.Normalized() : refDir;
-                Fix32 targetYaw = Fix32.Atan2(steerDir.Z, steerDir.X);
-                t.HullAngle = Fix32.MoveTowardsAngle(t.HullAngle, targetYaw, turnRate * dt);
-                t.TurretAngle = t.HullAngle;
 
                 Fix32 desiredSpeed = maxSpeed;
                 Fix32 distToSlot = FixVec2.Distance(t.Pos, t.AssignedGoalPos);
@@ -1794,31 +2065,24 @@ namespace Dwd.SimCore
                     desiredSpeed = Fix32.Min(desiredSpeed, Fix32.Max(Fix32.FromMilli(900), cap));
                 }
 
-                Fix32 curSpeed = t.Vel.Length();
-                Fix32 nextSpeed = MoveTowardsFix(curSpeed, desiredSpeed, (desiredSpeed > curSpeed ? accel : decel) * dt);
-                t.Vel = steerDir * nextSpeed;
+                FixVec2 desiredVel = steerDir * desiredSpeed;
+                t.Vel = MoveTowardsVec(t.Vel, desiredVel, accel * dt);
+                Fix32 actualSpd = t.Vel.Length();
+                if (actualSpd > Fix32.FromMilli(550))
+                {
+                    Fix32 targetYaw = Fix32.Atan2(t.Vel.Z, t.Vel.X);
+                    t.HullAngle = Fix32.MoveTowardsAngle(t.HullAngle, targetYaw, turnRate * dt);
+                    t.TurretAngle = t.HullAngle;
+                }
             }
             else
             {
-                Fix32 curSpeed = t.Vel.Length();
-                if (curSpeed > Fix32.Epsilon)
-                {
-                    Fix32 nextSpeed = MoveTowardsFix(curSpeed, Fix32.Zero, decel * dt);
-                    t.Vel = (t.Vel / curSpeed) * nextSpeed;
-                }
-                else
-                {
-                    t.Vel = FixVec2.Zero;
-                }
+                t.Vel = MoveTowardsVec(t.Vel, FixVec2.Zero, decel * dt);
             }
 
             FixVec2 stepMove = t.Vel * dt;
             t.Pos = t.Pos + stepMove;
             t.TrackDist = t.TrackDist + stepMove.Length();
-            if (mounted && t.MountedBikeId < BikeCount)
-            {
-                Bikes[t.MountedBikeId].WheelDist += stepMove.Length();
-            }
         }
 
         private void ApplyHullSteeringAndDrive(int selfId, ref TankState t, bool wantsMove, FixVec2 moveDir, int fireTargetId, Fix32 dt, Fix32 forestTurnScale)
@@ -1920,6 +2184,21 @@ namespace Dwd.SimCore
                                 sideDir = new FixVec2(refDir.Z, -refDir.X);
                             else if (t.TacticalRole == 2)
                                 sideDir = new FixVec2(-refDir.Z, refDir.X);
+                            else if (Map.HasBuildings)
+                            {
+                                if (bypassHoldTicks[selfId] == 0 || bypassSide[selfId] == 0)
+                                {
+                                    Fix32 cross = refDir.X * toOther.Z - refDir.Z * toOther.X;
+                                    if (Fix32.Abs(cross) < Fix32.FromMilli(80))
+                                        bypassSide[selfId] = (sbyte)(otherId < selfId ? 1 : -1);
+                                    else
+                                        bypassSide[selfId] = (sbyte)(cross >= Fix32.Zero ? 1 : -1);
+                                    bypassHoldTicks[selfId] = 18;
+                                }
+                                sideDir = bypassSide[selfId] >= 0
+                                    ? new FixVec2(refDir.Z, -refDir.X)
+                                    : new FixVec2(-refDir.Z, refDir.X);
+                            }
                             else
                             {
                                 Fix32 cross = refDir.X * toOther.Z - refDir.Z * toOther.X;
@@ -2556,6 +2835,7 @@ namespace Dwd.SimCore
                 for (int i = 0; i < TankCount; i++)
                 {
                     if (Tanks[i].Alive == 0 || Tanks[i].Kind == UnitKind.Drone) continue;
+                    bool iAirBike = Tanks[i].MountedBikeId >= 0 && Tanks[i].MountedBikeId < BikeCount && Bikes[Tanks[i].MountedBikeId].Airborne != 0;
 
                     int nCount = Spatial.QueryRadius(Tanks[i].Pos, queryR, Tanks, queryBuffer, queryBuffer.Length);
                     for (int k = 0; k < nCount; k++)
@@ -2565,6 +2845,15 @@ namespace Dwd.SimCore
                         if (Tanks[j].Kind == UnitKind.Drone) continue;
                         if (Tanks[j].Alive != 0 && j < i) continue; // handle alive-alive once
                         if (Tanks[j].Alive == 0 && Tanks[j].Kind != UnitKind.Tank) continue;
+
+                        bool jAirBike = Tanks[j].MountedBikeId >= 0 && Tanks[j].MountedBikeId < BikeCount && Bikes[Tanks[j].MountedBikeId].Airborne != 0;
+                        if (iAirBike || jAirBike)
+                        {
+                            bool vsTank = Tanks[i].Kind == UnitKind.Tank || Tanks[j].Kind == UnitKind.Tank;
+                            if (!vsTank) continue;
+                            Fix32 altClear = iAirBike ? Tanks[i].Altitude : Tanks[j].Altitude;
+                            if (altClear >= Fix32.FromMilli(2000)) continue;
+                        }
 
                         bool isWreck = Tanks[j].Alive == 0;
                         bool bothTanks = Tanks[i].Kind == UnitKind.Tank && Tanks[j].Kind == UnitKind.Tank;
@@ -2599,16 +2888,24 @@ namespace Dwd.SimCore
                             if (Tanks[i].Kind != UnitKind.Tank && (isWreck || Tanks[j].Kind == UnitKind.Tank))
                             {
                                 Tanks[i].Pos = Tanks[i].Pos + normal * stepPush;
+                                Fix32 vn = FixVec2.Dot(Tanks[i].Vel, normal);
+                                if (vn < Fix32.Zero) Tanks[i].Vel = Tanks[i].Vel - normal * vn;
                             }
                             else if (Tanks[i].Kind == UnitKind.Tank && Tanks[j].Kind != UnitKind.Tank)
                             {
                                 Tanks[j].Pos = Tanks[j].Pos - normal * stepPush;
+                                Fix32 vn = FixVec2.Dot(Tanks[j].Vel, -normal);
+                                if (vn < Fix32.Zero) Tanks[j].Vel = Tanks[j].Vel + normal * vn;
                             }
                             else
                             {
                                 FixVec2 halfInfPush = normal * (stepPush / 2);
                                 Tanks[i].Pos = Tanks[i].Pos + halfInfPush;
                                 Tanks[j].Pos = Tanks[j].Pos - halfInfPush;
+                                Fix32 vni = FixVec2.Dot(Tanks[i].Vel, normal);
+                                if (vni < Fix32.Zero) Tanks[i].Vel = Tanks[i].Vel - normal * vni;
+                                Fix32 vnj = FixVec2.Dot(Tanks[j].Vel, -normal);
+                                if (vnj < Fix32.Zero) Tanks[j].Vel = Tanks[j].Vel + normal * vnj;
                             }
                             continue;
                         }
@@ -2647,7 +2944,8 @@ namespace Dwd.SimCore
                     if (Tanks[i].Alive == 0 || Tanks[i].Kind == UnitKind.Drone) continue;
                     bool selfStopped = Tanks[i].OrderType == OrderType.None && Tanks[i].Vel.LengthSqRaw() == 0;
                     bool allowWade = Tanks[i].Kind == UnitKind.Tank && Config.AllowTankWading;
-                    ResolveMapObstaclePush(ref Tanks[i].Pos, ref Tanks[i].Vel, GetUnitRadius(Tanks[i].Kind), selfStopped, allowWade, out bool hitWall);
+                    Fix32 unitRad = Tanks[i].MountedBikeId >= 0 ? Fix32.FromMilli(1100) : GetUnitRadius(Tanks[i].Kind);
+                    ResolveMapObstaclePush(ref Tanks[i].Pos, ref Tanks[i].Vel, unitRad, selfStopped, allowWade, out bool hitWall);
                     if (hitWall && Map.HasBuildings)
                         wallContactTicks[i] = 5;
                 }
@@ -2795,7 +3093,7 @@ namespace Dwd.SimCore
                 hitWall = true;
 
                 // Project out inward velocity along wall push normal so units slide cleanly without 20Hz wall-bounce jitter
-                if (Map.HasBuildings && finalPush.LengthSqRaw() > 0)
+                if ((Map.HasBuildings || radius != Config.TankRadius) && finalPush.LengthSqRaw() > 0)
                 {
                     FixVec2 pushDir = finalPush.Normalized();
                     Fix32 vn = FixVec2.Dot(vel, pushDir);
@@ -3213,6 +3511,206 @@ namespace Dwd.SimCore
             s.IsWading = t.IsWading;
         }
 
+        private void StepBikeVerticalPhysics(Fix32 dt)
+        {
+            if (BikeCount <= 0) return;
+
+            Fix32 g = Fix32.FromInt(15);
+            Fix32 launchMinSpeed = Fix32.FromMilli(5200);
+            Fix32 launchGap = Fix32.FromMilli(120);
+            Fix32 coastDecel = Fix32.FromInt(12);
+            Fix32 bikeRad = Fix32.FromMilli(1100);
+
+            for (int bIdx = 0; bIdx < BikeCount; bIdx++)
+            {
+                ref BikeState b = ref Bikes[bIdx];
+                if (b.Active == 0) continue;
+
+                int rid = b.RiderUnitId;
+                bool hasLiveRider = rid >= 0 && rid < TankCount && Tanks[rid].Alive != 0 && Tanks[rid].MountedBikeId == bIdx;
+                if (hasLiveRider)
+                {
+                    b.Pos = Tanks[rid].Pos;
+                    b.Yaw = Tanks[rid].HullAngle;
+                    b.Vel = Tanks[rid].Vel;
+                }
+                else
+                {
+                    b.RiderUnitId = -1;
+                    if (b.Airborne == 0 && b.Vel.LengthSqRaw() > 0)
+                    {
+                        b.Vel = MoveTowardsVec(b.Vel, FixVec2.Zero, coastDecel * dt);
+                    }
+                    if (b.Vel.LengthSqRaw() > 0)
+                    {
+                        FixVec2 step = b.Vel * dt;
+                        b.Pos = b.Pos + step;
+                        b.WheelDist += step.Length();
+                        if (b.Airborne == 0)
+                            ResolveMapObstaclePush(ref b.Pos, ref b.Vel, bikeRad, b.Vel.LengthSqRaw() == 0, false, out _);
+                    }
+                    b.RollRad = MoveTowardsFix(b.RollRad, Fix32.Zero, Fix32.FromInt(3) * dt);
+                }
+
+                if (GroundHeightSampler == null) continue;
+
+                Fix32 groundY = SampleGroundHeight(b.Pos);
+                if (b.GroundInit == 0)
+                {
+                    b.WorldY = groundY;
+                    b.VerticalVel = Fix32.Zero;
+                    b.Airborne = 0;
+                    b.GroundInit = 1;
+                }
+
+                Fix32 horizSpd = b.Vel.Length();
+                if (b.Airborne == 0)
+                {
+                    Fix32 ballisticY = b.WorldY + b.VerticalVel * dt - (g * dt * dt) / 2;
+                    if (horizSpd >= launchMinSpeed && ballisticY > groundY + launchGap)
+                    {
+                        b.Airborne = 1;
+                        Fix32 launchVy = b.VerticalVel > Fix32.FromMilli(1200)
+                            ? (b.VerticalVel * Fix32.FromMilli(1180))
+                            : b.VerticalVel;
+                        b.WorldY = b.WorldY + launchVy * dt - (g * dt * dt) / 2;
+                        b.VerticalVel = launchVy - g * dt;
+                        b.RollRad = Fix32.Zero;
+                        if (hasLiveRider) Tanks[rid].HullAngVel = Fix32.Zero;
+                    }
+                    else
+                    {
+                        Fix32 slopeVy = Fix32.Clamp((groundY - b.WorldY) / dt, -Fix32.FromInt(4), Fix32.FromInt(7));
+                        b.VerticalVel = (b.VerticalVel + slopeVy * 2) / 3;
+                        b.WorldY = groundY;
+                        b.PitchRad = Fix32.Zero;
+                    }
+                }
+                else
+                {
+                    b.WorldY = b.WorldY + b.VerticalVel * dt;
+                    b.VerticalVel = b.VerticalVel - g * dt;
+                    b.PitchRad = Fix32.Clamp(
+                        Fix32.Atan2(b.VerticalVel, Fix32.Max(Fix32.One, horizSpd)),
+                        -Fix32.FromMilli(580),
+                        Fix32.FromMilli(580));
+
+                    if (b.WorldY <= groundY)
+                    {
+                        b.WorldY = groundY;
+                        if (b.VerticalVel < -Fix32.FromInt(6))
+                        {
+                            b.Vel = b.Vel * Fix32.FromMilli(900);
+                            if (hasLiveRider) Tanks[rid].Vel = b.Vel;
+                        }
+                        b.VerticalVel = Fix32.Zero;
+                        b.Airborne = 0;
+                        b.PitchRad = Fix32.Zero;
+                    }
+                }
+
+                if (hasLiveRider)
+                {
+                    Tanks[rid].Altitude = Fix32.Max(Fix32.Zero, b.WorldY - groundY);
+                    Tanks[rid].VerticalVel = b.VerticalVel;
+                }
+            }
+        }
+
+        private void StepAntiTwitchMonitor()
+        {
+            for (int i = 0; i < TankCount; i++)
+            {
+                if (bypassHoldTicks[i] > 0) bypassHoldTicks[i]--;
+
+                ref TankState t = ref Tanks[i];
+                if (t.Alive == 0 || t.Kind == UnitKind.Drone) continue;
+                if (t.Kind == UnitKind.Tank && !Map.HasBuildings) continue;
+                if (t.MountedBikeId >= 0 && t.MountedBikeId < BikeCount && Bikes[t.MountedBikeId].Airborne != 0)
+                {
+                    prevStepDelta[i] = t.Pos - preStepPos[i];
+                    oscWindowAnchor[i] = t.Pos;
+                    oscPathAccum[i] = Fix32.Zero;
+                    oscWindowTick[i] = 0;
+                    oscReversalCount[i] = 0;
+                    continue;
+                }
+
+                FixVec2 curDelta = t.Pos - preStepPos[i];
+                Fix32 curLen = curDelta.Length();
+                oscPathAccum[i] = oscPathAccum[i] + curLen;
+
+                Fix32 prevLen = prevStepDelta[i].Length();
+                if (prevLen > Fix32.FromMilli(40) && curLen > Fix32.FromMilli(40))
+                {
+                    Fix32 revThreshold = -(prevLen * curLen) / 4;
+                    if (FixVec2.Dot(prevStepDelta[i], curDelta) < revThreshold)
+                    {
+                        if (oscReversalCount[i] < 250) oscReversalCount[i]++;
+                    }
+                }
+                prevStepDelta[i] = curDelta;
+
+                oscWindowTick[i]++;
+                if (oscWindowTick[i] >= 8)
+                {
+                    Fix32 netDisp = FixVec2.Distance(t.Pos, oscWindowAnchor[i]);
+                    bool isOscillating = oscReversalCount[i] >= 2 ||
+                        (oscPathAccum[i] > Fix32.FromMilli(900) && (netDisp * 4) < oscPathAccum[i]);
+
+                    if (isOscillating && t.OrderType != OrderType.None && calmHoldTicks[i] == 0)
+                    {
+                        Fix32 distToSlot = FixVec2.Distance(t.Pos, t.AssignedGoalPos);
+                        Fix32 distToOrder = FixVec2.Distance(t.Pos, t.OrderTargetPos);
+
+                        if (t.MountedBikeId >= 0)
+                        {
+                            if (distToSlot <= Fix32.FromInt(12) || distToOrder <= Fix32.FromInt(14))
+                            {
+                                DismountBike(ref t);
+                                t.Vel = FixVec2.Zero;
+                                t.HullAngVel = Fix32.Zero;
+                            }
+                            else
+                            {
+                                bypassSide[i] = bypassSide[i] != 0 ? (sbyte)(-bypassSide[i]) : (sbyte)((i % 2 == 0) ? 1 : -1);
+                                bypassHoldTicks[i] = 24;
+                                calmHoldTicks[i] = 6;
+                                t.Vel = FixVec2.Zero;
+                                t.HullAngVel = Fix32.Zero;
+                            }
+                        }
+                        else
+                        {
+                            if (t.OrderType == OrderType.Move &&
+                                (distToSlot <= Fix32.FromInt(16) ||
+                                 (distToOrder <= Fix32.FromInt(24) && HasSettledAllyNear(i, t.Pos, Fix32.FromInt(16)))))
+                            {
+                                t.OrderType = OrderType.None;
+                                t.HomePos = t.Pos;
+                                t.Arrived = 1;
+                                t.Vel = FixVec2.Zero;
+                                t.HullAngVel = Fix32.Zero;
+                            }
+                            else
+                            {
+                                bypassSide[i] = bypassSide[i] != 0 ? (sbyte)(-bypassSide[i]) : (sbyte)((i % 2 == 0) ? 1 : -1);
+                                bypassHoldTicks[i] = 24;
+                                calmHoldTicks[i] = 6;
+                                t.Vel = FixVec2.Zero;
+                                t.HullAngVel = Fix32.Zero;
+                            }
+                        }
+                    }
+
+                    oscWindowTick[i] = 0;
+                    oscWindowAnchor[i] = t.Pos;
+                    oscPathAccum[i] = Fix32.Zero;
+                    oscReversalCount[i] = 0;
+                }
+            }
+        }
+
         private void CaptureBikeSnapshot(int idx, ref BikeSnapshot s)
         {
             ref readonly BikeState b = ref Bikes[idx];
@@ -3220,6 +3718,10 @@ namespace Dwd.SimCore
             s.Active = b.Active;
             s.Pos = b.Pos;
             s.Yaw = b.Yaw;
+            s.WorldY = b.WorldY;
+            s.PitchRad = b.PitchRad;
+            s.RollRad = b.RollRad;
+            s.Airborne = b.Airborne;
             s.RiderUnitId = b.RiderUnitId;
             s.WheelDist = b.WheelDist;
         }
