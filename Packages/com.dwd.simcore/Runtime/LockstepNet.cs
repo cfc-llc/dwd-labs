@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -34,7 +35,8 @@ namespace Dwd.SimCore
 
         public byte[] Serialize()
         {
-            using (var ms = new MemoryStream(128 + StaticFlagsRle.Length + HeightMilliBytes.Length))
+            byte[] compressedHeight = DeflateCompress(HeightMilliBytes);
+            using (var ms = new MemoryStream(128 + StaticFlagsRle.Length + compressedHeight.Length))
             using (var bw = new BinaryWriter(ms))
             {
                 bw.Write(ProtocolVersion);
@@ -48,8 +50,8 @@ namespace Dwd.SimCore
                 bw.Write(EnableOutpostMode);
                 bw.Write(StaticFlagsRle.Length);
                 if (StaticFlagsRle.Length > 0) bw.Write(StaticFlagsRle);
-                bw.Write(HeightMilliBytes.Length);
-                if (HeightMilliBytes.Length > 0) bw.Write(HeightMilliBytes);
+                bw.Write(compressedHeight.Length);
+                if (compressedHeight.Length > 0) bw.Write(compressedHeight);
                 bw.Flush();
                 return ms.ToArray();
             }
@@ -75,8 +77,41 @@ namespace Dwd.SimCore
                 int rleLen = br.ReadInt32();
                 h.StaticFlagsRle = rleLen > 0 ? br.ReadBytes(rleLen) : Array.Empty<byte>();
                 int hmLen = br.ReadInt32();
-                h.HeightMilliBytes = hmLen > 0 ? br.ReadBytes(hmLen) : Array.Empty<byte>();
+                if (hmLen > 0)
+                {
+                    byte[] compressed = br.ReadBytes(hmLen);
+                    h.HeightMilliBytes = DeflateDecompress(compressed);
+                }
+                else
+                {
+                    h.HeightMilliBytes = Array.Empty<byte>();
+                }
                 return h;
+            }
+        }
+
+        private static byte[] DeflateCompress(byte[] raw)
+        {
+            if (raw == null || raw.Length == 0) return Array.Empty<byte>();
+            using (var ms = new MemoryStream(Math.Max(64, raw.Length / 4)))
+            {
+                using (var ds = new DeflateStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+                {
+                    ds.Write(raw, 0, raw.Length);
+                }
+                return ms.ToArray();
+            }
+        }
+
+        private static byte[] DeflateDecompress(byte[] data)
+        {
+            if (data == null || data.Length == 0) return Array.Empty<byte>();
+            using (var src = new MemoryStream(data))
+            using (var ds = new DeflateStream(src, CompressionMode.Decompress))
+            using (var dst = new MemoryStream(Math.Max(256, data.Length * 4)))
+            {
+                ds.CopyTo(dst);
+                return dst.ToArray();
             }
         }
     }
@@ -187,6 +222,10 @@ namespace Dwd.SimCore
     {
         public long BytesSent;
         public long BytesReceived;
+        public long HandshakeBytesSent;
+        public long HandshakeBytesReceived;
+        public long GameplayBytesSent;
+        public long GameplayBytesReceived;
         public long PacketsSent;
         public long PacketsReceived;
         public int TurnsExecuted;
@@ -205,7 +244,8 @@ namespace Dwd.SimCore
     {
         Hello = 1,
         TurnBundle = 2,
-        DesyncNotice = 3
+        DesyncNotice = 3,
+        HelloAck = 4
     }
 
     internal struct IncomingPacket
@@ -510,10 +550,16 @@ namespace Dwd.SimCore
 
         public LockstepStats GetStats()
         {
+            long totalSent = transport.BytesSent;
+            long totalRecv = transport.BytesReceived;
             return new LockstepStats
             {
-                BytesSent = transport.BytesSent,
-                BytesReceived = transport.BytesReceived,
+                BytesSent = totalSent,
+                BytesReceived = totalRecv,
+                HandshakeBytesSent = _handshakeBytesSent,
+                HandshakeBytesReceived = _handshakeBytesReceived,
+                GameplayBytesSent = Math.Max(0L, totalSent - _handshakeBytesSent),
+                GameplayBytesReceived = Math.Max(0L, totalRecv - _handshakeBytesReceived),
                 PacketsSent = transport.PacketsSent,
                 PacketsReceived = transport.PacketsReceived,
                 TurnsExecuted = nextExecuteTurn,
@@ -535,6 +581,8 @@ namespace Dwd.SimCore
         private double _lastRttMs;
         private double _maxRttMs;
         private int _hashesVerified;
+        private long _handshakeBytesSent;
+        private long _handshakeBytesReceived;
 
         private static int CountCmds(Dictionary<int, LockstepTurnBundle> map)
         {
@@ -547,11 +595,13 @@ namespace Dwd.SimCore
         {
             if (IsHost && IsConnected && !sentInitialTurns && localHello != null)
             {
-                // Host waits or sends Hello immediately upon TCP connect
+                // Host sends Hello immediately upon TCP connect
                 if (!_hostHelloSent)
                 {
                     _hostHelloSent = true;
-                    transport.Send(LockstepMsgType.Hello, localHello.Serialize());
+                    byte[] pay = localHello.Serialize();
+                    _handshakeBytesSent += 5 + pay.Length;
+                    transport.Send(LockstepMsgType.Hello, pay);
                 }
             }
 
@@ -559,18 +609,48 @@ namespace Dwd.SimCore
             {
                 if (pkt.Type == LockstepMsgType.Hello)
                 {
+                    _handshakeBytesReceived += 5 + pkt.Payload.Length;
                     var h = LockstepHello.Deserialize(pkt.Payload);
                     if (!IsHost)
                     {
                         remoteHello = h;
                         localHello = h;
-                        transport.Send(LockstepMsgType.Hello, localHello.Serialize());
+                        byte[] ack = new byte[8];
+                        Buffer.BlockCopy(BitConverter.GetBytes(h.ProtocolVersion), 0, ack, 0, 4);
+                        Buffer.BlockCopy(BitConverter.GetBytes(h.MapStaticHash), 0, ack, 4, 4);
+                        _handshakeBytesSent += 5 + ack.Length;
+                        transport.Send(LockstepMsgType.HelloAck, ack);
                         SendInitialEmptyTurns();
                     }
                     else
                     {
                         remoteHello = h;
                         SendInitialEmptyTurns();
+                    }
+                }
+                else if (pkt.Type == LockstepMsgType.HelloAck)
+                {
+                    _handshakeBytesReceived += 5 + pkt.Payload.Length;
+                    if (IsHost && localHello != null)
+                    {
+                        if (pkt.Payload.Length >= 8)
+                        {
+                            int ackVer = BitConverter.ToInt32(pkt.Payload, 0);
+                            uint ackHash = BitConverter.ToUInt32(pkt.Payload, 4);
+                            if (ackVer == localHello.ProtocolVersion && ackHash == localHello.MapStaticHash)
+                            {
+                                remoteHello = localHello;
+                                SendInitialEmptyTurns();
+                            }
+                            else
+                            {
+                                TriggerDesync(0, localHello.MapStaticHash, ackHash, world, sendNotice: true);
+                            }
+                        }
+                        else
+                        {
+                            TriggerDesync(0, localHello.MapStaticHash, 0UL, world, sendNotice: true);
+                        }
                     }
                 }
                 else if (pkt.Type == LockstepMsgType.TurnBundle)
@@ -666,7 +746,7 @@ namespace Dwd.SimCore
         /// <summary>
         /// Advances lockstep simulation using wall clock; returns number of SimWorld ticks stepped.
         /// </summary>
-        public int PollAndAdvance(SimWorld world, double wallDeltaSec, out float interpAlpha)
+        public int PollAndAdvance(SimWorld world, double wallDeltaSec, out float interpAlpha, int maxTargetTick = int.MaxValue)
         {
             interpAlpha = 0f;
             if (world == null) return 0;
@@ -682,7 +762,7 @@ namespace Dwd.SimCore
 
             int stepped = 0;
             int safetyMaxSteps = Config.TurnLengthTicks * 3;
-            while (simAccumSec >= fixedDt && stepped < safetyMaxSteps && !DesyncDetected)
+            while (simAccumSec >= fixedDt && stepped < safetyMaxSteps && world.CurrentTick < maxTargetTick && !DesyncDetected)
             {
                 if (!StepOneLockstepTick(world))
                 {

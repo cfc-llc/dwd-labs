@@ -42,6 +42,14 @@ namespace Dwd.SimCore
     /// </summary>
     public static class LockstepMarathon
     {
+        public static SimMapGrid CreateMarathonMap(byte[] baseGridBytes)
+        {
+            var raw = SimMapGrid.LoadFromBytes(baseGridBytes);
+            var exp = raw.CreateExpandedCopy(20, 110, 40, 40);
+            exp.BakeStaticClearance(Fix32.FromMilli(3500));
+            return exp;
+        }
+
         public static MarathonRunResult RunCombinedArms30k(
             SimMapGrid baseMap,
             bool enableParallel,

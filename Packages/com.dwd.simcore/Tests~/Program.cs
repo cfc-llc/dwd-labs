@@ -24,6 +24,32 @@ namespace Dwd.SimCore.Tests
                 Console.WriteLine($"[SimCore CLI Replay] ticks={result.TotalTicks} blue={result.BlueAlive} red={result.RedAlive} final={result.FinalHash:X16}");
                 return 0;
             }
+            if (args.Length >= 3 && args[0] == "--compare-marathon")
+            {
+                string gridPath = args[1];
+                string refDir = args[2];
+                byte[] gridBytes = File.ReadAllBytes(gridPath);
+
+                var res30k = LockstepMarathon.RunCombinedArms30k(LockstepMarathon.CreateMarathonMap(gridBytes), enableParallel: true, ticks: 30000, capturePerTickHashes: true);
+                var res5k = LockstepMarathon.RunMassScale5k(LockstepMarathon.CreateMarathonMap(gridBytes), enableParallel: true, ticks: 5000, capturePerTickHashes: true);
+
+                ulong[] ref30k = LockstepMarathon.ReadHashBinaryFile(Path.Combine(refDir, "marathon_30k_hashes.bin"));
+                ulong[] ref5k = LockstepMarathon.ReadHashBinaryFile(Path.Combine(refDir, "marathon_5k_mass_hashes.bin"));
+
+                var c30 = LockstepMarathon.CompareHashes(ref30k, res30k.PerTickHashes);
+                var c5 = LockstepMarathon.CompareHashes(ref5k, res5k.PerTickHashes);
+
+                Console.WriteLine($"[Cross-Runtime 30k] matched={c30.MatchedTicks}/{c30.ComparedTicks} firstDiverge={c30.FirstDivergeTick} final={res30k.FinalHash:X16} sha256={res30k.HashesSha256} avgMs={res30k.AvgStepMs:0.000}");
+                Console.WriteLine($"[Cross-Runtime 5kMass] matched={c5.MatchedTicks}/{c5.ComparedTicks} firstDiverge={c5.FirstDivergeTick} final={res5k.FinalHash:X16} sha256={res5k.HashesSha256} avgMs={res5k.AvgStepMs:0.000}");
+
+                if (c30.AllExact && c5.AllExact && c30.MatchedTicks == 30000 && c5.MatchedTicks == 5000)
+                {
+                    Console.WriteLine("CROSS-RUNTIME 35,000/35,000 EXACT MATCH");
+                    return 0;
+                }
+                Console.Error.WriteLine($"CROSS-RUNTIME MISMATCH: 30k_diverge={c30.FirstDivergeTick} ({c30.HashA:X16} vs {c30.HashB:X16}), 5k_diverge={c5.FirstDivergeTick} ({c5.HashA:X16} vs {c5.HashB:X16})");
+                return 2;
+            }
 
             try
             {
@@ -1850,10 +1876,7 @@ namespace Dwd.SimCore.Tests
             {
                 if (File.Exists(gridPath))
                 {
-                    var raw = SimMapGrid.LoadFromBytes(File.ReadAllBytes(gridPath));
-                    var exp = raw.CreateExpandedCopy(20, 110, 40, 40);
-                    exp.BakeStaticClearance(Fix32.FromMilli(3500));
-                    return exp;
+                    return LockstepMarathon.CreateMarathonMap(File.ReadAllBytes(gridPath));
                 }
                 var m = new SimMapGrid(240, 220, Fix32.FromInt(-240), Fix32.FromInt(-220), Fix32.FromInt(2));
                 m.BakeStaticClearance(Fix32.FromMilli(3500));

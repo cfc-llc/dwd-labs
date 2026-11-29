@@ -255,7 +255,7 @@ public class Stage9DLockstepController : MonoBehaviour
         if (rateSampleTimer >= 1.0f)
         {
             var st = session.GetStats();
-            long curBytes = st.BytesSent + st.BytesReceived;
+            long curBytes = st.GameplayBytesSent + st.GameplayBytesReceived;
             simRateKbPerSec = (curBytes - lastRateBytes) / Math.Max(0.1, rateSampleTimer) / 1024.0;
             lastRateBytes = curBytes;
             rateSampleTimer = 0f;
@@ -605,7 +605,7 @@ public class Stage9DLockstepController : MonoBehaviour
         GUI.Label(new Rect(sbRect.x + 12f, sbRect.y + 5f, sbRect.width - 24f, 22f),
             $"[{roleTag}]   蓝军票数: {w.BlueTickets}   vs   红军票数: {w.RedTickets}   |{opStr}");
         GUI.Label(new Rect(sbRect.x + 12f, sbRect.y + 29f, sbRect.width - 24f, 22f),
-            $"Tick:{w.CurrentTick} | Hash:0x{w.LastStateHash:X16} | RTT:{st.LastRttMs:0.0}ms | 流量:{simRateKbPerSec:0.1}KB/s | 停顿:{st.StallCount}次 | {syncBadge}");
+            $"Tick:{w.CurrentTick} | Hash:0x{w.LastStateHash:X16} | RTT:{st.LastRttMs:0.0}ms | 流量:{simRateKbPerSec:0.0}KB/s | 停顿:{st.StallCount}次 | {syncBadge}");
 
         // World-space floating outpost progress markers
         Camera cam = bootstrap.cameraController != null ? bootstrap.cameraController.cam : Camera.main;
@@ -621,8 +621,11 @@ public class Stage9DLockstepController : MonoBehaviour
                 if (sp.z <= 0f) continue;
                 float gx = sp.x - 42f;
                 float gy = Screen.height - sp.y - 12f;
+                Rect lblRect = new Rect(gx, gy, 84f, 22f);
+                if (gx < 8f || gx > Screen.width - 92f || gy < 8f || gy > Screen.height - 30f || sbRect.Overlaps(lblRect))
+                    continue;
                 GUI.color = new Color(0.04f, 0.06f, 0.1f, 0.78f);
-                GUI.DrawTexture(new Rect(gx, gy, 84f, 22f), uiTex);
+                GUI.DrawTexture(lblRect, uiTex);
                 GUI.color = op.Owner == 1 ? new Color(0.35f, 0.85f, 1f) : (op.Owner == 2 ? new Color(1f, 0.35f, 0.3f) : Color.white);
                 GUI.Label(new Rect(gx + 6f, gy + 2f, 76f, 18f), $"据点{(char)('A' + i)} {op.CaptureProgress:+0;-0;0}%");
                 GUI.color = Color.white;
@@ -668,8 +671,7 @@ public class Stage9DLockstepController : MonoBehaviour
 
             SimMapGrid MakeExpGrid()
             {
-                var raw = SimMapGrid.LoadFromBytes(gridBytes);
-                return Stage9ARtsBootstrap.CreateExpandedPlayableGrid(raw);
+                return LockstepMarathon.CreateMarathonMap(gridBytes);
             }
 
             Debug.Log($"[Stage9D-Marathon] Starting 30,000-tick Combined-Arms MT vs 1T + 5,000-tick Mass 1000u...");
@@ -922,7 +924,8 @@ public class Stage9DLockstepController : MonoBehaviour
         while (localWorld.CurrentTick < totalTicks && !session.DesyncDetected && wallSw.Elapsed.TotalSeconds < 60.0)
         {
             // Scripted deterministic-by-tick AI commander orders sent OVER REAL TCP LOCKSTEP!
-            if (localWorld.CurrentTick == 6 || (localWorld.CurrentTick - lastCmdTick >= 90 && localWorld.CurrentTick < totalTicks - 24))
+            if (localWorld.CurrentTick != lastCmdTick &&
+                (localWorld.CurrentTick == 6 || (localWorld.CurrentTick - lastCmdTick >= 90 && localWorld.CurrentTick < totalTicks - 24)))
             {
                 lastCmdTick = localWorld.CurrentTick;
                 int opIdx = (myTeam == Team.Blue ? cmdWave : (cmdWave + 2)) % Math.Max(1, localWorld.OutpostCount);
@@ -942,13 +945,15 @@ public class Stage9DLockstepController : MonoBehaviour
                 if (dt > 0.0) frameFpsDts.Add(dt);
 
                 var stepSw = Stopwatch.StartNew();
-                int stepped = session.PollAndAdvance(localWorld, Math.Max(dt, 0.05), out float alpha);
+                int stepped = session.PollAndAdvance(localWorld, Math.Max(dt, 0.05), out float alpha, totalTicks);
                 stepSw.Stop();
                 if (stepped > 0)
                 {
                     double perMs = stepSw.Elapsed.TotalMilliseconds / stepped;
                     for (int k = 0; k < stepped; k++) bootstrap.FlushExternalStepMetrics(perMs);
                     UpdateOutpostBeaconVisuals(localWorld);
+                    var liveSt = session.GetStats();
+                    simRateKbPerSec = (liveSt.GameplayBytesSent + liveSt.GameplayBytesReceived) / Math.Max(0.5, localWorld.CurrentTick / 20.0) / 1024.0;
                 }
                 bootstrap.SyncVisuals(alpha, (float)dt);
 
@@ -1013,7 +1018,8 @@ public class Stage9DLockstepController : MonoBehaviour
         }
 
         double fps = (frameFpsDts.Count > 0 && wallSw.Elapsed.TotalSeconds > 0.01) ? frameFpsDts.Count / wallSw.Elapsed.TotalSeconds : 0.0;
-        double kbPerSec = (stats.BytesSent + stats.BytesReceived) / Math.Max(0.1, finalTick / 20.0) / 1024.0;
+        double gameplayKbPerSec = (stats.GameplayBytesSent + stats.GameplayBytesReceived) / Math.Max(0.1, finalTick / 20.0) / 1024.0;
+        double totalKbPerSec = (stats.BytesSent + stats.BytesReceived) / Math.Max(0.1, finalTick / 20.0) / 1024.0;
 
         string resJson = Path.Combine(outDir, $"lan9d_{role}_{targetUnits}u.json");
         var jsb = new StringBuilder(1024);
@@ -1035,9 +1041,14 @@ public class Stage9DLockstepController : MonoBehaviour
         jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"final_hash\": \"{0:X16}\",\n", liveHash);
         jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"replay_hash\": \"{0:X16}\",\n", replayHash);
         jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"replay_exact\": {0},\n", replayExact ? "true" : "false");
+        jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"handshake_bytes_sent\": {0},\n", stats.HandshakeBytesSent);
+        jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"handshake_bytes_received\": {0},\n", stats.HandshakeBytesReceived);
+        jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"gameplay_bytes_sent\": {0},\n", stats.GameplayBytesSent);
+        jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"gameplay_bytes_received\": {0},\n", stats.GameplayBytesReceived);
         jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"bytes_sent\": {0},\n", stats.BytesSent);
         jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"bytes_received\": {0},\n", stats.BytesReceived);
-        jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"sim_kb_per_sec\": {0:0.00},\n", kbPerSec);
+        jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"sim_kb_per_sec\": {0:0.00},\n", gameplayKbPerSec);
+        jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"total_kb_per_sec\": {0:0.00},\n", totalKbPerSec);
         jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"avg_rtt_ms\": {0:0.00},\n", stats.AvgRttMs);
         jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"stalls\": {0},\n", stats.StallCount);
         jsb.AppendFormat(CultureInfo.InvariantCulture, "  \"wall_fps\": {0:0.0}\n", fps);
@@ -1050,7 +1061,7 @@ public class Stage9DLockstepController : MonoBehaviour
             File.WriteAllText(repFile, session.BuildReplayJson(activeHello.WorldSeed, activeHello.MapStaticHash, finalTick), new UTF8Encoding(false));
         }
 
-        Debug.Log($"[Stage9D-LAN-Auto] {role} ({targetUnits}u, q={quality}) ticks={finalTick} hash={liveHash:X16} replayExact={replayExact} desync={desynced} sent={stats.BytesSent}B rate={kbPerSec:0.2}KB/s rtt={stats.AvgRttMs:0.1}ms fps={fps:0.0}");
+        Debug.Log($"[Stage9D-LAN-Auto] {role} ({targetUnits}u, q={quality}) ticks={finalTick} hash={liveHash:X16} replayExact={replayExact} desync={desynced} hs={stats.HandshakeBytesSent}B gpSent={stats.GameplayBytesSent}B rate={gameplayKbPerSec:0.00}KB/s rtt={stats.AvgRttMs:0.0}ms fps={fps:0.0}");
         CleanupSession();
         bool ok = !desynced && replayExact && finalTick >= totalTicks;
         Application.Quit(ok ? 0 : 2);
@@ -1111,6 +1122,9 @@ public class Stage9DLockstepController : MonoBehaviour
     {
         session?.Dispose();
         session = null;
+        lastRateBytes = 0;
+        rateSampleTimer = 0f;
+        simRateKbPerSec = 0.0;
         clientVisualCity?.Clear();
         if (outpostContainer != null) Destroy(outpostContainer);
         outpostContainer = null;
