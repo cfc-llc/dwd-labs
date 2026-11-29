@@ -1823,8 +1823,8 @@ namespace Dwd.SimCore
 
         private void ApplyHullSteeringAndDrive(int selfId, ref TankState t, bool wantsMove, FixVec2 moveDir, int fireTargetId, Fix32 dt, Fix32 forestTurnScale)
         {
-            Fix32 comfortDist = Fix32.FromMilli(14500);
-            Fix32 sepRadius = Fix32.FromMilli(15500);
+            Fix32 comfortDist = Map.HasBuildings ? Fix32.FromMilli(10500) : Fix32.FromMilli(14500);
+            Fix32 sepRadius = Map.HasBuildings ? Fix32.FromMilli(11500) : Fix32.FromMilli(15500);
             Fix32 wreckSep = Fix32.FromMilli(5800);
             Fix32 yawDeadband = Fix32.FromMilli(35); // ~2 deg
 
@@ -1847,6 +1847,7 @@ namespace Dwd.SimCore
                 {
                     int otherId = queryBuffer[k];
                     if (otherId == selfId) continue;
+                    if (Tanks[otherId].Kind != UnitKind.Tank) continue;
                     FixVec2 diff = t.Pos - Tanks[otherId].Pos;
                     Fix32 d = diff.Length();
                     if (Tanks[otherId].Alive == 0)
@@ -1878,15 +1879,18 @@ namespace Dwd.SimCore
                         {
                             if (sameDirAlly)
                             {
-                                Fix32 matchSpd = d <= Fix32.FromMilli(6200) ? (otherSpd * Fix32.FromMilli(800)) : otherSpd;
+                                Fix32 tightD = Map.HasBuildings ? Fix32.FromMilli(5950) : Fix32.FromMilli(6200);
+                                Fix32 matchScale = Map.HasBuildings ? Fix32.FromMilli(900) : Fix32.FromMilli(800);
+                                Fix32 matchSpd = d <= tightD ? (otherSpd * matchScale) : otherSpd;
                                 Fix32 gapFrac = Fix32.Clamp((d - Fix32.FromMilli(6200)) / Fix32.FromMilli(2600), Fix32.Zero, Fix32.One);
                                 Fix32 cap = matchSpd + (maxAllowedSpeed - matchSpd) * gapFrac;
                                 if (cap < yieldSpeedCap) yieldSpeedCap = Fix32.Max(Fix32.Zero, cap);
                             }
                             else if (d < Fix32.FromMilli(8200))
                             {
+                                Fix32 floorSpd = Map.HasBuildings ? Fix32.FromMilli(2600) : Fix32.FromMilli(1400);
                                 Fix32 gapFrac = Fix32.Clamp((d - Fix32.FromMilli(5800)) / Fix32.FromMilli(2400), Fix32.Zero, Fix32.One);
-                                Fix32 cap = Fix32.FromMilli(1400) + (maxAllowedSpeed - Fix32.FromMilli(1400)) * gapFrac;
+                                Fix32 cap = floorSpd + (maxAllowedSpeed - floorSpd) * gapFrac;
                                 if (cap < yieldSpeedCap) yieldSpeedCap = cap;
                             }
                         }
@@ -1949,9 +1953,9 @@ namespace Dwd.SimCore
                     sepForce = sepForce + (leftWall ? hullRight : -hullRight) * Fix32.FromMilli(650);
                 }
 
-                if (Map.HasBuildings && wallContactTicks[selfId] > 0)
+                if (Map.HasBuildings && (wallContactTicks[selfId] > 0 || Map.IsStaticBlocked(Map.WorldToCellX(t.Pos.X), Map.WorldToCellZ(t.Pos.Z), allowWadeProbe)))
                 {
-                    sepForce = sepForce * Fix32.FromMilli(450);
+                    sepForce = sepForce * Fix32.FromMilli(350);
                 }
 
                 Fix32 backComp = FixVec2.Dot(sepForce, refDir);
@@ -2107,6 +2111,16 @@ namespace Dwd.SimCore
                 moveDir = ff.SampleDirection(Map, t.Pos);
                 if (moveDir.LengthSqRaw() == 0 && !(Map.WorldToCellX(t.Pos.X) == ff.GoalX && Map.WorldToCellZ(t.Pos.Z) == ff.GoalZ))
                     moveDir = FlowFields.GetOrComputeStaticOnly(gx, gz, CurrentTick).SampleDirection(Map, t.Pos);
+                if (Map.HasBuildings && distToSlot > arrRad &&
+                    (moveDir.LengthSqRaw() == 0 || (FixVec2.Distance(t.Pos, flowGoal) <= Fix32.FromInt(16) && !Map.HasClearWalkLine(t.Pos, t.AssignedGoalPos))))
+                {
+                    int sgx = Map.WorldToCellX(t.AssignedGoalPos.X);
+                    int sgz = Map.WorldToCellZ(t.AssignedGoalPos.Z);
+                    FlowField slotFf = FlowFields.GetOrCompute(sgx, sgz, CurrentTick, allowWade);
+                    FixVec2 slotDir = slotFf.SampleDirection(Map, t.Pos);
+                    if (slotDir.LengthSqRaw() > 0)
+                        moveDir = slotDir;
+                }
                 if (t.HasTacticalAnchor != 0 && t.TacticalRole != 0 && moveDir.LengthSqRaw() > 0)
                 {
                     FixVec2 flankSide = t.TacticalRole == 1

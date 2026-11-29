@@ -965,9 +965,10 @@ public sealed class Stage9FCityDistrict
             minBoundZ = oz + 14f;
             maxBoundZ = oz + grid.Height * cs - 14f;
         }
+        minBoundX = Mathf.Max(minBoundX, 38f);
 
         // ---------------------------------------------------------------------
-        // 1) Curved Seed-Driven Boulevards & 3 Open Urban Plazas (Anti-Grid Backbone)
+        // 1) Curved Seed-Driven Boulevards (A, B, C) & 3 Open Urban Plazas (Anti-Grid Backbone)
         // ---------------------------------------------------------------------
         float slopeA = rng.Range(-0.24f, -0.04f);
         float ampA = rng.Range(16f, 28f);
@@ -978,6 +979,10 @@ public sealed class Stage9FCityDistrict
         float slopeB = rng.Range(-0.30f, 0.30f);
         float ampB = rng.Range(12f, 22f);
         float phaseB = rng.Range(0f, 6.283f);
+
+        float slopeC = rng.Range(-0.10f, 0.12f);
+        float ampC = rng.Range(10f, 18f);
+        float phaseC = rng.Range(0f, 6.283f);
 
         float EvalZBoulevardA(float x, out float dzdx)
         {
@@ -993,6 +998,13 @@ public sealed class Stage9FCityDistrict
             return xCross + slopeB * dz + ampB * Mathf.Sin(dz * 0.021f + phaseB);
         }
 
+        float EvalZBoulevardC(float x, out float dzdx)
+        {
+            float dx = x - 38f;
+            dzdx = slopeC + ampC * 0.019f * Mathf.Cos(dx * 0.019f + phaseC);
+            return -114f + slopeC * dx + ampC * Mathf.Sin(dx * 0.019f + phaseC);
+        }
+
         float zIntersect = EvalZBoulevardA(xCross, out _);
         Vector2[] plazaCenters =
         {
@@ -1004,15 +1016,19 @@ public sealed class Stage9FCityDistrict
 
         bool HitsBoulevardOrPlaza(Vector2 wp, float halfRad)
         {
-            if (wp.x >= 44f)
+            if (wp.x >= 34f)
             {
                 float zA = EvalZBoulevardA(wp.x, out float dzdx);
                 float perpDistA = Mathf.Abs(wp.y - zA) / Mathf.Sqrt(1f + dzdx * dzdx);
-                if (perpDistA < 10.5f + halfRad) return true;
+                if (perpDistA < 13.0f + halfRad) return true;
+
+                float zC = EvalZBoulevardC(wp.x, out float dzdxC);
+                float perpDistC = Mathf.Abs(wp.y - zC) / Mathf.Sqrt(1f + dzdxC * dzdxC);
+                if (perpDistC < 11.5f + halfRad) return true;
             }
             float xB = EvalXBoulevardB(wp.y, out float dxdy);
             float perpDistB = Mathf.Abs(wp.x - xB) / Mathf.Sqrt(1f + dxdy * dxdy);
-            if (perpDistB < 9.5f + halfRad) return true;
+            if (perpDistB < 12.0f + halfRad) return true;
 
             for (int p = 0; p < plazaCenters.Length; p++)
             {
@@ -1029,7 +1045,7 @@ public sealed class Stage9FCityDistrict
         DistrictHub[] hubs =
         {
             new DistrictHub { Center = new Vector2(xCross + rng.Range(-14f, 14f), zIntersect + rng.Range(-14f, 14f)), AngleDeg = d0Ang, Profile = 0 },
-            new DistrictHub { Center = new Vector2(rng.Range(78f, 112f), rng.Range(-122f, -76f)), AngleDeg = d0Ang + rng.Range(18f, 42f), Profile = 1 },
+            new DistrictHub { Center = new Vector2(rng.Range(96f, 134f), rng.Range(-122f, -76f)), AngleDeg = d0Ang + rng.Range(18f, 42f), Profile = 1 },
             new DistrictHub { Center = new Vector2(rng.Range(222f, 275f), rng.Range(-138f, -74f)), AngleDeg = d0Ang - rng.Range(22f, 48f), Profile = 2 },
             new DistrictHub { Center = new Vector2(rng.Range(222f, 286f), rng.Range(14f, 76f)), AngleDeg = rng.Range(-35f, 35f), Profile = 3 },
         };
@@ -1053,13 +1069,18 @@ public sealed class Stage9FCityDistrict
                 PickFootprintForArchetype(arch, ref rng, out float mw, out float md);
                 float halfD = md * 0.5f;
                 float halfRad = Mathf.Sqrt(mw * mw + md * md) * 0.5f;
-                float setback = 10.5f + halfD + rng.Range(1.4f, 5.2f);
+                float setback = 13.0f + halfD + rng.Range(1.4f, 5.2f);
                 Vector2 wp = new Vector2(x, zRoad) + normal * (s * setback);
                 if (!IsLotTerrainAndZoneValid(wp, halfRad, minBoundX, maxBoundX, minBoundZ, maxBoundZ, sampleTerrainY, grid, excludedZoneRects, excludedUnitPoints))
                     continue;
-                // Must stay clear of Boulevard B & plazas
+                // Must stay clear of Boulevard B, Boulevard C & plazas
                 float xB = EvalXBoulevardB(wp.y, out float dxdyB);
-                if (Mathf.Abs(wp.x - xB) / Mathf.Sqrt(1f + dxdyB * dxdyB) < 9.5f + halfRad) continue;
+                if (Mathf.Abs(wp.x - xB) / Mathf.Sqrt(1f + dxdyB * dxdyB) < 12.0f + halfRad) continue;
+                if (wp.x >= 34f)
+                {
+                    float zC = EvalZBoulevardC(wp.x, out float dzdxC);
+                    if (Mathf.Abs(wp.y - zC) / Mathf.Sqrt(1f + dzdxC * dzdxC) < 11.5f + halfRad) continue;
+                }
                 bool inPlaza = false;
                 for (int p = 0; p < plazaCenters.Length; p++)
                     if ((wp - plazaCenters[p]).sqrMagnitude < (plazaRadii[p] + halfRad) * (plazaRadii[p] + halfRad)) { inPlaza = true; break; }
@@ -1085,14 +1106,17 @@ public sealed class Stage9FCityDistrict
                 PickFootprintForArchetype(arch, ref rng, out float mw, out float md);
                 float halfD = md * 0.5f;
                 float halfRad = Mathf.Sqrt(mw * mw + md * md) * 0.5f;
-                float setback = 9.5f + halfD + rng.Range(1.4f, 5.2f);
+                float setback = 12.0f + halfD + rng.Range(1.4f, 5.2f);
                 Vector2 wp = new Vector2(xRoad, z) + normal * (s * setback);
                 if (!IsLotTerrainAndZoneValid(wp, halfRad, minBoundX, maxBoundX, minBoundZ, maxBoundZ, sampleTerrainY, grid, excludedZoneRects, excludedUnitPoints))
                     continue;
-                if (wp.x >= 44f)
+                if (wp.x >= 34f)
                 {
                     float zA = EvalZBoulevardA(wp.x, out float dzdxA);
-                    if (Mathf.Abs(wp.y - zA) / Mathf.Sqrt(1f + dzdxA * dzdxA) < 10.5f + halfRad) continue;
+                    if (Mathf.Abs(wp.y - zA) / Mathf.Sqrt(1f + dzdxA * dzdxA) < 13.0f + halfRad) continue;
+
+                    float zC = EvalZBoulevardC(wp.x, out float dzdxC);
+                    if (Mathf.Abs(wp.y - zC) / Mathf.Sqrt(1f + dzdxC * dzdxC) < 11.5f + halfRad) continue;
                 }
                 bool inPlaza = false;
                 for (int p = 0; p < plazaCenters.Length; p++)
@@ -1106,7 +1130,7 @@ public sealed class Stage9FCityDistrict
         streetLots.Sort((a, b) => a.SortScore.CompareTo(b.SortScore));
 
         // Stage B: Multi-District Rotated Perturbed Scatter
-        int hubSpan = TargetCount <= 80 ? 5 : (TargetCount <= 130 ? 6 : 8);
+        int hubSpan = TargetCount <= 80 ? 5 : (TargetCount <= 130 ? 7 : 9);
         for (int h = 0; h < hubs.Length; h++)
         {
             var hub = hubs[h];
@@ -1119,7 +1143,7 @@ public sealed class Stage9FCityDistrict
                 for (int gx = -hubSpan; gx <= hubSpan; gx++)
                 {
                     if (rng.Chance(0.20f)) continue;
-                    float spacing = TargetCount > 130 ? rng.Range(18.5f, 23.0f) : rng.Range(20.0f, 25.0f);
+                    float spacing = TargetCount > 130 ? rng.Range(20.0f, 25.0f) : rng.Range(22.0f, 27.5f);
                     float lx = gx * spacing + rng.Range(-5.8f, 5.8f);
                     float lz = gz * spacing + rng.Range(-5.8f, 5.8f);
                     Vector2 wp = hub.Center + axX * lx + axZ * lz;
@@ -1162,7 +1186,7 @@ public sealed class Stage9FCityDistrict
             {
                 var eb = buildings[j];
                 float ebRad = Mathf.Sqrt(eb.HalfW * eb.HalfW + eb.HalfD * eb.HalfD);
-                float minDist = candRad + ebRad + (TargetCount > 130 ? 3.8f : 4.8f);
+                float minDist = candRad + ebRad + (TargetCount > 130 ? 6.2f : 7.8f);
                 float dx = cand.Pos.x - eb.Center.x;
                 float dz = cand.Pos.y - eb.Center.z;
                 if (dx * dx + dz * dz < minDist * minDist)
@@ -1231,7 +1255,7 @@ public sealed class Stage9FCityDistrict
                         if (j == pIdx) continue;
                         var eb = buildings[j];
                         float ebRad = Mathf.Sqrt(eb.HalfW * eb.HalfW + eb.HalfD * eb.HalfD);
-                        float minDist = cHalfRad + ebRad + (TargetCount > 130 ? 3.8f : 4.6f);
+                        float minDist = cHalfRad + ebRad + (TargetCount > 130 ? 6.0f : 7.4f);
                         float dx = cPos.x - eb.Center.x;
                         float dz = cPos.y - eb.Center.z;
                         if (dx * dx + dz * dz < minDist * minDist)
@@ -1262,6 +1286,8 @@ public sealed class Stage9FCityDistrict
         {
             for (int i = 0; i < buildings.Count; i++)
                 StampBuildingToGrid(grid, buildings[i]);
+            grid.BakeStaticClearance(Fix32.FromMilli(3500));
+            SealUnreachablePockets(grid);
         }
 
         // Build district-level inter-building catenary cables, overhead pipe bridges, and street utility poles
@@ -2065,13 +2091,12 @@ public sealed class Stage9FCityDistrict
         grid.HasBuildings = true;
         float cos = Mathf.Cos(-b.YawDeg * Mathf.Deg2Rad);
         float sin = Mathf.Sin(-b.YawDeg * Mathf.Deg2Rad);
-        float boundR = Mathf.Sqrt(b.HalfW * b.HalfW + b.HalfD * b.HalfD) + 4.0f;
+        float boundR = Mathf.Sqrt(b.HalfW * b.HalfW + b.HalfD * b.HalfD) + 2.5f;
         int minCx = Mathf.Max(0, grid.WorldToCellX(Fix32.FromMilli((int)((b.Center.x - boundR) * 1000f))));
         int maxCx = Mathf.Min(grid.Width - 1, grid.WorldToCellX(Fix32.FromMilli((int)((b.Center.x + boundR) * 1000f))));
         int minCz = Mathf.Max(0, grid.WorldToCellZ(Fix32.FromMilli((int)((b.Center.z - boundR) * 1000f))));
         int maxCz = Mathf.Min(grid.Height - 1, grid.WorldToCellZ(Fix32.FromMilli((int)((b.Center.z + boundR) * 1000f))));
 
-        float infPad = 2.15f;
         for (int cz = minCz; cz <= maxCz; cz++)
         {
             for (int cx = minCx; cx <= maxCx; cx++)
@@ -2081,14 +2106,81 @@ public sealed class Stage9FCityDistrict
                 float dz = cellW.Z.Raw / 65536f - b.Center.z;
                 float lx = Mathf.Abs(dx * cos - dz * sin);
                 float lz = Mathf.Abs(dx * sin + dz * cos);
-                if (lx <= b.HalfW + 0.35f && lz <= b.HalfD + 0.35f)
+                if (lx <= b.HalfW + 0.25f && lz <= b.HalfD + 0.25f)
                 {
-                    grid.StaticFlags[cz * grid.Width + cx] |= (byte)(SimMapGrid.FlagSolidObstacle | SimMapGrid.FlagInflatedMove | SimMapGrid.FlagBuilding);
+                    grid.StaticFlags[cz * grid.Width + cx] |= (byte)(SimMapGrid.FlagSolidObstacle | SimMapGrid.FlagBuilding);
                 }
-                else if (lx <= b.HalfW + infPad && lz <= b.HalfD + infPad)
+            }
+        }
+    }
+
+    static void SealUnreachablePockets(SimMapGrid grid)
+    {
+        int w = grid.Width;
+        int h = grid.Height;
+        int total = w * h;
+        var compId = new int[total];
+        var queue = new int[total];
+        int nextComp = 1;
+        int mainComp = 0;
+        int mainCount = 0;
+
+        for (int cz = 0; cz < h; cz++)
+        {
+            for (int cx = 0; cx < w; cx++)
+            {
+                int startIdx = cz * w + cx;
+                if (compId[startIdx] != 0 || grid.IsStaticBlocked(cx, cz))
+                    continue;
+
+                int cid = nextComp++;
+                int head = 0, tail = 0;
+                compId[startIdx] = cid;
+                queue[tail++] = startIdx;
+
+                while (head < tail)
                 {
-                    grid.StaticFlags[cz * grid.Width + cx] |= (byte)(SimMapGrid.FlagInflatedMove | SimMapGrid.FlagBuilding);
+                    int idx = queue[head++];
+                    int x = idx % w;
+                    int z = idx / w;
+
+                    if (x > 0)
+                    {
+                        int n = idx - 1;
+                        if (compId[n] == 0 && !grid.IsStaticBlocked(x - 1, z)) { compId[n] = cid; queue[tail++] = n; }
+                    }
+                    if (x + 1 < w)
+                    {
+                        int n = idx + 1;
+                        if (compId[n] == 0 && !grid.IsStaticBlocked(x + 1, z)) { compId[n] = cid; queue[tail++] = n; }
+                    }
+                    if (z > 0)
+                    {
+                        int n = idx - w;
+                        if (compId[n] == 0 && !grid.IsStaticBlocked(x, z - 1)) { compId[n] = cid; queue[tail++] = n; }
+                    }
+                    if (z + 1 < h)
+                    {
+                        int n = idx + w;
+                        if (compId[n] == 0 && !grid.IsStaticBlocked(x, z + 1)) { compId[n] = cid; queue[tail++] = n; }
+                    }
                 }
+
+                if (tail > mainCount)
+                {
+                    mainCount = tail;
+                    mainComp = cid;
+                }
+            }
+        }
+
+        if (mainComp == 0) return;
+        for (int i = 0; i < total; i++)
+        {
+            if (compId[i] != 0 && compId[i] != mainComp &&
+                (grid.StaticFlags[i] & (SimMapGrid.FlagBlockMove | SimMapGrid.FlagInflatedMove)) == 0)
+            {
+                grid.StaticFlags[i] |= (byte)(SimMapGrid.FlagInflatedMove | SimMapGrid.FlagBuilding);
             }
         }
     }

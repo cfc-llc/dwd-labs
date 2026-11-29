@@ -154,7 +154,7 @@ namespace Dwd.SimCore
             byte f = StaticFlags[cz * Width + cx];
             if (!allowWading) return (f & (FlagBlockMove | FlagInflatedMove)) != 0;
             if ((f & FlagBlockSight) != 0) return true;
-            if ((f & FlagInflatedMove) != 0 && HasAdjacentSolidSightObstacle(cx, cz)) return true;
+            if ((f & FlagInflatedMove) != 0 && ((f & FlagBuilding) != 0 || HasAdjacentSolidSightObstacle(cx, cz))) return true;
             return false;
         }
 

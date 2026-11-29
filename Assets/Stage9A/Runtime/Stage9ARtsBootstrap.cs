@@ -397,8 +397,15 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         {
             for (int cx = 0; cx < exp.Width; cx++)
             {
-                if (cx >= innerMinX && cx < innerMaxX && cz >= innerMinZ && cz < innerMaxZ)
+                if (cx > innerMinX && cx < innerMaxX - 1 && cz > innerMinZ && cz < innerMaxZ - 1)
                     continue;
+                int idx = cz * exp.Width + cx;
+                exp.StaticFlags[idx] = (byte)(exp.StaticFlags[idx] & ~(SimMapGrid.FlagBlockMove | SimMapGrid.FlagBlockSight | SimMapGrid.FlagInflatedMove));
+                if (cx == 0 || cx == exp.Width - 1 || cz == 0 || cz == exp.Height - 1)
+                {
+                    exp.StaticFlags[idx] |= SimMapGrid.FlagSolidObstacle;
+                    continue;
+                }
                 FixVec2 wp = exp.CellCenterWorld(cx, cz);
                 float wx = wp.X.Raw / 65536f;
                 float wz = wp.Z.Raw / 65536f;
@@ -406,9 +413,10 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 float yX = SampleBaseTerrainY(wx + 2f, wz);
                 float yZ = SampleBaseTerrainY(wx, wz + 2f);
                 if (y0 > 10.5f || y0 < -1.2f || Mathf.Abs(yX - y0) > 1.8f || Mathf.Abs(yZ - y0) > 1.8f)
-                    exp.StaticFlags[cz * exp.Width + cx] |= SimMapGrid.FlagSolidObstacle;
+                    exp.StaticFlags[idx] |= SimMapGrid.FlagSolidObstacle;
             }
         }
+        exp.BakeStaticClearance(Fix32.FromMilli(3500));
         return exp;
     }
 

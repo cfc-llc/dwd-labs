@@ -429,7 +429,7 @@ namespace Dwd.SimCore
             int gx = grid.WorldToCellX(targetCenter.X);
             int gz = grid.WorldToCellZ(targetCenter.Z);
             if (grid.IsBlocked(gx, gz))
-                grid.FindNearestWalkableCell(gx, gz, 30, out gx, out gz);
+                grid.FindNearestWalkableCell(gx, gz, grid.HasBuildings ? 45 : 30, out gx, out gz);
 
             FlowField ff = GetOrCompute(gx, gz, currentTick);
             FixVec2 center = grid.CellCenterWorld(gx, gz);
@@ -464,7 +464,7 @@ namespace Dwd.SimCore
                 int cz = gz + cand[k].rz * cellStep;
                 if (!grid.InBounds(cx, cz) || grid.IsBlocked(cx, cz)) continue;
                 int idx = cz * grid.Width + cx;
-                if (ff.IntegrationCost[idx] == int.MaxValue) continue;
+                if (ff.IntegrationCost[idx] == int.MaxValue || (grid.HasBuildings && ff.IntegrationCost[idx] > 360)) continue;
                 outSlots[assigned++] = grid.CellCenterWorld(cx, cz);
             }
 

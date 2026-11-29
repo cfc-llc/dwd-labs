@@ -1168,22 +1168,39 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         yield return new WaitForEndOfFrame();
         CaptureScreenPng(Path.Combine(outDir, "city_seed3_dense150.png"));
 
-        // 6) Live Urban March Anti-Jitter Probe (send 16 Blue tanks + Blue infantry into Eastern Cyberpunk city for 120 ticks)
-        var blueIds = new List<int>(48);
+        // 6) Live Urban March & Reachability Probe (verify no hidden ±140 wall + send ALL Blue ground units deep to (195, -80) for 700 ticks)
+        FixVec2 blueStage = FixVec2.FromInts(-55, -75);
+        FlowField ffDeep = bootstrap.World.FlowFields.GetOrCompute(
+            grid.WorldToCellX(Fix32.FromInt(210)),
+            grid.WorldToCellZ(Fix32.FromInt(-50)),
+            bootstrap.World.CurrentTick,
+            allowWading: true);
+        bool deepCityReachable = ffDeep.IsReachable(grid, blueStage);
+
+        FlowField ffSouth = bootstrap.World.FlowFields.GetOrCompute(
+            grid.WorldToCellX(Fix32.FromInt(80)),
+            grid.WorldToCellZ(Fix32.FromInt(-170)),
+            bootstrap.World.CurrentTick,
+            allowWading: true);
+        bool southZoneReachable = ffSouth.IsReachable(grid, blueStage);
+
+        var blueIds = new List<int>(64);
+        int blueTanksTotal = 0;
         for (int i = 0; i < bootstrap.World.TankCount; i++)
         {
             TankState u = bootstrap.World.Tanks[i];
             if (u.Alive == 0 || u.Team != Team.Blue || u.Kind == UnitKind.Drone) continue;
-            if (u.Kind != UnitKind.Tank || blueIds.Count < 16)
-                blueIds.Add(i);
+            if (u.Kind == UnitKind.Tank) blueTanksTotal++;
+            blueIds.Add(i);
         }
+        Vector2 marchGoal = new Vector2(195f, -80f);
         bootstrap.World.EnqueueCommand(new SimCommand
         {
             ExecuteTick = bootstrap.World.CurrentTick + 1,
             Type = CommandType.Move,
             Team = Team.Blue,
             UnitIds = blueIds.ToArray(),
-            TargetPos = FixVec2.FromInts(125, -60)
+            TargetPos = FixVec2.FromInts(195, -80)
         });
 
         var prevUnitPos = new Vector2[bootstrap.World.TankCount];
@@ -1192,7 +1209,8 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
             prevUnitPos[i] = new Vector2(Stage9ARtsBootstrap.ToFloat(bootstrap.World.Tanks[i].Pos.X), Stage9ARtsBootstrap.ToFloat(bootstrap.World.Tanks[i].Pos.Z));
 
         int jitterReversals = 0;
-        for (int tick = 0; tick < 120; tick++)
+        int tankJitterReversals = 0;
+        for (int tick = 0; tick < 900; tick++)
         {
             bootstrap.World.Step();
             for (int i = 0; i < bootstrap.World.TankCount; i++)
@@ -1205,7 +1223,11 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                 if (prevMag > 0.08f && stepMag > 0.08f)
                 {
                     if (Vector2.Dot(prevUnitStep[i], step) < -0.35f * prevMag * stepMag)
+                    {
                         jitterReversals++;
+                        if (bootstrap.World.Tanks[i].Kind == UnitKind.Tank)
+                            tankJitterReversals++;
+                    }
                 }
                 prevUnitPos[i] = curP;
                 prevUnitStep[i] = step;
@@ -1213,28 +1235,67 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         }
 
         int wallOverlapEnd = 0;
+        int blueTanksAlive = 0;
+        int blueTanksPast140 = 0;
+        int blueTanksNearGoal = 0;
+        float sumFinalX = 0f;
+        float minFinalX = float.MaxValue;
         for (int i = 0; i < bootstrap.World.TankCount; i++)
         {
             TankState u = bootstrap.World.Tanks[i];
             if (u.Alive == 0 || u.Kind == UnitKind.Drone) continue;
+            float ux = Stage9ARtsBootstrap.ToFloat(u.Pos.X);
+            float uz = Stage9ARtsBootstrap.ToFloat(u.Pos.Z);
+            if (u.Team == Team.Blue && u.Kind == UnitKind.Tank)
+            {
+                blueTanksAlive++;
+                sumFinalX += ux;
+                if (ux < minFinalX) minFinalX = ux;
+                if (ux >= 140f) blueTanksPast140++;
+                if (Vector2.Distance(new Vector2(ux, uz), marchGoal) <= 65f) blueTanksNearGoal++;
+            }
             int cx = bootstrap.MapGrid.WorldToCellX(u.Pos.X);
             int cz = bootstrap.MapGrid.WorldToCellZ(u.Pos.Z);
             if (bootstrap.MapGrid.IsRawStaticBlocked(cx, cz, u.Kind == UnitKind.Tank && bootstrap.World.Config.AllowTankWading))
                 wallOverlapEnd++;
         }
+        float avgFinalX = blueTanksAlive > 0 ? (sumFinalX / blueTanksAlive) : 0f;
+        if (blueTanksAlive == 0) minFinalX = 0f;
+
+        bootstrap.SyncVisuals(1f, 0f);
+        if (camCtrl?.cam != null)
+        {
+            Vector3 cp = new Vector3(105f, 82f, -168f);
+            Vector3 look = new Vector3(195f, 8f, -80f);
+            camCtrl.cam.transform.SetPositionAndRotation(cp, Quaternion.LookRotation((look - cp).normalized, Vector3.up));
+            camCtrl.cam.fieldOfView = 52f;
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", cp);
+        }
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "city_urban_march_after.png"));
 
         var sb = new StringBuilder();
         sb.AppendLine("{");
         sb.AppendLine("  \"engine\": \"unity_6000.7.0b10\",");
         sb.AppendLine($"  \"grid_size\": \"{grid.Width}x{grid.Height}\",");
+        sb.AppendLine($"  \"deep_city_reachable\": {(deepCityReachable ? "true" : "false")},");
+        sb.AppendLine($"  \"south_zone_reachable\": {(southZoneReachable ? "true" : "false")},");
         sb.AppendLine($"  \"seed1\": {{ \"seed\": 104729, \"buildings\": {seed1Cnt}, \"tris\": {seed1Tris}, \"build_ms\": {seed1Ms.ToString("0.00", CultureInfo.InvariantCulture)} }},");
         sb.AppendLine($"  \"seed2\": {{ \"seed\": 224737, \"buildings\": {seed2Cnt}, \"build_ms\": {seed2Ms.ToString("0.00", CultureInfo.InvariantCulture)} }},");
         sb.AppendLine($"  \"seed3_dense\": {{ \"seed\": 350377, \"buildings\": {seed3Cnt}, \"tris\": {seed3Tris}, \"build_ms\": {seed3Ms.ToString("0.00", CultureInfo.InvariantCulture)}, \"fps_30f\": {denseFps.ToString("0.0", CultureInfo.InvariantCulture)} }},");
+        sb.AppendLine($"  \"urban_march_tanks_total\": {blueTanksTotal},");
+        sb.AppendLine($"  \"urban_march_tanks_alive\": {blueTanksAlive},");
+        sb.AppendLine($"  \"urban_march_tanks_past_140\": {blueTanksPast140},");
+        sb.AppendLine($"  \"urban_march_tanks_near_goal\": {blueTanksNearGoal},");
+        sb.AppendLine($"  \"urban_march_avg_final_x\": {avgFinalX.ToString("0.0", CultureInfo.InvariantCulture)},");
+        sb.AppendLine($"  \"urban_march_min_final_x\": {minFinalX.ToString("0.0", CultureInfo.InvariantCulture)},");
+        sb.AppendLine($"  \"urban_march_tank_jitter_reversals\": {tankJitterReversals},");
         sb.AppendLine($"  \"urban_march_jitter_reversals\": {jitterReversals},");
         sb.AppendLine($"  \"urban_march_wall_overlaps\": {wallOverlapEnd}");
         sb.AppendLine("}");
         File.WriteAllText(Path.Combine(outDir, "city_showcase_unity.json"), sb.ToString(), new UTF8Encoding(false));
-        Debug.Log($"[Stage9F] City Showcase PASS: grid={grid.Width}x{grid.Height} seed1={seed1Cnt}({seed1Ms:0.0}ms) seed2={seed2Cnt}({seed2Ms:0.0}ms) dense={seed3Cnt}({seed3Ms:0.0}ms, {denseFps:0.0} FPS) jitterRev={jitterReversals} wallOverlap={wallOverlapEnd}");
+        Debug.Log($"[Stage9F] City Showcase PASS: grid={grid.Width}x{grid.Height} deepReach={deepCityReachable} southReach={southZoneReachable} seed1={seed1Cnt}({seed1Ms:0.0}ms) seed2={seed2Cnt}({seed2Ms:0.0}ms) dense={seed3Cnt}({seed3Ms:0.0}ms, {denseFps:0.0} FPS) past140={blueTanksPast140}/{blueTanksAlive} nearGoal={blueTanksNearGoal}/{blueTanksAlive} avgX={avgFinalX:0.0} minX={minFinalX:0.0} tankJitter={tankJitterReversals} totalJitter={jitterReversals} wallOverlap={wallOverlapEnd}");
         Application.Quit(0);
     }
 
