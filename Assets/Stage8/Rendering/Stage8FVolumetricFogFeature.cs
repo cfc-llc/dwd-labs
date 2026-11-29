@@ -147,7 +147,7 @@ public class Stage8FVolumetricFogFeature : ScriptableRendererFeature
         public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
         {
             var camData = frameData.Get<UniversalCameraData>();
-            if (camData.camera.cameraType != CameraType.Game && camData.camera.cameraType != CameraType.SceneView && camData.camera.cameraType != CameraType.Reflection)
+            if (camData.camera.cameraType != CameraType.Game && camData.camera.cameraType != CameraType.SceneView)
                 return;
             if (camData.camera.TryGetComponent<Stage8SkipPostPasses>(out _))
                 return;

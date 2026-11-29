@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
+using System.Text;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Dwd.SimCore;
@@ -83,6 +85,13 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     int fpsAccumFrames;
     float smoothedFps = 60f;
     float smoothedFrameMs = 16.6f;
+    float low1Fps = 60f;
+    float traceAccumTime;
+    float traceElapsedSec;
+    float traceMaxDt;
+    int traceFrames;
+    string fpsTracePath;
+    bool fpsTraceHeaderWritten;
 
     public void ToggleVSync()
     {
@@ -850,7 +859,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
     void Update()
     {
-        fpsAccumTime += Time.unscaledDeltaTime;
+        float udt = Time.unscaledDeltaTime;
+        fpsAccumTime += udt;
         fpsAccumFrames++;
         if (fpsAccumTime >= 0.30f)
         {
@@ -858,6 +868,44 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             smoothedFrameMs = (fpsAccumTime / Mathf.Max(fpsAccumFrames, 1)) * 1000f;
             fpsAccumTime = 0f;
             fpsAccumFrames = 0;
+        }
+        if (!IsAutomatedMode && IsInitialized && World != null)
+        {
+            traceAccumTime += udt;
+            traceElapsedSec += udt;
+            if (udt > traceMaxDt) traceMaxDt = udt;
+            traceFrames++;
+            if (traceAccumTime >= 1.0f)
+            {
+                float secFps = traceFrames / Mathf.Max(traceAccumTime, 0.0001f);
+                low1Fps = traceMaxDt > 0.0001f ? (1f / traceMaxDt) : secFps;
+                int wadingCnt = 0;
+                for (int i = 0; i < World.TankCount; i++)
+                    if (World.Tanks[i].Alive != 0 && World.Tanks[i].IsWading != 0) wadingCnt++;
+                int wrecksCnt = vfxController != null ? vfxController.ActiveWreckRigsCount : 0;
+                try
+                {
+                    if (string.IsNullOrEmpty(fpsTracePath))
+                    {
+                        string baseDir = Directory.GetParent(Application.dataPath)?.FullName ?? Application.persistentDataPath;
+                        fpsTracePath = Path.Combine(baseDir, "fps_trace_unity.csv");
+                    }
+                    if (!fpsTraceHeaderWritten)
+                    {
+                        File.WriteAllText(fpsTracePath, "time_s,fps,low_fps,frame_ms,max_frame_ms,sim_ms,active_wrecks,wading_tanks,craters,vsync\n", new UTF8Encoding(false));
+                        fpsTraceHeaderWritten = true;
+                    }
+                    File.AppendAllText(fpsTracePath,
+                        string.Format(CultureInfo.InvariantCulture, "{0:0.0},{1:0.0},{2:0.0},{3:0.2},{4:0.2},{5:0.2},{6},{7},{8},{9}\n",
+                            traceElapsedSec, secFps, low1Fps, (traceAccumTime / Mathf.Max(traceFrames, 1)) * 1000f,
+                            traceMaxDt * 1000f, LastSimStepMs, wrecksCnt, wadingCnt, World.CraterCount, QualitySettings.vSyncCount),
+                        new UTF8Encoding(false));
+                }
+                catch { }
+                traceAccumTime = 0f;
+                traceMaxDt = 0f;
+                traceFrames = 0;
+            }
         }
         if (!IsInitialized || IsAutomatedMode || World == null) return;
         if (AutoBattleEnabled && World.CurrentTick - lastAutoBattleIssueTick >= 20)
@@ -1389,7 +1437,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             GUI.DrawTexture(new Rect(12f, 10f, topBarW, 30f), whiteTex);
             GUI.color = Color.white;
             GUI.Label(new Rect(22f, 15f, topBarW - 18f, 24f),
-                $"DWD 9A (Unity 6.7) | Blue:{blueAlive}/{blueTotal} Red:{redAlive}/{redTotal} | Sim:{LastSimStepMs:0.00}ms | FPS:{smoothedFps:0}({smoothedFrameMs:0.0}ms) [F8]VSync:{vsyncTag} | 天气:{weatherCn} | 画质:{qualCn} | [Tab]对攻:{(AutoBattleEnabled ? "ON" : "OFF")}{amTag}");
+                $"DWD 9A (Unity 6.7) | Blue:{blueAlive}/{blueTotal} Red:{redAlive}/{redTotal} | Sim:{LastSimStepMs:0.00}ms | FPS:{smoothedFps:0}(Low:{low1Fps:0}) [F8]VSync:{vsyncTag} | 天气:{weatherCn} | 画质:{qualCn} | [Tab]对攻:{(AutoBattleEnabled ? "ON" : "OFF")}{amTag}");
 
             Rect lightsRect = GetLightsButtonRect();
             Rect resetRect = GetResetButtonRect();

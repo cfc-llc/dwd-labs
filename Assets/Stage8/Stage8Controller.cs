@@ -146,6 +146,16 @@ public class Stage8Controller : MonoBehaviour
         if (planarReflCam != null)
         {
             planarReflCam.cameraType = CameraType.Reflection;
+            planarReflCam.cullingMask &= ~((1 << Stage8Layers.FX) | (1 << Stage8Layers.Water));
+            var uac = planarReflCam.GetUniversalAdditionalCameraData();
+            if (uac != null)
+            {
+                uac.renderShadows = false;
+                uac.renderPostProcessing = false;
+                uac.requiresColorOption = CameraOverrideOption.Off;
+                uac.requiresDepthOption = CameraOverrideOption.Off;
+                uac.antialiasing = AntialiasingMode.None;
+            }
             if (planarReflCam.GetComponent<Stage8SkipPostPasses>() == null)
                 planarReflCam.gameObject.AddComponent<Stage8SkipPostPasses>();
         }
@@ -349,7 +359,7 @@ public class Stage8Controller : MonoBehaviour
 
     void EnsurePlanarRT()
     {
-        int rw = 960, rh = 540;
+        int rw = 480, rh = 270;
         if (planarReflRT == null || planarReflRT.width != rw || planarReflRT.height != rh)
         {
             if (planarReflRT != null) DestroyImmediate(planarReflRT);
@@ -878,8 +888,15 @@ public class Stage8Controller : MonoBehaviour
                 || currentState != lastPlanarState
                 || Mathf.Abs(flash - lastPlanarLightning) > 0.01f;
             planarFrameCounter++;
-            if (!moved && (planarFrameCounter & 1) != 0)
+            if (moved)
+            {
+                if ((planarFrameCounter & 1) != 0)
+                    return;
+            }
+            else if ((planarFrameCounter & 3) != 0)
+            {
                 return;
+            }
         }
         lastPlanarCamPos = p;
         lastPlanarCamRot = st.rotation;

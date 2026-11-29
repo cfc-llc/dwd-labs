@@ -848,7 +848,7 @@ namespace Dwd.SimCore
                             int oppId = FindNearestVisibleEnemy(i, t.Pos, t.Team, Config.AttackRange);
                             int gx = Map.WorldToCellX(targetPos.X);
                             int gz = Map.WorldToCellZ(targetPos.Z);
-                            FlowField ff = FlowFields.GetOrCompute(gx, gz, CurrentTick);
+                            FlowField ff = FlowFields.GetOrCompute(gx, gz, CurrentTick, Config.AllowTankWading);
                             bool primaryReachable = ff.IsReachable(Map, t.Pos);
 
                             bool shouldMove = true;
@@ -900,7 +900,7 @@ namespace Dwd.SimCore
                             FixVec2 ap = Tanks[aid].Pos;
                             int gx = Map.WorldToCellX(ap.X);
                             int gz = Map.WorldToCellZ(ap.Z);
-                            FlowField ff = FlowFields.GetOrCompute(gx, gz, CurrentTick);
+                            FlowField ff = FlowFields.GetOrCompute(gx, gz, CurrentTick, Config.AllowTankWading);
                             moveDir = ff.SampleDirection(Map, t.Pos);
                             if (moveDir.LengthSqRaw() == 0)
                                 moveDir = (ap - t.Pos).Normalized();

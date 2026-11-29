@@ -10,7 +10,7 @@ public class Stage9AVfxController : MonoBehaviour
     const int MaxTransients = 160;
     const int HitRigCount = 8;
     const int WreckRigCount = 14;
-    const int ShadowWreckSlots = 6;
+    const int ShadowWreckSlots = 1;
 
     const float HitBurnSeconds = 0.38f;
     const float HitLightSeconds = 0.55f;
