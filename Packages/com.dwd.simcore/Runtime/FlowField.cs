@@ -468,6 +468,33 @@ namespace Dwd.SimCore
                 outSlots[assigned++] = grid.CellCenterWorld(cx, cz);
             }
 
+            // In dense urban districts, spread any remaining units across distinct open street cells instead of piling onto one cell
+            if (grid.HasBuildings && assigned < count)
+            {
+                int fineStep = Math.Max(2, cellStep - 1);
+                var used = new System.Collections.Generic.HashSet<int>();
+                for (int i = 0; i < assigned; i++)
+                    used.Add(grid.WorldToCellZ(outSlots[i].Z) * grid.Width + grid.WorldToCellX(outSlots[i].X));
+
+                for (int r = 1; r <= 12 && assigned < count; r++)
+                {
+                    for (int dz = -r; dz <= r && assigned < count; dz++)
+                    {
+                        for (int dx = -r; dx <= r && assigned < count; dx++)
+                        {
+                            if (Math.Abs(dx) != r && Math.Abs(dz) != r) continue;
+                            int cx = gx + dx * fineStep;
+                            int cz = gz + dz * fineStep;
+                            if (!grid.InBounds(cx, cz) || grid.IsBlocked(cx, cz)) continue;
+                            int idx = cz * grid.Width + cx;
+                            if (used.Contains(idx) || ff.IntegrationCost[idx] == int.MaxValue) continue;
+                            used.Add(idx);
+                            outSlots[assigned++] = grid.CellCenterWorld(cx, cz);
+                        }
+                    }
+                }
+            }
+
             while (assigned < count)
             {
                 outSlots[assigned++] = center;

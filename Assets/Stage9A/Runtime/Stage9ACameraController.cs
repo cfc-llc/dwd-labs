@@ -7,7 +7,7 @@ public class Stage9ACameraController : MonoBehaviour
 
     public Camera cam;
     public float minDistance = 22f;
-    public float maxDistance = 165f;
+    public float maxDistance = 260f;
     public float baseMoveSpeed = 14f;
 
     float yaw;
@@ -29,7 +29,7 @@ public class Stage9ACameraController : MonoBehaviour
 
     public void FocusOverview()
     {
-        FocusPoint(new Vector3(0f, 0f, -15f), 148f, 20f);
+        FocusPoint(new Vector3(58f, 0f, -38f), 190f, 18f);
     }
 
     public void FocusPoint(Vector3 target, float dist, float yawDeg)
@@ -302,8 +302,8 @@ public class Stage9ACameraController : MonoBehaviour
             pos.y = Mathf.Max(pos.y, floorHit.point.y + 0.32f);
         pos.y = Mathf.Max(pos.y, minCamY);
 
-        pos.x = Mathf.Clamp(pos.x, -220f, 220f);
-        pos.z = Mathf.Clamp(pos.z, -220f, 220f);
+        pos.x = Mathf.Clamp(pos.x, -260f, 440f);
+        pos.z = Mathf.Clamp(pos.z, -280f, 280f);
         ft.position = pos;
     }
 

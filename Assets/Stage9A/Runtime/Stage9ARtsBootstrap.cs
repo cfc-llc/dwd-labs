@@ -66,7 +66,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     readonly List<Rect> armyDeployExclusionRects = new List<Rect>(4);
     readonly List<Vector2> initialUnitExclusionPts = new List<Vector2>(256);
     readonly List<Vector2> liveUnitExclusionPts = new List<Vector2>(256);
-    int cityTargetCount = 48;
+    int cityTargetCount = 110;
     uint cityRandomNonce = 1u;
     static Stage9ARtsBootstrap activeInstance;
     public int GroundMarksEmitted => GroundMarks != null ? GroundMarks.EmittedCount : 0;
@@ -220,7 +220,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             cachedTapeJson = File.ReadAllText(tapePath);
         }
 
-        MapGrid = SimMapGrid.LoadFromBytes(cachedGridBytes);
+        MapGrid = CreateExpandedPlayableGrid(SimMapGrid.LoadFromBytes(cachedGridBytes));
         CommandTape tape = CommandTape.FromJson(cachedTapeJson);
         InitializeFromGridAndUnits(MapGrid, tape, includeInfantry: true, allowWading: true, includeDrones: true);
         if (!IsAutomatedMode && cityTargetCount > 0)
@@ -386,12 +386,38 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         SyncVisuals(1f, 0f);
     }
 
+    public static SimMapGrid CreateExpandedPlayableGrid(SimMapGrid rawGrid)
+    {
+        const int addW = 20, addE = 110, addS = 40, addN = 40;
+        var exp = rawGrid.CreateExpandedCopy(addW, addE, addS, addN);
+        int innerMinX = addW, innerMaxX = addW + rawGrid.Width;
+        int innerMinZ = addS, innerMaxZ = addS + rawGrid.Height;
+
+        for (int cz = 0; cz < exp.Height; cz++)
+        {
+            for (int cx = 0; cx < exp.Width; cx++)
+            {
+                if (cx >= innerMinX && cx < innerMaxX && cz >= innerMinZ && cz < innerMaxZ)
+                    continue;
+                FixVec2 wp = exp.CellCenterWorld(cx, cz);
+                float wx = wp.X.Raw / 65536f;
+                float wz = wp.Z.Raw / 65536f;
+                float y0 = SampleBaseTerrainY(wx, wz);
+                float yX = SampleBaseTerrainY(wx + 2f, wz);
+                float yZ = SampleBaseTerrainY(wx, wz + 2f);
+                if (y0 > 10.5f || y0 < -1.2f || Mathf.Abs(yX - y0) > 1.8f || Mathf.Abs(yZ - y0) > 1.8f)
+                    exp.StaticFlags[cz * exp.Width + cx] |= SimMapGrid.FlagSolidObstacle;
+            }
+        }
+        return exp;
+    }
+
     public void CycleCityDensity()
     {
-        if (cityTargetCount == 0) cityTargetCount = 24;
-        else if (cityTargetCount <= 24) cityTargetCount = 48;
-        else if (cityTargetCount <= 48) cityTargetCount = 120;
-        else if (cityTargetCount <= 120) cityTargetCount = 220;
+        if (cityTargetCount == 0) cityTargetCount = 50;
+        else if (cityTargetCount <= 50) cityTargetCount = 110;
+        else if (cityTargetCount <= 110) cityTargetCount = 180;
+        else if (cityTargetCount <= 180) cityTargetCount = 260;
         else cityTargetCount = 0;
 
         if (cityTargetCount == 0)

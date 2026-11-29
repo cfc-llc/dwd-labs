@@ -53,6 +53,7 @@ namespace Dwd.SimCore
         private readonly FixVec2[] slotBuffer = new FixVec2[128];
         private readonly byte[] roleBuffer = new byte[128];
         private readonly FixVec2[] preStepPos;
+        private readonly byte[] wallContactTicks;
         private int nextCommandSeq = 1;
 
         public SimWorld(SimMapGrid map, SimConfig config, uint seed = 0x13579BDFu, int maxTanks = 128, int maxProjectiles = 256)
@@ -68,6 +69,7 @@ namespace Dwd.SimCore
 
             Tanks = new TankState[maxTanks];
             preStepPos = new FixVec2[maxTanks];
+            wallContactTicks = new byte[maxTanks];
             PrevTankSnapshots = new TankSnapshot[maxTanks];
             CurrTankSnapshots = new TankSnapshot[maxTanks];
 
@@ -101,6 +103,7 @@ namespace Dwd.SimCore
         {
             if (TankCount >= Tanks.Length) throw new InvalidOperationException("Unit capacity exceeded");
             int id = TankCount++;
+            wallContactTicks[id] = 0;
             if (kind != UnitKind.Drone)
             {
                 int cx = Map.WorldToCellX(pos.X);
@@ -1771,6 +1774,12 @@ namespace Dwd.SimCore
                     }
                 }
 
+                if (Map.HasBuildings && wallContactTicks[selfId] > 0)
+                {
+                    sepForce = sepForce * Fix32.Half;
+                    turnRate = turnRate * Fix32.FromMilli(650);
+                }
+
                 FixVec2 steer = (refDir + sepForce);
                 FixVec2 steerDir = steer.LengthSqRaw() > 0 ? steer.Normalized() : refDir;
                 Fix32 targetYaw = Fix32.Atan2(steerDir.Z, steerDir.X);
@@ -1927,12 +1936,22 @@ namespace Dwd.SimCore
                 Fix32 probeAngle = Fix32.FromMilli(524); // ~30 deg
                 FixVec2 leftProbe = t.Pos + FixVec2.FromDirAngle(t.HullAngle + probeAngle) * probeDist;
                 FixVec2 rightProbe = t.Pos + FixVec2.FromDirAngle(t.HullAngle - probeAngle) * probeDist;
-                bool leftWall = Map.IsRawStaticBlocked(Map.WorldToCellX(leftProbe.X), Map.WorldToCellZ(leftProbe.Z));
-                bool rightWall = Map.IsRawStaticBlocked(Map.WorldToCellX(rightProbe.X), Map.WorldToCellZ(rightProbe.Z));
+                bool allowWadeProbe = Map.HasBuildings && Config.AllowTankWading;
+                bool leftWall = Map.HasBuildings
+                    ? Map.IsRawStaticBlocked(Map.WorldToCellX(leftProbe.X), Map.WorldToCellZ(leftProbe.Z), allowWadeProbe)
+                    : Map.IsRawStaticBlocked(Map.WorldToCellX(leftProbe.X), Map.WorldToCellZ(leftProbe.Z));
+                bool rightWall = Map.HasBuildings
+                    ? Map.IsRawStaticBlocked(Map.WorldToCellX(rightProbe.X), Map.WorldToCellZ(rightProbe.Z), allowWadeProbe)
+                    : Map.IsRawStaticBlocked(Map.WorldToCellX(rightProbe.X), Map.WorldToCellZ(rightProbe.Z));
                 if (leftWall != rightWall)
                 {
                     FixVec2 hullRight = new FixVec2(hullFwd.Z, -hullFwd.X);
                     sepForce = sepForce + (leftWall ? hullRight : -hullRight) * Fix32.FromMilli(650);
+                }
+
+                if (Map.HasBuildings && wallContactTicks[selfId] > 0)
+                {
+                    sepForce = sepForce * Fix32.FromMilli(450);
                 }
 
                 Fix32 backComp = FixVec2.Dot(sepForce, refDir);
@@ -1952,7 +1971,10 @@ namespace Dwd.SimCore
                 Fix32 angErr = Fix32.DeltaAngle(t.HullAngle, targetYaw);
                 Fix32 desiredAngVel = Fix32.Zero;
                 Fix32 absAngErr = Fix32.Abs(angErr);
-                if (absAngErr > yawDeadband)
+                Fix32 effYawDeadband = (Map.HasBuildings && wallContactTicks[selfId] > 0 && t.Vel.LengthSqRaw() < (long)Fix32.FromInt(2).Raw * Fix32.FromInt(2).Raw)
+                    ? Fix32.FromMilli(105)
+                    : yawDeadband;
+                if (absAngErr > effYawDeadband)
                 {
                     Fix32 brakeAngVel = Fix32.Sqrt(effTurnAccel * 2 * absAngErr);
                     Fix32 mag = Fix32.Min(effTurnRate, brakeAngVel);
@@ -2048,12 +2070,17 @@ namespace Dwd.SimCore
                 if ((!improvedBest || moved < Fix32.Half) && (coreNear || midNear || outerQueue))
                 {
                     t.StuckTicks += 20;
-                    int stuckLimit = coreNear ? 60 : (midNear ? 80 : 120);
+                    int stuckLimit = (Map.HasBuildings && coreNear && wallContactTicks[selfId] > 0) ? 40 : (coreNear ? 60 : (midNear ? 80 : 120));
                     if (allowOrderCompletion && t.StuckTicks >= stuckLimit)
                     {
                         t.OrderType = OrderType.None;
                         t.HomePos = t.Pos;
                         t.Arrived = 1;
+                        if (Map.HasBuildings)
+                        {
+                            t.Vel = FixVec2.Zero;
+                            t.HullAngVel = Fix32.Zero;
+                        }
                         return;
                     }
                 }
@@ -2500,6 +2527,14 @@ namespace Dwd.SimCore
             long wreckMinDistSq = (long)wreckMinDist.Raw * wreckMinDist.Raw;
             Fix32 queryR = minDist + Fix32.One;
 
+            if (Map.HasBuildings)
+            {
+                for (int i = 0; i < TankCount; i++)
+                {
+                    if (wallContactTicks[i] > 0) wallContactTicks[i]--;
+                }
+            }
+
             for (int iter = 0; iter < 3; iter++)
             {
                 Spatial.Rebuild(Tanks, TankCount);
@@ -2570,23 +2605,25 @@ namespace Dwd.SimCore
                         if (iStopped && jStopped && overlap <= Fix32.FromMilli(150))
                             continue;
 
+                        bool nearWallI = Map.HasBuildings && wallContactTicks[i] > 0;
+                        bool nearWallJ = Map.HasBuildings && wallContactTicks[j] > 0;
                         if (isWreck)
                         {
-                            ApplyTrackConstrainedPush(ref Tanks[i], normal * overlap, iStopped, isDeepOverlap, wreckContact: true);
+                            ApplyTrackConstrainedPush(ref Tanks[i], normal * overlap, iStopped, isDeepOverlap, wreckContact: true, nearBuildingWall: nearWallI);
                         }
                         else if (iStopped && !jStopped)
                         {
-                            ApplyTrackConstrainedPush(ref Tanks[j], -normal * overlap, false, isDeepOverlap, wreckContact: false);
+                            ApplyTrackConstrainedPush(ref Tanks[j], -normal * overlap, false, isDeepOverlap, wreckContact: false, nearBuildingWall: nearWallJ);
                         }
                         else if (!iStopped && jStopped)
                         {
-                            ApplyTrackConstrainedPush(ref Tanks[i], normal * overlap, false, isDeepOverlap, wreckContact: false);
+                            ApplyTrackConstrainedPush(ref Tanks[i], normal * overlap, false, isDeepOverlap, wreckContact: false, nearBuildingWall: nearWallI);
                         }
                         else
                         {
                             FixVec2 halfPush = normal * (overlap / 2);
-                            ApplyTrackConstrainedPush(ref Tanks[i], halfPush, iStopped, isDeepOverlap, wreckContact: false);
-                            ApplyTrackConstrainedPush(ref Tanks[j], -halfPush, jStopped, isDeepOverlap, wreckContact: false);
+                            ApplyTrackConstrainedPush(ref Tanks[i], halfPush, iStopped, isDeepOverlap, wreckContact: false, nearBuildingWall: nearWallI);
+                            ApplyTrackConstrainedPush(ref Tanks[j], -halfPush, jStopped, isDeepOverlap, wreckContact: false, nearBuildingWall: nearWallJ);
                         }
                     }
                 }
@@ -2596,12 +2633,14 @@ namespace Dwd.SimCore
                     if (Tanks[i].Alive == 0 || Tanks[i].Kind == UnitKind.Drone) continue;
                     bool selfStopped = Tanks[i].OrderType == OrderType.None && Tanks[i].Vel.LengthSqRaw() == 0;
                     bool allowWade = Tanks[i].Kind == UnitKind.Tank && Config.AllowTankWading;
-                    ResolveMapObstaclePush(ref Tanks[i].Pos, GetUnitRadius(Tanks[i].Kind), selfStopped, allowWade);
+                    ResolveMapObstaclePush(ref Tanks[i].Pos, ref Tanks[i].Vel, GetUnitRadius(Tanks[i].Kind), selfStopped, allowWade, out bool hitWall);
+                    if (hitWall && Map.HasBuildings)
+                        wallContactTicks[i] = 5;
                 }
             }
         }
 
-        private static void ApplyTrackConstrainedPush(ref TankState tk, FixVec2 rawPush, bool isStopped, bool isDeepOverlap, bool wreckContact)
+        private static void ApplyTrackConstrainedPush(ref TankState tk, FixVec2 rawPush, bool isStopped, bool isDeepOverlap, bool wreckContact, bool nearBuildingWall = false)
         {
             FixVec2 fwd = FixVec2.FromDirAngle(tk.HullAngle);
             FixVec2 right = new FixVec2(-fwd.Z, fwd.X);
@@ -2612,13 +2651,13 @@ namespace Dwd.SimCore
             fwdComp = Fix32.Clamp(fwdComp, -maxFwd, maxFwd);
 
             Fix32 resolvedLat = Fix32.Zero;
-            if (isDeepOverlap)
+            if (isDeepOverlap && !nearBuildingWall)
             {
                 Fix32 maxLat = isStopped ? Fix32.FromMilli(12) : (wreckContact ? Fix32.FromMilli(32) : Fix32.FromMilli(32));
                 resolvedLat = Fix32.Clamp(latComp, -maxLat, maxLat);
             }
 
-            if (!isStopped && Fix32.Abs(latComp) > Fix32.FromMilli(20))
+            if (!isStopped && !nearBuildingWall && Fix32.Abs(latComp) > Fix32.FromMilli(20))
             {
                 // Tiny heading nudge away from grazing/overlap normal so treads steer apart next tick instead of shoving sideways
                 Fix32 yawNudge = latComp.Raw > 0 ? Fix32.FromMilli(10) : -Fix32.FromMilli(10);
@@ -2634,8 +2673,9 @@ namespace Dwd.SimCore
             }
         }
 
-        private void ResolveMapObstaclePush(ref FixVec2 pos, Fix32 radius, bool isStopped, bool allowWading = false)
+        private void ResolveMapObstaclePush(ref FixVec2 pos, ref FixVec2 vel, Fix32 radius, bool isStopped, bool allowWading, out bool hitWall)
         {
+            hitWall = false;
             // Clamp to map world bounds with radius margin
             Fix32 minX = Map.OriginX + radius;
             Fix32 maxX = Map.OriginX + Map.CellSize * Map.Width - radius;
@@ -2669,6 +2709,7 @@ namespace Dwd.SimCore
 
             Fix32 maxWallPush = Fix32.FromMilli(900);
             FixVec2 bestPush = FixVec2.Zero;
+            FixVec2 sumPush = FixVec2.Zero;
             long bestPushSq = 0;
 
             for (int cz = cz0; cz <= cz1; cz++)
@@ -2712,6 +2753,7 @@ namespace Dwd.SimCore
                             }
                         }
 
+                        sumPush = sumPush + pushVec;
                         long pSq = pushVec.LengthSqRaw();
                         if (pSq > bestPushSq)
                         {
@@ -2728,12 +2770,24 @@ namespace Dwd.SimCore
                 if (isStopped && bestPushSq <= (long)minWallDeadband.Raw * minWallDeadband.Raw)
                     return;
 
+                FixVec2 finalPush = Map.HasBuildings && sumPush.LengthSqRaw() > 0 ? sumPush : bestPush;
+                long finalPushSq = finalPush.LengthSqRaw();
                 long maxPushSq = (long)maxWallPush.Raw * maxWallPush.Raw;
-                if (bestPushSq > maxPushSq)
-                    bestPush = bestPush.Normalized() * maxWallPush;
-                pos = pos + bestPush;
+                if (finalPushSq > maxPushSq)
+                    finalPush = finalPush.Normalized() * maxWallPush;
+                pos = pos + finalPush;
                 pos.X = Fix32.Clamp(pos.X, minX, maxX);
                 pos.Z = Fix32.Clamp(pos.Z, minZ, maxZ);
+                hitWall = true;
+
+                // Project out inward velocity along wall push normal so units slide cleanly without 20Hz wall-bounce jitter
+                if (Map.HasBuildings && finalPush.LengthSqRaw() > 0)
+                {
+                    FixVec2 pushDir = finalPush.Normalized();
+                    Fix32 vn = FixVec2.Dot(vel, pushDir);
+                    if (vn < Fix32.Zero)
+                        vel = vel - pushDir * vn;
+                }
             }
         }
 

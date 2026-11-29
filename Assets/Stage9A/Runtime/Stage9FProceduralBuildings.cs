@@ -765,9 +765,11 @@ public sealed class Stage9FCityDistrict
 
         TotalTriangles = 0;
 
-        if (grid != null && cleanGridSnapshot != null && cleanGridSnapshot.Length == grid.StaticFlags.Length)
+        if (grid != null)
         {
-            Array.Copy(cleanGridSnapshot, grid.StaticFlags, cleanGridSnapshot.Length);
+            grid.HasBuildings = false;
+            if (cleanGridSnapshot != null && cleanGridSnapshot.Length == grid.StaticFlags.Length)
+                Array.Copy(cleanGridSnapshot, grid.StaticFlags, cleanGridSnapshot.Length);
         }
     }
 
@@ -819,29 +821,41 @@ public sealed class Stage9FCityDistrict
         var mat = GetOrCreateMaterial();
         var rng = new DetRng(seed);
 
-        // Tighter urban clustering (matches dense streetscapes while preserving paved roads & alleys)
-        float blockPitch = targetCount <= 40 ? 22.0f : (targetCount <= 100 ? 19.5f : 17.5f);
+        // Wide navigable Cyberpunk street grid across expanded Eastern desert sector
+        float blockPitch = targetCount <= 60 ? 25.0f : (targetCount <= 140 ? 23.5f : 22.0f);
         float avenueEvery = 3f;
 
-        var candidates = new List<(Vector2 pos, float maxW, float maxD, float yaw, float distScore)>(512);
-        Vector2 cityCenter = new Vector2(46f + rng.Range(-6f, 6f), -68f + rng.Range(-6f, 6f));
-        float gridAngleDeg = rng.Range(-14f, 14f);
-        float rad = gridAngleDeg * Mathf.Deg2Rad;
-        Vector2 axX = new Vector2(Mathf.Cos(rad), Mathf.Sin(rad));
-        Vector2 axZ = new Vector2(-axX.y, axX.x);
+        float minBoundX = -160f, maxBoundX = 340f, minBoundZ = -200f, maxBoundZ = 200f;
+        if (grid != null)
+        {
+            float ox = grid.OriginX.Raw / 65536f;
+            float oz = grid.OriginZ.Raw / 65536f;
+            float cs = grid.CellSize.Raw / 65536f;
+            minBoundX = ox + 14f;
+            maxBoundX = ox + grid.Width * cs - 14f;
+            minBoundZ = oz + 14f;
+            maxBoundZ = oz + grid.Height * cs - 14f;
+        }
 
-        int halfSpan = targetCount <= 40 ? 6 : (targetCount <= 100 ? 8 : 11);
+        var candidates = new List<(Vector2 pos, float maxW, float maxD, float yaw, float distScore)>(768);
+        Vector2 cityCenter = new Vector2(148f + rng.Range(-10f, 10f), -58f + rng.Range(-10f, 10f));
+        // Axis-aligned grid (0 deg) ensures crisp 2m SimMapGrid alignment with zero staircase wall edges
+        const float gridAngleDeg = 0f;
+        Vector2 axX = Vector2.right;
+        Vector2 axZ = Vector2.up;
+
+        int halfSpan = targetCount <= 60 ? 8 : (targetCount <= 120 ? 11 : 14);
         for (int gz = -halfSpan; gz <= halfSpan; gz++)
         {
             for (int gx = -halfSpan; gx <= halfSpan; gx++)
             {
-                float aveOffX = Mathf.Floor(gx / avenueEvery) * 8.5f;
-                float aveOffZ = Mathf.Floor(gz / avenueEvery) * 8.5f;
-                float lx = gx * blockPitch + aveOffX + rng.Range(-1.8f, 1.8f);
-                float lz = gz * blockPitch + aveOffZ + rng.Range(-1.8f, 1.8f);
+                float aveOffX = Mathf.Floor(gx / avenueEvery) * 10.0f;
+                float aveOffZ = Mathf.Floor(gz / avenueEvery) * 10.0f;
+                float lx = gx * blockPitch + aveOffX + rng.Range(-1.2f, 1.2f);
+                float lz = gz * blockPitch + aveOffZ + rng.Range(-1.2f, 1.2f);
                 Vector2 wp = cityCenter + axX * lx + axZ * lz;
 
-                if (wp.x < -142f || wp.x > 142f || wp.y < -148f || wp.y > 100f) continue;
+                if (wp.x < minBoundX || wp.x > maxBoundX || wp.y < minBoundZ || wp.y > maxBoundZ) continue;
                 if (Vector2.Distance(wp, new Vector2(-11.0f, -6.7f)) < 43.5f) continue;
                 if (Vector2.Distance(wp, new Vector2(2.0f, -50.0f)) < 21.0f) continue;
                 if (Vector2.Distance(wp, new Vector2(-14.0f, -34.0f)) < 14.0f) continue;
@@ -877,16 +891,17 @@ public sealed class Stage9FCityDistrict
                 if (hitsRoad) continue;
 
                 float y0 = sampleTerrainY(wp.x, wp.y);
+                if (y0 > 10.5f || y0 < -1.1f) continue;
                 float yX = sampleTerrainY(wp.x + 5f, wp.y);
                 float yZ = sampleTerrainY(wp.x, wp.y + 5f);
-                if (Mathf.Abs(yX - y0) > 2.4f || Mathf.Abs(yZ - y0) > 2.4f) continue;
+                if (Mathf.Abs(yX - y0) > 2.2f || Mathf.Abs(yZ - y0) > 2.2f) continue;
 
-                float maxW = Mathf.Clamp(blockPitch - 6.8f, 8.2f, 14.8f);
-                float maxD = Mathf.Clamp(blockPitch - 6.8f, 8.2f, 14.8f);
+                float maxW = Mathf.Clamp(blockPitch - 10.5f, 8.2f, 13.0f);
+                float maxD = Mathf.Clamp(blockPitch - 10.5f, 8.2f, 13.0f);
                 float halfRad = Mathf.Max(maxW, maxD) * 0.52f;
                 if (IsPointInExcludedZones(wp, halfRad + 2.0f, halfRad + 7.5f, excludedZoneRects, excludedUnitPoints)) continue;
                 float yaw = gridAngleDeg + rng.RangeInt(0, 4) * 90f;
-                float dist = Vector2.Distance(wp, cityCenter) + rng.Range(0f, 14f);
+                float dist = Vector2.Distance(wp, cityCenter) + rng.Range(0f, 18f);
                 candidates.Add((wp, maxW, maxD, yaw, dist));
             }
         }
@@ -932,10 +947,10 @@ public sealed class Stage9FCityDistrict
         float r = rng.NextF();
         if (normDist < 0.45f)
         {
-            if (r < 0.24f) return BuildingArchetype.KabukiNeonSlum;
-            if (r < 0.46f) return BuildingArchetype.MegabuildingHBlock;
-            if (r < 0.66f) return BuildingArchetype.KitschMarketArcade;
-            if (r < 0.84f) return BuildingArchetype.NeoMilitaristCitadel;
+            if (r < 0.28f) return BuildingArchetype.MegabuildingHBlock;
+            if (r < 0.52f) return BuildingArchetype.NeoMilitaristCitadel;
+            if (r < 0.76f) return BuildingArchetype.KabukiNeonSlum;
+            if (r < 0.90f) return BuildingArchetype.KitschMarketArcade;
             return BuildingArchetype.EntropismPipeWorks;
         }
         else
@@ -1742,15 +1757,16 @@ public sealed class Stage9FCityDistrict
 
     static void StampBuildingToGrid(SimMapGrid grid, in BuildingRecord b)
     {
+        grid.HasBuildings = true;
         float cos = Mathf.Cos(-b.YawDeg * Mathf.Deg2Rad);
         float sin = Mathf.Sin(-b.YawDeg * Mathf.Deg2Rad);
-        float boundR = Mathf.Sqrt(b.HalfW * b.HalfW + b.HalfD * b.HalfD) + 5.0f;
+        float boundR = Mathf.Sqrt(b.HalfW * b.HalfW + b.HalfD * b.HalfD) + 4.0f;
         int minCx = Mathf.Max(0, grid.WorldToCellX(Fix32.FromMilli((int)((b.Center.x - boundR) * 1000f))));
         int maxCx = Mathf.Min(grid.Width - 1, grid.WorldToCellX(Fix32.FromMilli((int)((b.Center.x + boundR) * 1000f))));
         int minCz = Mathf.Max(0, grid.WorldToCellZ(Fix32.FromMilli((int)((b.Center.z - boundR) * 1000f))));
         int maxCz = Mathf.Min(grid.Height - 1, grid.WorldToCellZ(Fix32.FromMilli((int)((b.Center.z + boundR) * 1000f))));
 
-        float infPad = 3.2f;
+        float infPad = 2.15f;
         for (int cz = minCz; cz <= maxCz; cz++)
         {
             for (int cx = minCx; cx <= maxCx; cx++)
@@ -1760,13 +1776,13 @@ public sealed class Stage9FCityDistrict
                 float dz = cellW.Z.Raw / 65536f - b.Center.z;
                 float lx = Mathf.Abs(dx * cos - dz * sin);
                 float lz = Mathf.Abs(dx * sin + dz * cos);
-                if (lx <= b.HalfW + 0.6f && lz <= b.HalfD + 0.6f)
+                if (lx <= b.HalfW + 0.35f && lz <= b.HalfD + 0.35f)
                 {
-                    grid.StaticFlags[cz * grid.Width + cx] |= (byte)(SimMapGrid.FlagSolidObstacle | SimMapGrid.FlagInflatedMove);
+                    grid.StaticFlags[cz * grid.Width + cx] |= (byte)(SimMapGrid.FlagSolidObstacle | SimMapGrid.FlagInflatedMove | SimMapGrid.FlagBuilding);
                 }
                 else if (lx <= b.HalfW + infPad && lz <= b.HalfD + infPad)
                 {
-                    grid.StaticFlags[cz * grid.Width + cx] |= SimMapGrid.FlagInflatedMove;
+                    grid.StaticFlags[cz * grid.Width + cx] |= (byte)(SimMapGrid.FlagInflatedMove | SimMapGrid.FlagBuilding);
                 }
             }
         }

@@ -15,6 +15,7 @@ namespace Dwd.SimCore
         public const byte FlagSolidObstacle = FlagBlockMove | FlagBlockSight;
         public const byte FlagInflatedMove = 4;
         public const byte FlagForest = 8;
+        public const byte FlagBuilding = 16;
 
         public readonly int Width;
         public readonly int Height;
@@ -24,6 +25,24 @@ namespace Dwd.SimCore
         public readonly byte[] StaticFlags;
         public readonly byte[] DynamicBlocked;
         public int DynamicVersion { get; private set; }
+        public bool HasBuildings { get; set; }
+
+        public SimMapGrid CreateExpandedCopy(int addWestCells, int addEastCells, int addSouthCells, int addNorthCells)
+        {
+            int newW = Width + addWestCells + addEastCells;
+            int newH = Height + addSouthCells + addNorthCells;
+            Fix32 newOrigX = OriginX - CellSize * addWestCells;
+            Fix32 newOrigZ = OriginZ - CellSize * addSouthCells;
+            var dst = new SimMapGrid(newW, newH, newOrigX, newOrigZ, CellSize);
+            for (int cz = 0; cz < Height; cz++)
+            {
+                int srcRow = cz * Width;
+                int dstRow = (cz + addSouthCells) * newW + addWestCells;
+                Array.Copy(StaticFlags, srcRow, dst.StaticFlags, dstRow, Width);
+            }
+            dst.HasBuildings = HasBuildings;
+            return dst;
+        }
 
         public SimMapGrid(int width, int height, Fix32 originX, Fix32 originZ, Fix32 cellSize, byte[] staticFlags = null)
         {

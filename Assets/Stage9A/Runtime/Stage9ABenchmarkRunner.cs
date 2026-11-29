@@ -1068,7 +1068,7 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
 
         string gridPath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "stage8f_map_grid.bytes");
         string tapePath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "canonical_replay_tape.json");
-        var grid = SimMapGrid.LoadFromBytes(File.ReadAllBytes(gridPath));
+        var grid = Stage9ARtsBootstrap.CreateExpandedPlayableGrid(SimMapGrid.LoadFromBytes(File.ReadAllBytes(gridPath)));
         var tape = CommandTape.FromJson(File.ReadAllText(tapePath, Encoding.UTF8));
         bootstrap.InitializeFromGridAndUnits(grid, tape, includeInfantry: true, allowWading: true, includeDrones: true);
 
@@ -1077,20 +1077,20 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         if (camCtrl != null) camCtrl.enabled = false;
         var sw = new System.Diagnostics.Stopwatch();
 
-        // 1) Seed 104729 (60 buildings) — Noon aerial overview
+        // 1) Seed 104729 (110 target buildings) — Sweeping Noon aerial overview showing armies + lake + Eastern Metropolis
         stage8?.SetState("noon");
         sw.Restart();
-        bootstrap.RebuildCityWithSeed(104729u, 60);
+        bootstrap.RebuildCityWithSeed(104729u, 110);
         sw.Stop();
         double seed1Ms = sw.Elapsed.TotalMilliseconds;
         int seed1Cnt = bootstrap.CityDistrict.BuildingCount;
         int seed1Tris = bootstrap.CityDistrict.TotalTriangles;
-        Vector3 c1 = ComputeCityCenter(bootstrap.CityDistrict);
         if (camCtrl?.cam != null)
         {
-            Vector3 cp = c1 + new Vector3(-68f, 52f, -64f);
-            camCtrl.cam.transform.SetPositionAndRotation(cp, Quaternion.LookRotation((c1 + Vector3.up * 4f - cp).normalized, Vector3.up));
-            camCtrl.cam.fieldOfView = 50f;
+            Vector3 cp = new Vector3(-38f, 76f, -150f);
+            Vector3 look = new Vector3(115f, 10f, -45f);
+            camCtrl.cam.transform.SetPositionAndRotation(cp, Quaternion.LookRotation((look - cp).normalized, Vector3.up));
+            camCtrl.cam.fieldOfView = 52f;
             Shader.SetGlobalVector("_Stage8ActiveCamPos", cp);
         }
         yield return null;
@@ -1110,14 +1110,15 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         yield return new WaitForEndOfFrame();
         CaptureScreenPng(Path.Combine(outDir, "city_seed1_closeup.png"));
 
-        // 3) Seed 104729 — Aurora Night with glowing windows & aviation beacons
+        // 3) Seed 104729 — Aurora Night skyline with glowing windows, neon signage & aviation beacons
         stage8?.SetState("aurora");
         bootstrap.SetHeadlightsEnabled(true);
         if (camCtrl?.cam != null)
         {
-            Vector3 cp = c1 + new Vector3(-48f, 34f, -46f);
-            camCtrl.cam.transform.SetPositionAndRotation(cp, Quaternion.LookRotation((c1 + Vector3.up * 5f - cp).normalized, Vector3.up));
-            camCtrl.cam.fieldOfView = 50f;
+            Vector3 cp = new Vector3(-8f, 52f, -135f);
+            Vector3 look = new Vector3(122f, 12f, -48f);
+            camCtrl.cam.transform.SetPositionAndRotation(cp, Quaternion.LookRotation((look - cp).normalized, Vector3.up));
+            camCtrl.cam.fieldOfView = 52f;
             Shader.SetGlobalVector("_Stage8ActiveCamPos", cp);
         }
         yield return null;
@@ -1125,39 +1126,39 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         yield return new WaitForEndOfFrame();
         CaptureScreenPng(Path.Combine(outDir, "city_seed1_night.png"));
 
-        // 4) Seed 224737 (60 buildings) — Noon aerial overview (verifies different seed diversity)
+        // 4) Seed 224737 (110 target buildings) — Noon aerial overview (verifies seed diversity across Eastern Metropolis)
         stage8?.SetState("noon");
         bootstrap.SetHeadlightsEnabled(false);
         sw.Restart();
-        bootstrap.RebuildCityWithSeed(224737u, 60);
+        bootstrap.RebuildCityWithSeed(224737u, 110);
         sw.Stop();
         double seed2Ms = sw.Elapsed.TotalMilliseconds;
         int seed2Cnt = bootstrap.CityDistrict.BuildingCount;
-        Vector3 c2 = ComputeCityCenter(bootstrap.CityDistrict);
         if (camCtrl?.cam != null)
         {
-            Vector3 cp = c2 + new Vector3(-68f, 52f, -64f);
-            camCtrl.cam.transform.SetPositionAndRotation(cp, Quaternion.LookRotation((c2 + Vector3.up * 4f - cp).normalized, Vector3.up));
-            camCtrl.cam.fieldOfView = 50f;
+            Vector3 cp = new Vector3(-38f, 76f, -150f);
+            Vector3 look = new Vector3(115f, 10f, -45f);
+            camCtrl.cam.transform.SetPositionAndRotation(cp, Quaternion.LookRotation((look - cp).normalized, Vector3.up));
+            camCtrl.cam.fieldOfView = 52f;
             Shader.SetGlobalVector("_Stage8ActiveCamPos", cp);
         }
         yield return null;
         yield return new WaitForEndOfFrame();
         CaptureScreenPng(Path.Combine(outDir, "city_seed2_noon.png"));
 
-        // 5) Seed 350377 (150 buildings dense district) — Noon + 30-frame FPS probe
+        // 5) Seed 350377 (220 target dense metropolis) — High panorama + 30-frame FPS probe
         sw.Restart();
-        bootstrap.RebuildCityWithSeed(350377u, 150);
+        bootstrap.RebuildCityWithSeed(350377u, 220);
         sw.Stop();
         double seed3Ms = sw.Elapsed.TotalMilliseconds;
         int seed3Cnt = bootstrap.CityDistrict.BuildingCount;
         int seed3Tris = bootstrap.CityDistrict.TotalTriangles;
-        Vector3 c3 = ComputeCityCenter(bootstrap.CityDistrict);
         if (camCtrl?.cam != null)
         {
-            Vector3 cp = c3 + new Vector3(-88f, 66f, -84f);
-            camCtrl.cam.transform.SetPositionAndRotation(cp, Quaternion.LookRotation((c3 + Vector3.up * 4f - cp).normalized, Vector3.up));
-            camCtrl.cam.fieldOfView = 52f;
+            Vector3 cp = new Vector3(-48f, 96f, -172f);
+            Vector3 look = new Vector3(135f, 10f, -45f);
+            camCtrl.cam.transform.SetPositionAndRotation(cp, Quaternion.LookRotation((look - cp).normalized, Vector3.up));
+            camCtrl.cam.fieldOfView = 54f;
             Shader.SetGlobalVector("_Stage8ActiveCamPos", cp);
         }
         yield return null;
@@ -1167,15 +1168,73 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         yield return new WaitForEndOfFrame();
         CaptureScreenPng(Path.Combine(outDir, "city_seed3_dense150.png"));
 
+        // 6) Live Urban March Anti-Jitter Probe (send 16 Blue tanks + Blue infantry into Eastern Cyberpunk city for 120 ticks)
+        var blueIds = new List<int>(48);
+        for (int i = 0; i < bootstrap.World.TankCount; i++)
+        {
+            TankState u = bootstrap.World.Tanks[i];
+            if (u.Alive == 0 || u.Team != Team.Blue || u.Kind == UnitKind.Drone) continue;
+            if (u.Kind != UnitKind.Tank || blueIds.Count < 16)
+                blueIds.Add(i);
+        }
+        bootstrap.World.EnqueueCommand(new SimCommand
+        {
+            ExecuteTick = bootstrap.World.CurrentTick + 1,
+            Type = CommandType.Move,
+            Team = Team.Blue,
+            UnitIds = blueIds.ToArray(),
+            TargetPos = FixVec2.FromInts(125, -60)
+        });
+
+        var prevUnitPos = new Vector2[bootstrap.World.TankCount];
+        var prevUnitStep = new Vector2[bootstrap.World.TankCount];
+        for (int i = 0; i < bootstrap.World.TankCount; i++)
+            prevUnitPos[i] = new Vector2(Stage9ARtsBootstrap.ToFloat(bootstrap.World.Tanks[i].Pos.X), Stage9ARtsBootstrap.ToFloat(bootstrap.World.Tanks[i].Pos.Z));
+
+        int jitterReversals = 0;
+        for (int tick = 0; tick < 120; tick++)
+        {
+            bootstrap.World.Step();
+            for (int i = 0; i < bootstrap.World.TankCount; i++)
+            {
+                if (bootstrap.World.Tanks[i].Alive == 0 || bootstrap.World.Tanks[i].Kind == UnitKind.Drone) continue;
+                Vector2 curP = new Vector2(Stage9ARtsBootstrap.ToFloat(bootstrap.World.Tanks[i].Pos.X), Stage9ARtsBootstrap.ToFloat(bootstrap.World.Tanks[i].Pos.Z));
+                Vector2 step = curP - prevUnitPos[i];
+                float stepMag = step.magnitude;
+                float prevMag = prevUnitStep[i].magnitude;
+                if (prevMag > 0.08f && stepMag > 0.08f)
+                {
+                    if (Vector2.Dot(prevUnitStep[i], step) < -0.35f * prevMag * stepMag)
+                        jitterReversals++;
+                }
+                prevUnitPos[i] = curP;
+                prevUnitStep[i] = step;
+            }
+        }
+
+        int wallOverlapEnd = 0;
+        for (int i = 0; i < bootstrap.World.TankCount; i++)
+        {
+            TankState u = bootstrap.World.Tanks[i];
+            if (u.Alive == 0 || u.Kind == UnitKind.Drone) continue;
+            int cx = bootstrap.MapGrid.WorldToCellX(u.Pos.X);
+            int cz = bootstrap.MapGrid.WorldToCellZ(u.Pos.Z);
+            if (bootstrap.MapGrid.IsRawStaticBlocked(cx, cz, u.Kind == UnitKind.Tank && bootstrap.World.Config.AllowTankWading))
+                wallOverlapEnd++;
+        }
+
         var sb = new StringBuilder();
         sb.AppendLine("{");
         sb.AppendLine("  \"engine\": \"unity_6000.7.0b10\",");
+        sb.AppendLine($"  \"grid_size\": \"{grid.Width}x{grid.Height}\",");
         sb.AppendLine($"  \"seed1\": {{ \"seed\": 104729, \"buildings\": {seed1Cnt}, \"tris\": {seed1Tris}, \"build_ms\": {seed1Ms.ToString("0.00", CultureInfo.InvariantCulture)} }},");
         sb.AppendLine($"  \"seed2\": {{ \"seed\": 224737, \"buildings\": {seed2Cnt}, \"build_ms\": {seed2Ms.ToString("0.00", CultureInfo.InvariantCulture)} }},");
-        sb.AppendLine($"  \"seed3_dense\": {{ \"seed\": 350377, \"buildings\": {seed3Cnt}, \"tris\": {seed3Tris}, \"build_ms\": {seed3Ms.ToString("0.00", CultureInfo.InvariantCulture)}, \"fps_30f\": {denseFps.ToString("0.0", CultureInfo.InvariantCulture)} }}");
+        sb.AppendLine($"  \"seed3_dense\": {{ \"seed\": 350377, \"buildings\": {seed3Cnt}, \"tris\": {seed3Tris}, \"build_ms\": {seed3Ms.ToString("0.00", CultureInfo.InvariantCulture)}, \"fps_30f\": {denseFps.ToString("0.0", CultureInfo.InvariantCulture)} }},");
+        sb.AppendLine($"  \"urban_march_jitter_reversals\": {jitterReversals},");
+        sb.AppendLine($"  \"urban_march_wall_overlaps\": {wallOverlapEnd}");
         sb.AppendLine("}");
         File.WriteAllText(Path.Combine(outDir, "city_showcase_unity.json"), sb.ToString(), new UTF8Encoding(false));
-        Debug.Log($"[Stage9F] City Showcase PASS: seed1={seed1Cnt}({seed1Ms:0.0}ms) seed2={seed2Cnt}({seed2Ms:0.0}ms) dense={seed3Cnt}({seed3Ms:0.0}ms, {denseFps:0.0} FPS)");
+        Debug.Log($"[Stage9F] City Showcase PASS: grid={grid.Width}x{grid.Height} seed1={seed1Cnt}({seed1Ms:0.0}ms) seed2={seed2Cnt}({seed2Ms:0.0}ms) dense={seed3Cnt}({seed3Ms:0.0}ms, {denseFps:0.0} FPS) jitterRev={jitterReversals} wallOverlap={wallOverlapEnd}");
         Application.Quit(0);
     }
 
