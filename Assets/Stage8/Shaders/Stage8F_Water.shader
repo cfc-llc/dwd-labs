@@ -273,20 +273,15 @@ Shader "Stage8F/Water"
                     float3 perturbedWS = posWS + float3(wn.x * reflPerturb, 0.0, wn.z * reflPerturb);
                     float4 rClip = mul(_Stage8PlanarVP, float4(perturbedWS, 1.0));
                     float2 rUV = clamp(rClip.xy / max(rClip.w, 1e-4) * 0.5 + 0.5, float2(0.003, 0.003), float2(0.997, 0.997));
-                    if (wakeFac > 0.03)
-                    {
-                        float bRad = wakeFac * 0.018;
-                        float3 rc0 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, rUV).rgb;
-                        float3 rc1 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, clamp(rUV + float2(bRad, bRad * 0.7), 0.003, 0.997)).rgb;
-                        float3 rc2 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, clamp(rUV + float2(-bRad, bRad * 0.7), 0.003, 0.997)).rgb;
-                        float3 rc3 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, clamp(rUV + float2(bRad * 0.7, -bRad), 0.003, 0.997)).rgb;
-                        float3 rc4 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, clamp(rUV + float2(-bRad * 0.7, -bRad), 0.003, 0.997)).rgb;
-                        reflCol = (rc0 * 0.28 + (rc1 + rc2 + rc3 + rc4) * 0.18) * _ReflBoost;
-                    }
-                    else
-                    {
-                        reflCol = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, rUV).rgb * _ReflBoost;
-                    }
+                    // Always-on soft 5-tap Kawase blur melts 480x270 low-res texels into smooth reflections, widening in disturbed wake zones
+                    float bx = lerp(0.0042, 0.017, wakeFac);
+                    float by = bx * 1.45;
+                    float3 rc0 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, rUV).rgb;
+                    float3 rc1 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, clamp(rUV + float2( bx,  by), 0.003, 0.997)).rgb;
+                    float3 rc2 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, clamp(rUV + float2(-bx,  by), 0.003, 0.997)).rgb;
+                    float3 rc3 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, clamp(rUV + float2( bx, -by), 0.003, 0.997)).rgb;
+                    float3 rc4 = SAMPLE_TEXTURE2D(_Stage8PlanarReflTex, sampler_Stage8PlanarReflTex, clamp(rUV + float2(-bx, -by), 0.003, 0.997)).rgb;
+                    reflCol = (rc0 * 0.24 + (rc1 + rc2 + rc3 + rc4) * 0.19) * _ReflBoost;
                 }
 
                 float shoreFeather = smoothstep(0.04, 0.48, waterDepth);
