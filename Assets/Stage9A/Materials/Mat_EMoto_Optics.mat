@@ -29,13 +29,16 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
+    - _BurnAmount: 0
+    - _BurnGlow: 0
+    - _BurnSeed: 0
     - _CamoScale: 1
     - _DustStrength: 0
     - _EdgeWearStrength: 0
-    - _EmissiveStrength: 1.1
+    - _EmissiveStrength: 1.25
     - _GhillieMode: 0
     - _IgnoreVertexColor: 1
-    - _IsHeadlight: 0
+    - _IsHeadlight: 1
     - _Metallic: 0.15
     - _PaintMode: 0
     - _Roughness: 0.14

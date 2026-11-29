@@ -29,8 +29,11 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
+    - _BurnAmount: 0
+    - _BurnGlow: 0
+    - _BurnSeed: 0
     - _CamoScale: 1
-    - _DustStrength: 0.05
+    - _DustStrength: 0.25
     - _EdgeWearStrength: 0
     - _EmissiveStrength: 1.1
     - _GhillieMode: 0
@@ -40,7 +43,7 @@ Material:
     - _PaintMode: 0
     - _Roughness: 0.74
     - _TeamColorAlpha: 0
-    - _UseRestPosUV: 0
+    - _UseRestPosUV: 1
     m_Colors:
     - _BaseColor: {r: 0.68, g: 0.5, b: 0.38, a: 1}
     - _TeamColor: {r: 0, g: 0, b: 0, a: 1}

@@ -66,11 +66,21 @@ public class Stage9AInputController : MonoBehaviour
         {
             bootstrap.ToggleAutoBattle();
         }
+        if (kb != null && kb.tKey.wasPressedThisFrame)
+        {
+            bootstrap.ToggleHeadlights();
+        }
+        if (kb != null && kb.rKey.wasPressedThisFrame)
+        {
+            bootstrap.ResetMatch();
+            return;
+        }
 
         Vector2 mp = mouse.position.ReadValue();
+        bool overHud = bootstrap.IsPointerOverHud(mp);
 
         // Left mouse: AttackMove target click when armed, or single click / drag box select
-        if (mouse.leftButton.wasPressedThisFrame)
+        if (mouse.leftButton.wasPressedThisFrame && !overHud)
         {
             isMouseDown = true;
             isDragging = false;
@@ -103,7 +113,7 @@ public class Stage9AInputController : MonoBehaviour
         }
 
         // Right mouse: short click issues Move/Attack (or AttackMove if armed); holding + drag rotates camera
-        if (mouse.rightButton.wasPressedThisFrame)
+        if (mouse.rightButton.wasPressedThisFrame && !overHud)
         {
             rmbDown = true;
             rmbDragged = false;

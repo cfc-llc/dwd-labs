@@ -29,8 +29,11 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
+    - _BurnAmount: 0
+    - _BurnGlow: 0
+    - _BurnSeed: 0
     - _CamoScale: 3.6
-    - _DustStrength: 0.08
+    - _DustStrength: 0.75
     - _EdgeWearStrength: 0
     - _EmissiveStrength: 1.1
     - _GhillieMode: 0

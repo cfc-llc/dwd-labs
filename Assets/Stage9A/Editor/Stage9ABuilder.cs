@@ -148,6 +148,8 @@ public static class Stage9ABuilder
         bootstrap.unlitFxMaterial = unlitFxMat;
         Material groundMarkMat = CreateOrUpdateGroundMarkMat("Assets/Stage9A/Materials/Mat_Stage9A_GroundMark.mat");
         bootstrap.groundMarkMaterial = groundMarkMat;
+        bootstrap.trackMarkMaterial = CreateOrUpdateLitGroundMarkMat("Assets/Stage9A/Materials/Mat_Stage9A_TrackMark.mat");
+        bootstrap.bootMarkMaterial = CreateOrUpdateLitGroundMarkMat("Assets/Stage9A/Materials/Mat_Stage9A_BootMark.mat");
 
         bootstrap.stage8Controller = s8Ctrl;
         bootstrap.cameraController = camCtrl;
@@ -164,41 +166,44 @@ public static class Stage9ABuilder
         ConfigureStaticFbx("Assets/Stage9A/Assets/EMoto_V1_LOD1.fbx");
 
         Material emotoBodyMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_EMoto_Body.mat", olive, new Color(0.28f, 0.35f, 0.16f), 0.08f, 0.62f,
-            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.25f, edgeWearStrength: 0.15f);
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.75f, edgeWearStrength: 0.15f);
         Material emotoFrameMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_EMoto_Frame.mat", olive, new Color(0.08f, 0.085f, 0.095f), 0.42f, 0.56f,
-            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.20f, edgeWearStrength: 0.25f);
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.70f, edgeWearStrength: 0.25f);
         Material emotoTireMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_EMoto_Tire.mat", olive, new Color(0.055f, 0.058f, 0.062f), 0.02f, 0.88f,
-            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.38f, edgeWearStrength: 0f);
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.95f, edgeWearStrength: 0f);
         Material emotoSeatMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_EMoto_Seat.mat", olive, new Color(0.09f, 0.09f, 0.10f), 0.04f, 0.72f,
-            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.12f, edgeWearStrength: 0f);
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.45f, edgeWearStrength: 0f);
         Material emotoMetalMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_EMoto_Metal.mat", olive, new Color(0.62f, 0.64f, 0.67f), 0.85f, 0.32f,
-            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.10f, edgeWearStrength: 0.35f);
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.40f, edgeWearStrength: 0.35f);
         Material emotoAccentMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_EMoto_Accent.mat", olive, new Color(0.84f, 0.26f, 0.03f), 0.10f, 0.45f,
-            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.05f, edgeWearStrength: 0f);
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.30f, edgeWearStrength: 0f);
         Material emotoOpticsMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_EMoto_Optics.mat", olive, new Color(0.75f, 0.86f, 0.96f), 0.15f, 0.14f,
             paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0f, edgeWearStrength: 0f);
+        emotoOpticsMat.SetFloat("_IsHeadlight", 1f);
+        emotoOpticsMat.SetFloat("_EmissiveStrength", 1.25f);
+        EditorUtility.SetDirty(emotoOpticsMat);
 
         Material blueInfMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Blue.mat", olive, new Color(0.65f, 0.56f, 0.42f), 0.06f, 0.68f,
             paintMode: 1f, ignoreVc: 1f, teamColor: new Color(0.18f, 0.44f, 0.86f), teamColorAlpha: 0.75f,
-            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.08f, edgeWearStrength: 0f, useRestPosUv: 1f);
+            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.75f, edgeWearStrength: 0f, useRestPosUv: 1f);
         Material redInfMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Red.mat", olive, new Color(0.45f, 0.46f, 0.44f), 0.06f, 0.68f,
             paintMode: 2f, ignoreVc: 1f, teamColor: new Color(0.76f, 0.17f, 0.20f), teamColorAlpha: 0.75f,
-            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.08f, edgeWearStrength: 0f, useRestPosUv: 1f);
+            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.75f, edgeWearStrength: 0f, useRestPosUv: 1f);
         Material blueSnpMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Sniper_Blue.mat", olive, new Color(0.65f, 0.56f, 0.42f), 0.05f, 0.74f,
             paintMode: 1f, ignoreVc: 1f, teamColor: new Color(0.18f, 0.44f, 0.86f), teamColorAlpha: 0.75f,
-            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.08f, edgeWearStrength: 0f, useRestPosUv: 1f);
+            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.75f, edgeWearStrength: 0f, useRestPosUv: 1f);
         Material redSnpMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Sniper_Red.mat", olive, new Color(0.45f, 0.46f, 0.44f), 0.05f, 0.74f,
             paintMode: 2f, ignoreVc: 1f, teamColor: new Color(0.76f, 0.17f, 0.20f), teamColorAlpha: 0.75f,
-            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.08f, edgeWearStrength: 0f, useRestPosUv: 1f);
+            ghillieMode: 0f, camoScale: 3.6f, dustStrength: 0.75f, edgeWearStrength: 0f, useRestPosUv: 1f);
 
         Material skinMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Skin.mat", olive, new Color(0.68f, 0.50f, 0.38f), 0.0f, 0.74f,
-            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.05f, edgeWearStrength: 0f);
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.25f, edgeWearStrength: 0f, useRestPosUv: 1f);
         Material bootsMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Boots.mat", olive, new Color(0.24f, 0.17f, 0.11f), 0.05f, 0.62f,
-            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.35f, edgeWearStrength: 0f);
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.95f, edgeWearStrength: 0f, useRestPosUv: 1f);
         Material gearMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Gear.mat", olive, new Color(0.20f, 0.22f, 0.18f), 0.04f, 0.78f,
-            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.18f, edgeWearStrength: 0f);
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.70f, edgeWearStrength: 0f, useRestPosUv: 1f);
         Material gunMetalMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_GunMetal.mat", darkMetalTpl, new Color(0.085f, 0.090f, 0.098f), 0.62f, 0.40f,
-            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.05f, edgeWearStrength: 0.4f);
+            paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0.30f, edgeWearStrength: 0.4f, useRestPosUv: 1f);
         Material infOpticsMat = CreateOrUpdateTankMat("Assets/Stage9A/Materials/Mat_Infantry_Optics.mat", olive, new Color(0.04f, 0.07f, 0.12f), 0.10f, 0.22f,
             paintMode: 0f, ignoreVc: 1f, teamColor: Color.black, teamColorAlpha: 0f, ghillieMode: 0f, camoScale: 1f, dustStrength: 0f, edgeWearStrength: 0f);
         Material rockMat = AssetDatabase.LoadAssetAtPath<Material>("Assets/Stage8F/Generated/Materials/Mat_Rock_SandstoneMain.mat");
@@ -564,6 +569,29 @@ public static class Stage9ABuilder
         mat.renderQueue = 3000;
         if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", Color.white);
         mat.color = Color.white;
+        EditorUtility.SetDirty(mat);
+        return mat;
+    }
+
+    static Material CreateOrUpdateLitGroundMarkMat(string path)
+    {
+        var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
+        Shader sh = Shader.Find("Stage8F/GroundMark");
+        if (sh == null)
+            throw new System.Exception("[Stage9A] Missing shader Stage8F/GroundMark");
+        if (mat == null)
+        {
+            mat = new Material(sh);
+            AssetDatabase.CreateAsset(mat, path);
+        }
+        else if (mat.shader != sh)
+        {
+            mat.shader = sh;
+        }
+        mat.enableInstancing = true;
+        mat.SetColor("_BaseColor", new Color(0.42f, 0.22f, 0.11f, 0.92f));
+        mat.SetFloat("_BumpScale", 1.5f);
+        mat.SetFloat("_Roughness", 0.89f);
         EditorUtility.SetDirty(mat);
         return mat;
     }

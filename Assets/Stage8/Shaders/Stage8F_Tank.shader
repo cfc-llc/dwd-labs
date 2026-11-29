@@ -16,6 +16,9 @@ Shader "Stage8F/Tank"
         _UseRestPosUV ("Use Rest-Pose UV0/UV1 for Camo", Float) = 0.0
         _DustStrength ("Ground Dust Strength", Range(0, 1)) = 1.0
         _EdgeWearStrength ("Edge Wear Strength", Range(0, 1)) = 1.0
+        _BurnAmount ("Localized Burn Amount", Range(0, 1)) = 0.0
+        _BurnSeed ("Burn Pattern Seed", Float) = 0.0
+        _BurnGlow ("Burn Ember Glow", Range(0, 1)) = 0.0
         _SandPatinaTex ("Sand Patina", 2D) = "white" {}
     }
     SubShader
@@ -40,6 +43,9 @@ Shader "Stage8F/Tank"
             float _UseRestPosUV;
             float _DustStrength;
             float _EdgeWearStrength;
+            float _BurnAmount;
+            float _BurnSeed;
+            float _BurnGlow;
         CBUFFER_END
 
         float3 TankHash33(int3 p)
@@ -205,10 +211,14 @@ Shader "Stage8F/Tank"
 
             if (_IsHeadlight > 0.5)
             {
-                float3 emCol = float3(1.0, 0.92, 0.72) * _EmissiveStrength;
+                bool litOn = _EmissiveStrength > 0.02;
+                half3 lensAlb = litOn ? half3(0.85h, 0.84h, 0.78h) : half3(0.11h, 0.12h, 0.13h);
+                half lensMet = litOn ? 0.10h : 0.26h;
+                half lensRough = litOn ? 0.12h : 0.08h;
+                float3 emCol = litOn ? (float3(1.0, 0.92, 0.72) * _EmissiveStrength) : float3(0.0, 0.0, 0.0);
                 return half4(Stage8EvaluateLitPBR(
                     posWS, wn, viewDir, shadowCoord, screenUV,
-                    half3(0.85, 0.84, 0.78), 0.1h, 0.12h, 1.0h, 0.5h, 0.95h, (half3)emCol, 1.0h), 1.0h);
+                    lensAlb, lensMet, lensRough, 1.0h, 0.5h, 0.95h, (half3)emCol, 1.0h), 1.0h);
             }
 
             float4 pat = SAMPLE_TEXTURE2D(_SandPatinaTex, sampler_SandPatinaTex, (_UseRestPosUV > 0.5 ? input.posOS.xz : posWS.xz) * 0.45);
@@ -235,10 +245,37 @@ Shader "Stage8F/Tank"
             }
             alb = lerp(alb, float3(0.32, 0.33, 0.30), edgeWear * 0.35 * (1.0 - _Metallic));
 
-            float tankDustMask, tankDustRough;
-            float3 tankDustCol;
-            Stage8EvalGroundProximityDust(posWS, wn, _Stage8Wetness, 1.35, 0.52, tankDustMask, tankDustCol, tankDustRough);
-            tankDustMask *= lerp(1.0, 0.22, isTeam) * _DustStrength;
+            float hAbove = (_Stage8HasTerrainHeight > 0.5) ? max(0.0, posWS.y - Stage8SampleGroundHeight(posWS)) : max(0.0, input.posOS.y);
+            float aboveLake = (_Stage8HasTerrainHeight > 0.5)
+                ? (smoothstep(_Stage8WaterLevelY + 0.07, _Stage8WaterLevelY + 0.50, Stage8SampleGroundHeight(posWS))
+                    * smoothstep(_Stage8WaterLevelY + 0.03, _Stage8WaterLevelY + 0.35, posWS.y))
+                : 1.0;
+
+            float3 dPos = input.posOS;
+            float nLo = Stage8ValueNoise(dPos.xz * 1.15 + float2(dPos.y * 0.95, 1.7));
+            float nMd = Stage8ValueNoise(dPos.xy * 2.75 - float2(dPos.z * 2.15 + 3.1, 4.9));
+            float nHi = Stage8ValueNoise(dPos.zy * 6.80 + float2(dPos.x * 5.10, -2.3));
+            float nFine = Stage8ValueNoise(dPos.xz * 13.5 + float2(dPos.y * 12.2, -4.3));
+            float nClump = Stage8Fbm3(dPos.xz * 1.85 + float2(dPos.y * 1.45 - 2.1, 3.7));
+
+            float localReach = 1.55 * lerp(0.32, 1.72, nLo * 0.55 + nClump * 0.45);
+            float dustT = saturate(hAbove / max(localReach, 0.12));
+            float heightCurve = pow(1.0 - dustT, 1.75);
+            float patchRaw = nClump * 0.38 + nMd * 0.30 + nHi * 0.20 + nFine * 0.12;
+            float concVar = lerp(0.04, 1.28, smoothstep(0.24, 0.80, patchRaw));
+            float baseContact = smoothstep(0.28, 0.0, dustT) * lerp(0.22, 0.72, nMd * 0.55 + nFine * 0.45);
+            float contactBand = smoothstep(0.26, 0.0, hAbove);
+            float upCatch = lerp(lerp(0.35, 0.90, contactBand), 1.18, smoothstep(-0.20, 0.65, wn.y));
+
+            float tankDustMask = saturate(heightCurve * max(concVar, baseContact) * upCatch * aboveLake * 0.72)
+                * lerp(1.0, 0.42, isTeam) * _DustStrength;
+            float3 thinDryCol = float3(0.32, 0.135, 0.058);
+            float3 thickDryCol = float3(0.56, 0.175, 0.052);
+            float3 dryDustCol = lerp(thinDryCol, thickDryCol, smoothstep(0.15, 0.65, tankDustMask))
+                * lerp(0.84, 1.16, nHi * 0.55 + nFine * 0.45);
+            float3 wetMudCol = float3(0.125, 0.042, 0.016) * lerp(0.80, 1.18, nHi * 0.55 + nFine * 0.45);
+            float3 tankDustCol = lerp(dryDustCol, wetMudCol, saturate(_Stage8Wetness));
+            float tankDustRough = lerp(0.92, 0.44, saturate(_Stage8Wetness));
 
             float metallic = saturate(_Metallic + edgeWear * 0.22 * _Stage8OptSeamBevel * (1.0 - tankDustMask));
             float rough = clamp(_Roughness + (patS - 0.65) * 0.12 - edgeWear * 0.08, 0.22, 0.94);
@@ -274,16 +311,69 @@ Shader "Stage8F/Tank"
             metallic *= (1.0 - tankDustMask * 0.85);
             clearCoat *= (1.0 - tankDustMask * 0.78);
 
-            float hAbove = (_Stage8HasTerrainHeight > 0.5) ? max(0.0, posWS.y - Stage8SampleGroundHeight(posWS)) : 1.0;
+            float3 emberEmission = float3(0.0, 0.0, 0.0);
+            float emberSkipMesopic = 0.0;
+            float burnSpecScale = 1.0;
+            if (_BurnAmount > 0.01)
+            {
+                float sx = frac(sin(_BurnSeed * 12.9898 + 1.1) * 43758.5453);
+                float sy = frac(sin(_BurnSeed * 78.233 + 2.3) * 19341.123);
+                float sz = frac(sin(_BurnSeed * 37.719 + 3.7) * 28411.73);
+                float3 burnCenter = float3((sx > 0.5 ? 0.30 : -0.30) + (sx - 0.5) * 0.40, 1.48 + (sy - 0.5) * 0.30, 0.05 + sz * 0.55);
+                float3 burnPos = float3(input.posOS.x, hAbove, input.posOS.z);
+                float3 bd = (burnPos - burnCenter) / float3(1.50, 1.05, 1.72);
+                float bWarp = Stage8Fbm3(input.posOS.xz * 2.1 + input.posOS.y * 1.7 + float2(_BurnSeed * 1.37, -_BurnSeed * 0.91));
+                float bFine = Stage8ValueNoise(input.posOS.xz * 6.4 + input.posOS.y * 5.2 + _BurnSeed * 3.1);
+                float bDist = length(bd) - (bWarp - 0.5) * 0.58 - (bFine - 0.5) * 0.22;
+                float burnField = saturate((1.22 * _BurnAmount - bDist) * 1.40);
+
+                float sootMask = smoothstep(0.08, 0.44, burnField);
+                float rustMask = smoothstep(0.32, 0.62, burnField) * (1.0 - smoothstep(0.68, 0.88, burnField));
+                float charMask = smoothstep(0.54, 0.82, burnField);
+
+                alb *= lerp(1.0, 0.38, sootMask);
+                rough = lerp(rough, max(rough, 0.88), sootMask * 0.85);
+                clearCoat *= (1.0 - sootMask * 0.94);
+
+                float3 rustCol = lerp(float3(0.11, 0.040, 0.020), float3(0.24, 0.078, 0.028), bFine);
+                alb = lerp(alb, rustCol, rustMask * 0.90);
+                metallic = lerp(metallic, 0.26, rustMask * 0.78);
+                rough = lerp(rough, 0.78, rustMask * 0.85);
+
+                float3 charCol = lerp(float3(0.012, 0.011, 0.010), float3(0.034, 0.032, 0.030), bFine * 0.75);
+                alb = lerp(alb, charCol, charMask);
+                metallic = lerp(metallic, 0.02, charMask);
+                rough = lerp(rough, 0.97, charMask);
+                burnSpecScale = lerp(1.0, 0.12, charMask);
+                clearCoat *= (1.0 - charMask);
+
+                float blisterMag = saturate(rustMask * 0.9 + charMask * 0.7);
+                if (blisterMag > 0.02)
+                {
+                    float nBx = Stage8ValueNoise(input.posOS.xz * 14.0 + input.posOS.y * 9.0 + _BurnSeed) - 0.5;
+                    float nBz = Stage8ValueNoise(input.posOS.zy * 14.0 - input.posOS.x * 9.0 + _BurnSeed * 1.7) - 0.5;
+                    float3 blisterDelta = float3(nBx, 0.0, nBz) * (0.28 * blisterMag);
+                    blisterDelta -= litN * dot(blisterDelta, litN);
+                    litN = SafeNormalize(litN + blisterDelta);
+                }
+
+                float crackN = Stage8ValueNoise(input.posOS.xz * 9.5 + input.posOS.y * 8.1 + _BurnSeed * 5.7);
+                float crackVein = smoothstep(0.70, 0.86, crackN);
+                float emberMask = saturate((smoothstep(0.50, 0.66, burnField) * (1.0 - smoothstep(0.72, 0.90, burnField)) * (0.42 + 0.58 * bFine)
+                    + crackVein * charMask * 0.85) * _BurnGlow);
+                emberEmission = float3(1.0, 0.32, 0.045) * (3.6 * emberMask);
+                emberSkipMesopic = saturate(emberMask * 2.5);
+            }
+
             half contactAo = (half)lerp(0.56, 1.0, smoothstep(0.0, 0.36, hAbove));
             half bounceW = saturate((half)(-wn.y * 0.72 + 0.22)) * (half)smoothstep(1.30, 0.04, hAbove)
                 * (half)(1.0 - saturate(_Stage8Wetness) * 0.65) * (half)(1.0 - saturate(_Stage8MesopicFactor) * 0.85);
-            half3 sandBounce = (half3)alb * half3(0.11h, 0.052h, 0.020h) * bounceW;
+            half3 sandBounce = (half3)alb * half3(0.11h, 0.052h, 0.020h) * bounceW + (half3)emberEmission;
 
             return half4(Stage8EvaluateLitPBR(
                 posWS, litN, viewDir, shadowCoord, screenUV,
                 (half3)alb, (half)metallic, (half)rough, contactAo,
-                (half)(clearCoat * _Stage8OptMicroOptics), 0.94h, sandBounce, 0.0h, 1.0h), 1.0h);
+                (half)(clearCoat * _Stage8OptMicroOptics), 0.94h, sandBounce, (half)emberSkipMesopic, (half)burnSpecScale), 1.0h);
         }
         ENDHLSL
 

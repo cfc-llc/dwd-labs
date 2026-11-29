@@ -27,6 +27,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public Material wreckTracksMaterial;
     public Material unlitFxMaterial;
     public Material groundMarkMaterial;
+    public Material trackMarkMaterial;
+    public Material bootMarkMaterial;
     public string[] hullSubmeshRoles;
     public string[] tracksSubmeshRoles;
     public string[] turretSubmeshRoles;
@@ -61,7 +63,13 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public FixVec2 LastMoveOrderPos { get; private set; }
     public bool HasLastMoveOrder { get; private set; }
     public bool AutoBattleEnabled { get; private set; }
+    public bool HeadlightsEnabled { get; private set; } = true;
     int lastAutoBattleIssueTick = -100;
+    byte[] cachedGridBytes;
+    string cachedTapeJson;
+
+    Rect GetLightsButtonRect() => new Rect(Screen.width - 252f, 10f, 128f, 30f);
+    Rect GetResetButtonRect() => new Rect(Screen.width - 116f, 10f, 104f, 30f);
 
     float simAccumulator;
     const float FixedSimDt = 0.05f; // 20 Hz
@@ -85,17 +93,21 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         public Transform BarrelPivot;
         public MeshRenderer[] ArmorRenderers;
         public MeshRenderer TracksRenderer;
+        public Light HeadlightSpot;
         public LineRenderer SelectionRing;
         public Collider PickCollider;
         public bool WasAlive = true;
+        public bool IsBurnWreck;
+        public float BurnAge;
+        public MaterialPropertyBlock BurnMpb;
         public Vector3 GroundPos;
         public Quaternion GroundTilt = Quaternion.identity;
         public float PitchDeg;
         public float PitchVel;
         public float LastTrackDist;
         public float MarkTrackDist;
-        public int MarkTrackSeq;
         public float DustCooldown;
+        public readonly Stage9AGroundMarks.TrackRibbonState TrackRibbon = new Stage9AGroundMarks.TrackRibbonState(4);
     }
 
     public static float ToFloat(Fix32 v) => v.Raw * FixInv;
@@ -160,24 +172,58 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
     public void InitializeMatchFromStreamingAssets()
     {
-        string gridPath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "stage8f_map_grid.bytes");
-        string tapePath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "canonical_replay_tape.json");
-
-        byte[] gridBytes = File.ReadAllBytes(gridPath);
-        MapGrid = SimMapGrid.LoadFromBytes(gridBytes);
-
-        CommandTape tape = CommandTape.FromJson(File.ReadAllText(tapePath));
-        World = new SimWorld(MapGrid, SimConfig.CreateDefault(), tape.Seed);
-        for (int i = 0; i < tape.Units.Count; i++)
+        if (cachedGridBytes == null)
         {
-            var u = tape.Units[i];
-            World.SpawnTank(u.Team, new FixVec2(Fix32.FromRaw(u.PosXRaw), Fix32.FromRaw(u.PosZRaw)), Fix32.FromRaw(u.FacingRaw));
+            string gridPath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "stage8f_map_grid.bytes");
+            cachedGridBytes = File.ReadAllBytes(gridPath);
         }
-        World.SpawnCombinedArmsInfantry();
+        if (cachedTapeJson == null)
+        {
+            string tapePath = Path.Combine(Application.streamingAssetsPath, "Stage9A", "canonical_replay_tape.json");
+            cachedTapeJson = File.ReadAllText(tapePath);
+        }
 
-        BuildAllTankVisuals();
+        MapGrid = SimMapGrid.LoadFromBytes(cachedGridBytes);
+        CommandTape tape = CommandTape.FromJson(cachedTapeJson);
+        InitializeFromGridAndUnits(MapGrid, tape, includeInfantry: true);
         if (cameraController != null) cameraController.FocusOverview();
-        IsInitialized = true;
+    }
+
+    public void ToggleHeadlights() => SetHeadlightsEnabled(!HeadlightsEnabled);
+
+    public void SetHeadlightsEnabled(bool on)
+    {
+        HeadlightsEnabled = on;
+        for (int i = 0; i < TankVisuals.Count; i++)
+        {
+            var tv = TankVisuals[i];
+            if (tv.Kind == UnitKind.Tank && tv.HeadlightSpot != null)
+            {
+                bool active = on && tv.WasAlive;
+                tv.HeadlightSpot.enabled = active;
+                tv.HeadlightSpot.intensity = active ? 220f : 0f;
+            }
+        }
+        if (headlightMaterial != null && headlightMaterial.HasProperty("_EmissiveStrength"))
+            headlightMaterial.SetFloat("_EmissiveStrength", on ? 1.25f : 0f);
+        infantrySquads?.SetHeadlightsEnabled(on);
+    }
+
+    public void ResetMatch()
+    {
+        AutoBattleEnabled = false;
+        HasLastMoveOrder = false;
+        lastAutoBattleIssueTick = -100;
+        vfxController?.ResetAll();
+        InitializeMatchFromStreamingAssets();
+    }
+
+    public bool IsPointerOverHud(Vector2 inputSystemScreenPos)
+    {
+        if (IsAutomatedMode) return false;
+        if (debugOverlay != null && !debugOverlay.showHud) return false;
+        Vector2 guiPt = new Vector2(inputSystemScreenPos.x, Screen.height - inputSystemScreenPos.y);
+        return GetLightsButtonRect().Contains(guiPt) || GetResetButtonRect().Contains(guiPt);
     }
 
     public void InitializeFromGridAndUnits(SimMapGrid grid, CommandTape tape, bool includeInfantry = false)
@@ -216,7 +262,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             var gmGo = new GameObject("Stage9A_GroundMarks");
             gmGo.transform.SetParent(transform, false);
             GroundMarks = gmGo.AddComponent<Stage9AGroundMarks>();
-            GroundMarks.Initialize(groundMarkMaterial);
+            GroundMarks.Initialize(trackMarkMaterial != null ? trackMarkMaterial : groundMarkMaterial, bootMarkMaterial);
         }
     }
 
@@ -293,6 +339,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 }
             }
         }
+        SetHeadlightsEnabled(HeadlightsEnabled);
     }
 
     TankVisual CreateTankVisual(int unitId, Team team, Transform parent)
@@ -380,6 +427,21 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         box.center = new Vector3(0f, 1.35f, 0f);
         box.size = new Vector3(3.9f, 2.8f, 6.8f);
 
+        // Forward conical headlight (unshadowed Forward+ SpotLight; Tank faces -Z locally)
+        var hlGo = new GameObject("HeadlightSpot");
+        hlGo.transform.SetParent(hullPivot, false);
+        hlGo.transform.localPosition = new Vector3(0f, 1.05f, -3.15f);
+        hlGo.transform.localRotation = Quaternion.LookRotation(new Vector3(0f, -0.19f, -1f).normalized, Vector3.up);
+        var hlSpot = hlGo.AddComponent<Light>();
+        hlSpot.type = LightType.Spot;
+        hlSpot.color = new Color(1.0f, 0.94f, 0.78f);
+        hlSpot.range = 56f;
+        hlSpot.spotAngle = 44f;
+        hlSpot.innerSpotAngle = 22f;
+        hlSpot.shadows = LightShadows.None;
+        hlSpot.intensity = HeadlightsEnabled ? 220f : 0f;
+        hlSpot.enabled = HeadlightsEnabled;
+
         return new TankVisual
         {
             UnitId = unitId,
@@ -390,6 +452,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             BarrelPivot = barrelPivot,
             ArmorRenderers = armorRenderers.ToArray(),
             TracksRenderer = tracksMr,
+            HeadlightSpot = hlSpot,
             SelectionRing = lr,
             PickCollider = box,
             WasAlive = true
@@ -639,7 +702,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 else if (ev.Type == SimEventType.Destroyed)
                 {
                     if (ev.UnitKind == UnitKind.Tank)
-                        vfxController.SpawnExplosion(new Vector3(wp.x, wp.y + 1.3f, wp.z), 2.4f);
+                        vfxController.SpawnExplosion(new Vector3(wp.x, wp.y + 1.72f, wp.z), 2.4f);
                     else
                         vfxController.SpawnBulletImpact(new Vector3(wp.x, wp.y + 0.9f, wp.z));
                 }
@@ -725,6 +788,11 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             tv.WasAlive = false;
             SelectedUnitIds.Remove(tv.UnitId);
             if (tv.SelectionRing != null) tv.SelectionRing.enabled = false;
+            if (tv.HeadlightSpot != null)
+            {
+                tv.HeadlightSpot.enabled = false;
+                tv.HeadlightSpot.intensity = 0f;
+            }
             string[][] partRoleSets = { hullSubmeshRoles, turretSubmeshRoles, barrelSubmeshRoles };
             for (int m = 0; m < tv.ArmorRenderers.Length; m++)
             {
@@ -733,31 +801,30 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 var roles = m < partRoleSets.Length ? partRoleSets[m] : null;
                 if (roles != null && roles.Length == mats.Length)
                 {
+                    bool changed = false;
                     for (int sIdx = 0; sIdx < mats.Length; sIdx++)
                     {
-                        if (roles[sIdx] == "Armor") mats[sIdx] = wreckArmorMaterial;
-                        else if (roles[sIdx] == "Headlight") mats[sIdx] = darkMetalMaterial;
+                        if (roles[sIdx] == "Headlight")
+                        {
+                            mats[sIdx] = darkMetalMaterial;
+                            changed = true;
+                        }
                     }
-                    mr.sharedMaterials = mats;
-                }
-                else if (mats.Length > 0)
-                {
-                    mats[0] = wreckArmorMaterial;
-                    mr.sharedMaterials = mats;
+                    if (changed) mr.sharedMaterials = mats;
                 }
             }
-            if (tv.TracksRenderer != null && wreckTracksMaterial != null)
-            {
-                var tmats = tv.TracksRenderer.sharedMaterials;
-                for (int sIdx = 0; sIdx < tmats.Length; sIdx++)
-                {
-                    if (tracksSubmeshRoles == null || sIdx >= tracksSubmeshRoles.Length || tracksSubmeshRoles[sIdx] == "Tracks")
-                        tmats[sIdx] = wreckTracksMaterial;
-                }
-                tv.TracksRenderer.sharedMaterials = tmats;
-            }
+            tv.IsBurnWreck = true;
+            tv.BurnAge = 0f;
+            ApplyTankBurnMpb(tv, 1f, 1f);
             // Subtle battle-wreck tilt
             tv.TurretPivot.localRotation *= Quaternion.Euler(7f, 18f, -5f);
+        }
+        else if (!alive && tv.IsBurnWreck && frameDt > 0f)
+        {
+            tv.BurnAge += frameDt;
+            float glow = Mathf.Clamp01(1f - tv.BurnAge / 15f);
+            ApplyTankBurnMpb(tv, 1f, glow);
+            if (glow <= 0.001f) tv.IsBurnWreck = false;
         }
 
         // Moving track dust & 4-track low-poly sand ruts
@@ -776,17 +843,28 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                     vfxController.SpawnTrackDust(tv.Root.transform.position + rearOffset);
                 }
             }
-            if (GroundMarks != null && td - tv.MarkTrackDist >= 0.72f)
+            if (GroundMarks != null && td - tv.MarkTrackDist >= 0.45f)
             {
                 tv.MarkTrackDist = td;
-                tv.MarkTrackSeq++;
                 Vector3 tankFwd = -tv.HullPivot.forward; tankFwd.y = 0f;
                 if (tankFwd.sqrMagnitude < 1e-4f) tankFwd = Vector3.forward; else tankFwd.Normalize();
                 Vector3 tankRight = tv.HullPivot.right; tankRight.y = 0f;
                 if (tankRight.sqrMagnitude < 1e-4f) tankRight = Vector3.right; else tankRight.Normalize();
-                GroundMarks.EmitTank4TrackSet(tv.GroundPos, tankFwd, tankRight, tv.MarkTrackSeq, SampleGroundSurface);
+                GroundMarks.EmitTank4TrackSet(tv.TrackRibbon, tv.GroundPos, tankFwd, tankRight, SampleGroundSurface);
             }
         }
+    }
+
+    static void ApplyTankBurnMpb(TankVisual tv, float burnAmount, float burnGlow)
+    {
+        if (tv.BurnMpb == null) tv.BurnMpb = new MaterialPropertyBlock();
+        tv.BurnMpb.SetFloat("_BurnAmount", burnAmount);
+        tv.BurnMpb.SetFloat("_BurnSeed", (tv.UnitId * 7.13f + 1.37f) % 100f);
+        tv.BurnMpb.SetFloat("_BurnGlow", burnGlow);
+        if (tv.ArmorRenderers != null)
+            for (int m = 0; m < tv.ArmorRenderers.Length; m++)
+                if (tv.ArmorRenderers[m] != null) tv.ArmorRenderers[m].SetPropertyBlock(tv.BurnMpb);
+        if (tv.TracksRenderer != null) tv.TracksRenderer.SetPropertyBlock(tv.BurnMpb);
     }
 
     public static void SampleGroundSurface(float x, float z, out float y, out Vector3 normal, out bool isHardRoad)
@@ -935,17 +1013,32 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 (stage8Controller.qualityIndex >= 2 ? "高" : (stage8Controller.qualityIndex == 1 ? "中" : "低"));
 
             string amTag = (inputController != null && inputController.IsAttackMoveArmed) ? " | [A]攻击移动:点击目标" : "";
+            float topBarW = Mathf.Min(1180f, Screen.width - 276f);
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.78f);
-            GUI.DrawTexture(new Rect(12f, 10f, 1180f, 30f), whiteTex);
+            GUI.DrawTexture(new Rect(12f, 10f, topBarW, 30f), whiteTex);
             GUI.color = Color.white;
-            GUI.Label(new Rect(22f, 15f, 1160f, 24f),
-                $"DWD 9A (Unity 6.7 + Dwd.SimCore 20Hz) | Blue: {blueAlive}/{blueTotal}  Red: {redAlive}/{redTotal} | Tick: {World.CurrentTick} | Sim: {LastSimStepMs:0.00}ms | FPS: {fps:0} | 天气:{weatherCn} | 画质:{qualCn} | [Tab]自动对攻:{(AutoBattleEnabled ? "ON" : "OFF")}{amTag}");
+            GUI.Label(new Rect(22f, 15f, topBarW - 18f, 24f),
+                $"DWD 9A (Unity 6.7 + Dwd.SimCore 20Hz) | Blue: {blueAlive}/{blueTotal}  Red: {redAlive}/{redTotal} | Tick: {World.CurrentTick} | Sim: {LastSimStepMs:0.00}ms | FPS: {fps:0} | 天气:{weatherCn} | 画质:{qualCn} | 灯光[T]:{(HeadlightsEnabled ? "开" : "关")} | [Tab]自动对攻:{(AutoBattleEnabled ? "ON" : "OFF")}{amTag}");
+
+            Rect lightsRect = GetLightsButtonRect();
+            Rect resetRect = GetResetButtonRect();
+            GUI.color = HeadlightsEnabled ? new Color(0.24f, 0.34f, 0.16f, 0.92f) : new Color(0.14f, 0.17f, 0.22f, 0.92f);
+            GUI.DrawTexture(lightsRect, whiteTex);
+            GUI.color = Color.white;
+            if (GUI.Button(lightsRect, $"灯光[T]: {(HeadlightsEnabled ? "开" : "关")}"))
+                ToggleHeadlights();
+
+            GUI.color = new Color(0.32f, 0.18f, 0.14f, 0.92f);
+            GUI.DrawTexture(resetRect, whiteTex);
+            GUI.color = Color.white;
+            if (GUI.Button(resetRect, "重置[R]"))
+                ResetMatch();
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.68f);
-            GUI.DrawTexture(new Rect(12f, Screen.height - 34f, 1260f, 24f), whiteTex);
+            GUI.DrawTexture(new Rect(12f, Screen.height - 34f, 1340f, 24f), whiteTex);
             GUI.color = new Color(0.92f, 0.95f, 0.98f, 0.95f);
-            GUI.Label(new Rect(20f, Screen.height - 31f, 1240f, 20f),
-                "LMB:Select/Box | A+Click:AttackMove | RMB Click:Move/Attack | RMB Drag:Rotate | Space:Stop | Tab:AutoBattle | WASD/QE/1-5/Home:Cam | F1-F3/L/K/F/G:Weather | F4:Debug | H:HUD | F11:Full");
+            GUI.Label(new Rect(20f, Screen.height - 31f, 1320f, 20f),
+                "LMB:Select/Box | A+Click:AttackMove | RMB Click:Move/Attack | RMB Drag:Rotate | Space:Stop | Tab:AutoBattle | T:Lights | R:Reset | WASD/QE/1-5/Home:Cam | F1-F3/L/K/F/G:Weather | F4:Debug | H:HUD | F11:Full");
             GUI.color = Color.white;
         }
     }

@@ -452,14 +452,14 @@ public class Stage8Controller : MonoBehaviour
         currentRainIntensity = rainMotion ? 1.0f : (isRain ? 0.0f : 0.0f);
         currentWetness = isRain ? 1.0f : 0.0f;
         currentPuddleLevel = isRain ? 1.0f : 0.0f;
-        currentMesopic = isRain ? 0.14f : (isAurora ? 0.62f : 0.0f);
+        currentMesopic = isRain ? 0.14f : (isAurora ? 0.38f : 0.0f);
 
         if (rainFlowTime < 0.01f && isRain) rainFlowTime = 2.4f;
         if (rippleTime < 0.01f && isRain) rippleTime = 2.4f;
 
         Vector3 sunDir = isRain ? RainSunDir : (isAurora ? AuroraSunDir : NoonSunDir);
-        Color sunCol = isRain ? new Color(0.86f, 0.91f, 0.98f) : (isAurora ? new Color(0.40f, 0.68f, 1.0f) : new Color(1.0f, 0.935f, 0.875f));
-        float sunEnergy = isRain ? 1.18f : (isAurora ? 0.22f : 2.55f);
+        Color sunCol = isRain ? new Color(0.86f, 0.91f, 0.98f) : (isAurora ? new Color(0.46f, 0.72f, 1.0f) : new Color(1.0f, 0.935f, 0.875f));
+        float sunEnergy = isRain ? 1.18f : (isAurora ? 0.52f : 2.55f);
 
         if (sunLight != null)
         {
@@ -486,14 +486,14 @@ public class Stage8Controller : MonoBehaviour
             }
             else if (isAurora)
             {
-                skyboxMaterial.SetColor("_SkyZenith", new Color(0.004f, 0.012f, 0.042f));
-                skyboxMaterial.SetColor("_SkyMid", new Color(0.010f, 0.032f, 0.092f));
-                skyboxMaterial.SetColor("_SkyHorizon", new Color(0.022f, 0.062f, 0.148f));
-                skyboxMaterial.SetColor("_SkyGround", new Color(0.04f, 0.05f, 0.09f));
+                skyboxMaterial.SetColor("_SkyZenith", new Color(0.010f, 0.028f, 0.088f));
+                skyboxMaterial.SetColor("_SkyMid", new Color(0.022f, 0.068f, 0.175f));
+                skyboxMaterial.SetColor("_SkyHorizon", new Color(0.045f, 0.118f, 0.250f));
+                skyboxMaterial.SetColor("_SkyGround", new Color(0.06f, 0.08f, 0.14f));
                 skyboxMaterial.SetFloat("_CloudCoverage", 0.0f);
                 skyboxMaterial.SetFloat("_AuroraIntensity", 1.0f);
                 skyboxMaterial.SetFloat("_SunDiscStrength", 0.0f);
-                skyboxMaterial.SetFloat("_SkyExposure", 1.0f);
+                skyboxMaterial.SetFloat("_SkyExposure", 1.45f);
             }
             else
             {
@@ -511,7 +511,7 @@ public class Stage8Controller : MonoBehaviour
         // Physical Skybox Ambient SH & Reflection IBL driven directly by current weather sky
         RenderSettings.ambientMode = AmbientMode.Skybox;
         RenderSettings.defaultReflectionMode = DefaultReflectionMode.Skybox;
-        RenderSettings.ambientIntensity = isAurora ? 0.72f : (isRain ? 0.80f : 1.02f);
+        RenderSettings.ambientIntensity = isAurora ? 1.15f : (isRain ? 0.80f : 1.02f);
         RenderSettings.reflectionIntensity = 1.0f;
 
         // Volume Post Processing (Unity 6.7 native AgX Tonemapping + Surface Cache GI)
@@ -527,7 +527,7 @@ public class Stage8Controller : MonoBehaviour
             {
                 bool isNoon = !isRain && !isAurora;
                 ca.active = true;
-                ca.postExposure.Override(isAurora ? -0.04f : (isRain ? 0.04f : 0.14f));
+                ca.postExposure.Override(isAurora ? 0.42f : (isRain ? 0.04f : 0.14f));
                 ca.contrast.Override(optFilmicPost ? (isAurora ? 8f : (isRain ? 6f : 5f)) : 0f);
                 ca.saturation.Override(isNoon ? -4f : (isRain ? -4f : 0f));
                 ca.colorFilter.Override(Color.white);

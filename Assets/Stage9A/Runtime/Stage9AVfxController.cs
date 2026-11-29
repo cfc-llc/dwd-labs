@@ -10,7 +10,7 @@ public class Stage9AVfxController : MonoBehaviour
     const int MaxTransients = 160;
     const int HitRigCount = 8;
     const int WreckRigCount = 14;
-    const int ShadowWreckSlots = 3;
+    const int ShadowWreckSlots = 6;
 
     const float HitBurnSeconds = 0.38f;
     const float HitLightSeconds = 0.55f;
@@ -265,11 +265,11 @@ public class Stage9AVfxController : MonoBehaviour
 
         var lightGo = new GameObject(rigName + "_Light");
         lightGo.transform.SetParent(root.transform, false);
-        lightGo.transform.localPosition = new Vector3(0f, 1.4f, 0f);
+        lightGo.transform.localPosition = new Vector3(0f, isWreck ? 1.15f : 1.0f, 0f);
         var pt = lightGo.AddComponent<Light>();
         pt.type = LightType.Point;
-        pt.color = new Color(1.0f, 0.44f, 0.10f);
-        pt.range = isWreck ? 34f : 26f;
+        pt.color = new Color(1.0f, 0.62f, 0.24f);
+        pt.range = isWreck ? 14.5f : 18f;
         pt.intensity = 0f;
         pt.shadows = castsShadow ? LightShadows.Soft : LightShadows.None;
         pt.shadowBias = 0.04f;
@@ -291,7 +291,7 @@ public class Stage9AVfxController : MonoBehaviour
             IsWreck = isWreck,
             Active = false,
             Age = 0f,
-            PeakLightIntensity = isWreck ? 48f : 65f,
+            PeakLightIntensity = isWreck ? 24f : 52f,
             BaseFlameRate = flameRate,
             BaseSmokeRate = smokeRate,
             BaseEmberRate = emberRate,
@@ -679,6 +679,35 @@ public class Stage9AVfxController : MonoBehaviour
         StepTransients(Time.deltaTime);
     }
 
+    public void ResetAll()
+    {
+        for (int i = 0; i < projectileVisuals.Count; i++)
+            if (projectileVisuals[i] != null) projectileVisuals[i].SetActive(false);
+        for (int i = 0; i < simpleTransients.Count; i++)
+            if (simpleTransients[i].Go != null) Destroy(simpleTransients[i].Go);
+        simpleTransients.Clear();
+        for (int i = 0; i < ringTransients.Count; i++)
+            if (ringTransients[i].Go != null) Destroy(ringTransients[i].Go);
+        ringTransients.Clear();
+
+        static void ClearPool(List<SmokeFireRig> pool)
+        {
+            for (int i = 0; i < pool.Count; i++)
+            {
+                var r = pool[i];
+                r.Active = false;
+                r.Age = 0f;
+                if (r.FlamePs != null) r.FlamePs.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                if (r.SmokePs != null) r.SmokePs.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                if (r.EmberPs != null) r.EmberPs.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                if (r.PointLight != null) { r.PointLight.enabled = false; r.PointLight.intensity = 0f; }
+                if (r.Root != null) r.Root.SetActive(false);
+            }
+        }
+        ClearPool(hitRigs);
+        ClearPool(wreckRigs);
+    }
+
     public void AdvanceTestParticles(float dt)
     {
         for (int i = 0; i < hitRigs.Count; i++) SimulateRigParticles(hitRigs[i], dt);
@@ -799,7 +828,14 @@ public class Stage9AVfxController : MonoBehaviour
 
                     if (rig.PointLight != null)
                     {
-                        float flicker = 0.86f + 0.14f * Mathf.Sin(rig.Age * 17f + i * 2.1f) * Mathf.Cos(rig.Age * 11f);
+                        float flicker = 0.78f
+                            + 0.12f * Mathf.Sin(rig.Age * 9.3f + i * 2.1f)
+                            + 0.06f * Mathf.Cos(rig.Age * 19.7f + i * 1.3f)
+                            + 0.04f * Mathf.Sin(rig.Age * 31.1f + i * 0.7f);
+                        rig.PointLight.transform.localPosition = new Vector3(
+                            Mathf.Sin(rig.Age * 7.1f + i) * 0.08f,
+                            1.15f + Mathf.Cos(rig.Age * 11.3f + i) * 0.06f,
+                            Mathf.Sin(rig.Age * 8.7f + i * 1.7f) * 0.08f);
                         rig.PointLight.enabled = fade > 0.01f;
                         rig.PointLight.intensity = rig.PeakLightIntensity * fade * flicker;
                     }

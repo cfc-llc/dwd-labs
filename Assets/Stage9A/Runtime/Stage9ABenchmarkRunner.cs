@@ -918,7 +918,56 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         CaptureScreenPng(Path.Combine(outDir, "unity_tracks_marks_closeup.png"));
 
         sb.AppendLine($"  \"ground_marks_emitted\": {bootstrap.GroundMarksEmitted},");
-        sb.AppendLine($"  \"road_marks_skipped\": {bootstrap.RoadMarksSkipped}");
+        sb.AppendLine($"  \"road_marks_skipped\": {bootstrap.RoadMarksSkipped},");
+
+        // 9) Night (aurora) + forward conical headlights (Tank + E-Moto) + elevated amber wreck fire + localized burn scar
+        vfx?.ResetAll();
+        bootstrap.stage8Controller?.SetState("aurora");
+        bootstrap.SetHeadlightsEnabled(true);
+        int nWreckTankId = -1, nLiveTankId = -1;
+        var nRedIds = new List<int>();
+        bootstrap.InitializeCustomMatch(grid, tape.Seed, w =>
+        {
+            nWreckTankId = w.SpawnUnit(UnitKind.Tank, Team.Blue, new FixVec2(Fix32.FromInt(-16), Fix32.FromInt(-64)), Fix32.FromMilli(-1571));
+            nLiveTankId = w.SpawnUnit(UnitKind.Tank, Team.Blue, new FixVec2(Fix32.FromInt(-4), Fix32.FromInt(-61)), Fix32.FromMilli(-1571));
+            w.SpawnBike(new FixVec2(Fix32.FromInt(-10), Fix32.FromInt(-68)), Fix32.FromMilli(-1571));
+            for (int k = 0; k < 4; k++)
+                nRedIds.Add(w.SpawnUnit(UnitKind.Tank, Team.Red, new FixVec2(Fix32.FromInt(-28 + k * 8), Fix32.FromInt(-88)), Fix32.FromMilli(1571)));
+        });
+        world = bootstrap.World;
+        world.EnqueueCommand(new SimCommand { ExecuteTick = world.CurrentTick + 1, Type = CommandType.AttackUnit, Team = Team.Red, TargetUnitId = nWreckTankId, UnitIds = nRedIds.ToArray() });
+        int nAfterWreck = 0;
+        for (int s = 0; s < 260; s++)
+        {
+            bootstrap.StepOnceTimed();
+            bootstrap.SyncVisuals(1f, 0.05f);
+            vfx?.StepTransients(0.05f);
+            if (world.Tanks[nWreckTankId].Alive == 0)
+            {
+                nAfterWreck++;
+                if (nAfterWreck >= 16) break;
+            }
+        }
+        vfx?.AdvanceTestParticles(0.55f);
+        if (camCtrl.cam != null)
+        {
+            Vector3 wPos = bootstrap.TankVisuals[nWreckTankId].GroundPos;
+            Vector3 nTarget = new Vector3(-10f, wPos.y + 1.0f, -65f);
+            Vector3 nCamPos = new Vector3(-24f, wPos.y + 7.2f, -81f);
+            camCtrl.cam.transform.SetPositionAndRotation(nCamPos, Quaternion.LookRotation((nTarget - nCamPos).normalized, Vector3.up));
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", nCamPos);
+        }
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "unity_night_lights_fire_closeup.png"));
+        int nightWreckRigs = vfx != null ? vfx.ActiveWreckRigsCount : 0;
+        bool nightWreckDestroyed = world.Tanks[nWreckTankId].Alive == 0;
+        bootstrap.stage8Controller?.SetState("noon");
+
+        sb.AppendLine("  \"night_shot_captured\": true,");
+        sb.AppendLine($"  \"night_wreck_destroyed\": {(nightWreckDestroyed ? "true" : "false")},");
+        sb.AppendLine($"  \"headlights_enabled\": {(bootstrap.HeadlightsEnabled ? "true" : "false")},");
+        sb.AppendLine($"  \"active_wreck_rigs\": {nightWreckRigs}");
         sb.AppendLine("}");
 
         File.WriteAllText(Path.Combine(outDir, "infantry_showcase_unity.json"), sb.ToString(), new UTF8Encoding(false));

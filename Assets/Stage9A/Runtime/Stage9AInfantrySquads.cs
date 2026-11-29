@@ -137,14 +137,15 @@ public class Stage9AInfantrySquads : MonoBehaviour
     {
         public int BikeId;
         public GameObject Root;
+        public Light HeadlightSpot;
         public Vector3 GroundPos;
         public float LastWheelDist;
         public float MarkWheelDist;
-        public int MarkWheelSeq;
         public float DustCooldown;
         public Transform ContactShadow;
         public readonly List<WheelEntry> Wheels = new List<WheelEntry>(4);
         public Stage9AProceduralRider.VehicleRideSockets Sockets;
+        public readonly Stage9AGroundMarks.TrackRibbonState TireRibbon = new Stage9AGroundMarks.TrackRibbonState(1);
     }
 
     readonly List<SoldierVisual> soldiers = new List<SoldierVisual>();
@@ -160,10 +161,28 @@ public class Stage9AInfantrySquads : MonoBehaviour
     Mesh bikeContactShadowMesh;
     Mesh wheelSpinBlurMesh;
 
+    bool headlightsEnabled = true;
+
     public void SetPresentationHooks(Stage9AGroundMarks marks, Stage9AVfxController vfx)
     {
         groundMarks = marks;
         vfxController = vfx;
+    }
+
+    public void SetHeadlightsEnabled(bool on)
+    {
+        headlightsEnabled = on;
+        for (int i = 0; i < bikes.Count; i++)
+        {
+            var spot = bikes[i].HeadlightSpot;
+            if (spot != null)
+            {
+                spot.enabled = on;
+                spot.intensity = on ? 150f : 0f;
+            }
+        }
+        if (emotoOpticsMat != null && emotoOpticsMat.HasProperty("_EmissiveStrength"))
+            emotoOpticsMat.SetFloat("_EmissiveStrength", on ? 1.25f : 0f);
     }
 
     Material GetGroundMarkMat()
@@ -564,7 +583,22 @@ public class Stage9AInfantrySquads : MonoBehaviour
             PegL = MakeSocket("PegL", new Vector3(-0.21f, 0.34f, -0.05f)),
             PegR = MakeSocket("PegR", new Vector3(0.21f, 0.34f, -0.05f)),
         };
-        var bv = new BikeVisual { BikeId = bikeId, Root = root, Sockets = sockets, ContactShadow = baoGo.transform };
+
+        var hlGo = new GameObject("HeadlightSpot");
+        hlGo.transform.SetParent(root.transform, false);
+        hlGo.transform.localPosition = new Vector3(0f, 0.92f, 0.58f);
+        hlGo.transform.localRotation = Quaternion.LookRotation(new Vector3(0f, -0.22f, 1f).normalized, Vector3.up);
+        var hlSpot = hlGo.AddComponent<Light>();
+        hlSpot.type = LightType.Spot;
+        hlSpot.color = new Color(1.0f, 0.94f, 0.78f);
+        hlSpot.range = 42f;
+        hlSpot.spotAngle = 40f;
+        hlSpot.innerSpotAngle = 19f;
+        hlSpot.shadows = LightShadows.None;
+        hlSpot.intensity = headlightsEnabled ? 150f : 0f;
+        hlSpot.enabled = headlightsEnabled;
+
+        var bv = new BikeVisual { BikeId = bikeId, Root = root, HeadlightSpot = hlSpot, Sockets = sockets, ContactShadow = baoGo.transform };
         bv.Wheels.AddRange(wheels);
         bikes.Add(bv);
         bikeById[bikeId] = bv;
@@ -626,11 +660,10 @@ public class Stage9AInfantrySquads : MonoBehaviour
 
         if (frameDt > 0f)
         {
-            if (wheelDist - bv.MarkWheelDist >= 0.58f)
+            if (wheelDist - bv.MarkWheelDist >= 0.38f)
             {
                 bv.MarkWheelDist = wheelDist;
-                bv.MarkWheelSeq++;
-                groundMarks?.EmitBikeTireMark(new Vector3(rx, yR, rz), fwd, right, bv.MarkWheelSeq, Stage9ARtsBootstrap.SampleGroundSurface);
+                groundMarks?.EmitBikeTireSegment(bv.TireRibbon, new Vector3(rx, yR, rz), fwd, right, Stage9ARtsBootstrap.SampleGroundSurface);
             }
             bv.DustCooldown -= frameDt;
             if (!rearRoad && bikeSpeed > 2.5f && bv.DustCooldown <= 0f && vfxController != null)
