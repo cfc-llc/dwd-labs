@@ -17,6 +17,9 @@ public class Stage9ACameraController : MonoBehaviour
     bool midHeld;
     int savedW = 1600;
     int savedH = 900;
+    float startupReadyTime;
+    bool pendingFullscreenToggle;
+    float nextFullscreenToggleTime;
 
     const float CamCollisionRadius = 0.32f;
     const float CamSkinWidth = 0.025f;
@@ -46,6 +49,7 @@ public class Stage9ACameraController : MonoBehaviour
 
     void Start()
     {
+        startupReadyTime = Time.realtimeSinceStartup + 1.5f;
         if (!cam) cam = Camera.main;
         if (cam != null)
         {
@@ -68,6 +72,12 @@ public class Stage9ACameraController : MonoBehaviour
         if (!cam) return;
         var bs = FindFirstObjectByType<Stage9ARtsBootstrap>();
         if (bs != null && bs.IsAutomatedMode) return;
+
+        if (pendingFullscreenToggle && Time.realtimeSinceStartup >= startupReadyTime)
+        {
+            pendingFullscreenToggle = false;
+            ToggleFullscreen();
+        }
 
         var s8 = bs != null ? bs.stage8Controller : FindFirstObjectByType<Stage8Controller>();
         var kb = Keyboard.current;
@@ -297,6 +307,16 @@ public class Stage9ACameraController : MonoBehaviour
 
     public void ToggleFullscreen()
     {
+        float now = Time.realtimeSinceStartup;
+        if (now < startupReadyTime)
+        {
+            pendingFullscreenToggle = true;
+            return;
+        }
+        if (now < nextFullscreenToggleTime)
+            return;
+        nextFullscreenToggleTime = now + 0.45f;
+
         if (Screen.fullScreenMode == FullScreenMode.Windowed)
         {
             savedW = Mathf.Clamp(Screen.width, 960, Display.main.systemWidth);

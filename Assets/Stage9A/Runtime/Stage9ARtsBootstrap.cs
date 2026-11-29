@@ -93,7 +93,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         public Transform BarrelPivot;
         public MeshRenderer[] ArmorRenderers;
         public MeshRenderer TracksRenderer;
-        public Light HeadlightSpot;
+        public Light[] HeadlightSpots;
+        public float[] HeadlightIntensities;
         public LineRenderer SelectionRing;
         public Collider PickCollider;
         public bool WasAlive = true;
@@ -194,19 +195,88 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public void SetHeadlightsEnabled(bool on)
     {
         HeadlightsEnabled = on;
-        for (int i = 0; i < TankVisuals.Count; i++)
-        {
-            var tv = TankVisuals[i];
-            if (tv.Kind == UnitKind.Tank && tv.HeadlightSpot != null)
-            {
-                bool active = on && tv.WasAlive;
-                tv.HeadlightSpot.enabled = active;
-                tv.HeadlightSpot.intensity = active ? 220f : 0f;
-            }
-        }
         if (headlightMaterial != null && headlightMaterial.HasProperty("_EmissiveStrength"))
             headlightMaterial.SetFloat("_EmissiveStrength", on ? 1.25f : 0f);
         infantrySquads?.SetHeadlightsEnabled(on);
+        UpdateActiveHeadlights(true);
+    }
+
+    readonly List<(float distSq, int idx)> headlightCandidates = new List<(float distSq, int idx)>(128);
+    float headlightCullAccum;
+
+    public void UpdateActiveHeadlights(bool force = false)
+    {
+        const int MaxActiveLitTanks = 36;
+        const float MaxDistSq = 185f * 185f;
+        if (!force)
+        {
+            if (headlightCullAccum < 0.12f) return;
+        }
+        headlightCullAccum = 0f;
+
+        if (!HeadlightsEnabled)
+        {
+            for (int i = 0; i < TankVisuals.Count; i++)
+            {
+                var tv = TankVisuals[i];
+                if (tv.Kind == UnitKind.Tank && tv.HeadlightSpots != null)
+                {
+                    for (int h = 0; h < tv.HeadlightSpots.Length; h++)
+                    {
+                        var sp = tv.HeadlightSpots[h];
+                        if (sp != null) { sp.enabled = false; sp.intensity = 0f; }
+                    }
+                }
+            }
+            return;
+        }
+
+        Camera activeCam = Camera.main;
+        Vector3 camPos = activeCam != null ? activeCam.transform.position : Vector3.zero;
+        bool hasCam = activeCam != null;
+
+        headlightCandidates.Clear();
+        for (int i = 0; i < TankVisuals.Count; i++)
+        {
+            var tv = TankVisuals[i];
+            if (tv.Kind != UnitKind.Tank || tv.HeadlightSpots == null) continue;
+            if (!tv.WasAlive)
+            {
+                for (int h = 0; h < tv.HeadlightSpots.Length; h++)
+                {
+                    var sp = tv.HeadlightSpots[h];
+                    if (sp != null) { sp.enabled = false; sp.intensity = 0f; }
+                }
+                continue;
+            }
+            float d2 = hasCam ? (tv.GroundPos - camPos).sqrMagnitude : i;
+            if (hasCam && d2 > MaxDistSq)
+            {
+                for (int h = 0; h < tv.HeadlightSpots.Length; h++)
+                {
+                    var sp = tv.HeadlightSpots[h];
+                    if (sp != null) { sp.enabled = false; sp.intensity = 0f; }
+                }
+                continue;
+            }
+            headlightCandidates.Add((d2, i));
+        }
+
+        headlightCandidates.Sort((a, b) => a.distSq.CompareTo(b.distSq));
+        for (int c = 0; c < headlightCandidates.Count; c++)
+        {
+            var tv = TankVisuals[headlightCandidates[c].idx];
+            bool enable = c < MaxActiveLitTanks;
+            for (int h = 0; h < tv.HeadlightSpots.Length; h++)
+            {
+                var sp = tv.HeadlightSpots[h];
+                if (sp == null) continue;
+                sp.enabled = enable;
+                sp.intensity = enable && tv.HeadlightIntensities != null && h < tv.HeadlightIntensities.Length
+                    ? tv.HeadlightIntensities[h]
+                    : 0f;
+            }
+        }
     }
 
     public void ResetMatch()
@@ -427,20 +497,34 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         box.center = new Vector3(0f, 1.35f, 0f);
         box.size = new Vector3(3.9f, 2.8f, 6.8f);
 
-        // Forward conical headlight (unshadowed Forward+ SpotLight; Tank faces -Z locally)
-        var hlGo = new GameObject("HeadlightSpot");
-        hlGo.transform.SetParent(hullPivot, false);
-        hlGo.transform.localPosition = new Vector3(0f, 1.05f, -3.15f);
-        hlGo.transform.localRotation = Quaternion.LookRotation(new Vector3(0f, -0.19f, -1f).normalized, Vector3.up);
-        var hlSpot = hlGo.AddComponent<Light>();
-        hlSpot.type = LightType.Spot;
-        hlSpot.color = new Color(1.0f, 0.94f, 0.78f);
-        hlSpot.range = 56f;
-        hlSpot.spotAngle = 44f;
-        hlSpot.innerSpotAngle = 22f;
-        hlSpot.shadows = LightShadows.None;
-        hlSpot.intensity = HeadlightsEnabled ? 220f : 0f;
-        hlSpot.enabled = HeadlightsEnabled;
+        // Forward 4 conical headlights matching Object 279's 4 headlight drums (Tank faces -Z locally)
+        float[] hlXs = { -1.045f, -0.755f, 0.755f, 1.045f };
+        float[] hlYaws = { -9.0f, -2.5f, 2.5f, 9.0f };
+        float[] hlPitches = { 16.0f, 10.5f, 10.5f, 16.0f };
+        float[] hlRanges = { 34f, 52f, 52f, 34f };
+        float[] hlIntensities = { 115f, 155f, 155f, 115f };
+        var hlSpots = new Light[4];
+        for (int h = 0; h < 4; h++)
+        {
+            var hlGo = new GameObject($"HeadlightSpot_{h}");
+            hlGo.transform.SetParent(hullPivot, false);
+            hlGo.transform.localPosition = new Vector3(hlXs[h], 1.47f, -2.58f);
+            float yawRad = hlYaws[h] * Mathf.Deg2Rad;
+            float pitchRad = hlPitches[h] * Mathf.Deg2Rad;
+            float cosP = Mathf.Cos(pitchRad);
+            Vector3 dir = new Vector3(Mathf.Sin(yawRad) * cosP, -Mathf.Sin(pitchRad), -Mathf.Cos(yawRad) * cosP).normalized;
+            hlGo.transform.localRotation = Quaternion.LookRotation(dir, Vector3.up);
+            var hlSpot = hlGo.AddComponent<Light>();
+            hlSpot.type = LightType.Spot;
+            hlSpot.color = new Color(1.0f, 0.94f, 0.78f);
+            hlSpot.range = hlRanges[h];
+            hlSpot.spotAngle = 22f;
+            hlSpot.innerSpotAngle = 11f;
+            hlSpot.shadows = LightShadows.None;
+            hlSpot.intensity = 0f;
+            hlSpot.enabled = false;
+            hlSpots[h] = hlSpot;
+        }
 
         return new TankVisual
         {
@@ -452,7 +536,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             BarrelPivot = barrelPivot,
             ArmorRenderers = armorRenderers.ToArray(),
             TracksRenderer = tracksMr,
-            HeadlightSpot = hlSpot,
+            HeadlightSpots = hlSpots,
+            HeadlightIntensities = hlIntensities,
             SelectionRing = lr,
             PickCollider = box,
             WasAlive = true
@@ -733,6 +818,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             vfxController.SyncProjectiles(World.PrevProjectileSnapshots, World.CurrProjectileSnapshots, World.MaxProjectiles, alpha, SampleTerrainY);
         }
         GroundMarks?.Step(frameDt);
+        if (frameDt > 0f) headlightCullAccum += frameDt;
+        UpdateActiveHeadlights();
     }
 
     void ApplyTankPose(TankVisual tv, in TankSnapshot prev, in TankSnapshot curr, float alpha, float frameDt)
@@ -788,10 +875,13 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             tv.WasAlive = false;
             SelectedUnitIds.Remove(tv.UnitId);
             if (tv.SelectionRing != null) tv.SelectionRing.enabled = false;
-            if (tv.HeadlightSpot != null)
+            if (tv.HeadlightSpots != null)
             {
-                tv.HeadlightSpot.enabled = false;
-                tv.HeadlightSpot.intensity = 0f;
+                for (int h = 0; h < tv.HeadlightSpots.Length; h++)
+                {
+                    var sp = tv.HeadlightSpots[h];
+                    if (sp != null) { sp.enabled = false; sp.intensity = 0f; }
+                }
             }
             string[][] partRoleSets = { hullSubmeshRoles, turretSubmeshRoles, barrelSubmeshRoles };
             for (int m = 0; m < tv.ArmorRenderers.Length; m++)

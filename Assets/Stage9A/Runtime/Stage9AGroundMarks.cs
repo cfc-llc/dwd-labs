@@ -4,10 +4,10 @@ using UnityEngine.Rendering;
 
 public class Stage9AGroundMarks : MonoBehaviour
 {
-    public const int MaxTrackQuads = 3072;
-    public const int MaxBootQuads = 2048;
-    const float MarkDurationSec = 24f;
-    const float FadeStartSec = 15f;
+    public const int MaxTrackQuads = 12288;
+    public const int MaxBootQuads = 6144;
+    const float MarkDurationSec = 22f;
+    const float FadeStartSec = 4.0f;
     const float SurfaceLift = 0.024f;
 
     public delegate void SurfaceSampler(float x, float z, out float y, out Vector3 normal, out bool isHardRoad);
@@ -60,6 +60,7 @@ public class Stage9AGroundMarks : MonoBehaviour
         public int Head;
         public int ActiveCount;
         public bool Dirty;
+        public bool ForceDirty;
 
         public MarkPool(GameObject owner, string goName, int capacity, Material mat)
         {
@@ -82,7 +83,7 @@ public class Stage9AGroundMarks : MonoBehaviour
                 Tris[ti + 4] = vi + 2;
                 Tris[ti + 5] = vi + 3;
             }
-            Mesh = new Mesh { name = goName + "_Mesh" };
+            Mesh = new Mesh { name = goName + "_Mesh", indexFormat = IndexFormat.UInt32 };
             Mesh.MarkDynamic();
             var go = new GameObject(goName);
             go.transform.SetParent(owner.transform, false);
@@ -102,6 +103,7 @@ public class Stage9AGroundMarks : MonoBehaviour
             Head = 0;
             ActiveCount = 0;
             Dirty = true;
+            ForceDirty = true;
         }
 
         public void PushQuad(
@@ -122,11 +124,15 @@ public class Stage9AGroundMarks : MonoBehaviour
             };
             Head = (Head + 1) % Capacity;
             Dirty = true;
+            ForceDirty = true;
         }
 
         public void Rebuild(float elapsedTime)
         {
             Dirty = false;
+            ForceDirty = false;
+            int tailBand = Mathf.Max(1, Mathf.RoundToInt(Capacity * 0.28f));
+            bool poolNearFull = ActiveCount >= (Capacity * 72) / 100;
             int written = 0;
             for (int i = 0; i < Capacity; i++)
             {
@@ -138,7 +144,23 @@ public class Stage9AGroundMarks : MonoBehaviour
                     ActiveCount--;
                     continue;
                 }
-                float fade = age <= FadeStartSec ? 1f : 1f - Mathf.Clamp01((age - FadeStartSec) / (MarkDurationSec - FadeStartSec));
+                float ageFade = 1f;
+                if (age > FadeStartSec)
+                {
+                    float u = Mathf.Clamp01((age - FadeStartSec) / (MarkDurationSec - FadeStartSec));
+                    ageFade = 1f - (u * u * (3f - 2f * u));
+                }
+                float bufFade = 1f;
+                if (poolNearFull)
+                {
+                    int distFromHead = (i - Head + Capacity) % Capacity;
+                    if (distFromHead < tailBand)
+                    {
+                        float bt = Mathf.Clamp01(distFromHead / (float)tailBand);
+                        bufFade = bt * bt * (3f - 2f * bt);
+                    }
+                }
+                float fade = ageFade * bufFade;
                 Color c = Slots[i].BaseColor;
                 c.a *= fade;
                 Color32 c32 = c;
@@ -193,6 +215,7 @@ public class Stage9AGroundMarks : MonoBehaviour
     Texture2D bootAlbedoTex;
     Texture2D bootNormalTex;
     float elapsedTime;
+    float ageRebuildAccum;
 
     public void Initialize(Material trackTemplate, Material bootTemplate = null)
     {
@@ -226,6 +249,7 @@ public class Stage9AGroundMarks : MonoBehaviour
     public void Clear()
     {
         elapsedTime = 0f;
+        ageRebuildAccum = 0f;
         EmittedCount = 0;
         RoadSkippedCount = 0;
         trackPool?.Clear();
@@ -236,14 +260,21 @@ public class Stage9AGroundMarks : MonoBehaviour
 
     public void Step(float dt)
     {
+        bool ageTick = false;
         if (dt > 0f)
         {
             elapsedTime += dt;
-            if (trackPool != null && trackPool.ActiveCount > 0) trackPool.Dirty = true;
-            if (bootPool != null && bootPool.ActiveCount > 0) bootPool.Dirty = true;
+            ageRebuildAccum += dt;
+            if (ageRebuildAccum >= 0.05f)
+            {
+                ageRebuildAccum = 0f;
+                ageTick = true;
+                if (trackPool != null && trackPool.ActiveCount > 0) trackPool.Dirty = true;
+                if (bootPool != null && bootPool.ActiveCount > 0) bootPool.Dirty = true;
+            }
         }
-        if (trackPool != null && trackPool.Dirty) trackPool.Rebuild(elapsedTime);
-        if (bootPool != null && bootPool.Dirty) bootPool.Rebuild(elapsedTime);
+        if (trackPool != null && (trackPool.ForceDirty || (ageTick && trackPool.Dirty))) trackPool.Rebuild(elapsedTime);
+        if (bootPool != null && (bootPool.ForceDirty || (ageTick && bootPool.Dirty))) bootPool.Rebuild(elapsedTime);
     }
 
     public void EmitTank4TrackSet(TrackRibbonState state, Vector3 tankPos, Vector3 fwdFlat, Vector3 rightFlat, SurfaceSampler sampler)

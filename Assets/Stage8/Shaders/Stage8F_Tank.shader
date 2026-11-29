@@ -319,49 +319,53 @@ Shader "Stage8F/Tank"
                 float sx = frac(sin(_BurnSeed * 12.9898 + 1.1) * 43758.5453);
                 float sy = frac(sin(_BurnSeed * 78.233 + 2.3) * 19341.123);
                 float sz = frac(sin(_BurnSeed * 37.719 + 3.7) * 28411.73);
-                float3 burnCenter = float3((sx > 0.5 ? 0.30 : -0.30) + (sx - 0.5) * 0.40, 1.48 + (sy - 0.5) * 0.30, 0.05 + sz * 0.55);
+                float sideSign = sx > 0.5 ? 1.0 : -1.0;
+                float3 burnCenter = float3(sideSign * 0.42 + (sx - 0.5) * 0.45, 1.40 + (sy - 0.5) * 0.35, -0.10 + sz * 0.70);
                 float3 burnPos = float3(input.posOS.x, hAbove, input.posOS.z);
-                float3 bd = (burnPos - burnCenter) / float3(1.50, 1.05, 1.72);
-                float bWarp = Stage8Fbm3(input.posOS.xz * 2.1 + input.posOS.y * 1.7 + float2(_BurnSeed * 1.37, -_BurnSeed * 0.91));
+                float3 bd1 = (burnPos - burnCenter) / float3(2.35, 1.45, 2.75);
+                float3 lobeCenter = burnCenter + float3(sideSign * 0.75, -0.25, 0.95);
+                float3 bd2 = (burnPos - lobeCenter) / float3(1.85, 1.15, 2.15);
+                float bWarp = Stage8Fbm3(input.posOS.xz * 1.9 + input.posOS.y * 1.5 + float2(_BurnSeed * 1.37, -_BurnSeed * 0.91));
                 float bFine = Stage8ValueNoise(input.posOS.xz * 6.4 + input.posOS.y * 5.2 + _BurnSeed * 3.1);
-                float bDist = length(bd) - (bWarp - 0.5) * 0.58 - (bFine - 0.5) * 0.22;
-                float burnField = saturate((1.22 * _BurnAmount - bDist) * 1.40);
+                float bDist = min(length(bd1), length(bd2) * 1.06) - (bWarp - 0.5) * 0.68 - (bFine - 0.5) * 0.24;
+                float burnField = saturate((1.38 * _BurnAmount - bDist) * 1.55);
 
-                float sootMask = smoothstep(0.08, 0.44, burnField);
-                float rustMask = smoothstep(0.32, 0.62, burnField) * (1.0 - smoothstep(0.68, 0.88, burnField));
-                float charMask = smoothstep(0.54, 0.82, burnField);
+                float sootMask = smoothstep(0.05, 0.38, burnField);
+                float rustMask = smoothstep(0.28, 0.54, burnField) * (1.0 - smoothstep(0.62, 0.84, burnField));
+                float charMask = smoothstep(0.46, 0.74, burnField);
 
-                alb *= lerp(1.0, 0.38, sootMask);
-                rough = lerp(rough, max(rough, 0.88), sootMask * 0.85);
-                clearCoat *= (1.0 - sootMask * 0.94);
+                alb *= lerp(1.0, 0.30, sootMask);
+                rough = lerp(rough, max(rough, 0.92), sootMask * 0.90);
+                clearCoat *= (1.0 - sootMask * 0.96);
 
-                float3 rustCol = lerp(float3(0.11, 0.040, 0.020), float3(0.24, 0.078, 0.028), bFine);
-                alb = lerp(alb, rustCol, rustMask * 0.90);
-                metallic = lerp(metallic, 0.26, rustMask * 0.78);
-                rough = lerp(rough, 0.78, rustMask * 0.85);
+                float3 rustCol = lerp(float3(0.10, 0.032, 0.015), float3(0.30, 0.095, 0.028), bFine);
+                alb = lerp(alb, rustCol, rustMask * 0.94);
+                metallic = lerp(metallic, 0.30, rustMask * 0.84);
+                rough = lerp(rough, 0.80, rustMask * 0.88);
 
-                float3 charCol = lerp(float3(0.012, 0.011, 0.010), float3(0.034, 0.032, 0.030), bFine * 0.75);
+                float3 charCol = lerp(float3(0.008, 0.008, 0.007), float3(0.024, 0.022, 0.020), bFine * 0.75);
                 alb = lerp(alb, charCol, charMask);
-                metallic = lerp(metallic, 0.02, charMask);
-                rough = lerp(rough, 0.97, charMask);
-                burnSpecScale = lerp(1.0, 0.12, charMask);
+                metallic = lerp(metallic, 0.01, charMask);
+                rough = lerp(rough, 0.985, charMask);
+                burnSpecScale = lerp(1.0, 0.08, charMask);
                 clearCoat *= (1.0 - charMask);
 
-                float blisterMag = saturate(rustMask * 0.9 + charMask * 0.7);
+                float blisterMag = saturate(rustMask * 0.95 + charMask * 0.85);
                 if (blisterMag > 0.02)
                 {
                     float nBx = Stage8ValueNoise(input.posOS.xz * 14.0 + input.posOS.y * 9.0 + _BurnSeed) - 0.5;
                     float nBz = Stage8ValueNoise(input.posOS.zy * 14.0 - input.posOS.x * 9.0 + _BurnSeed * 1.7) - 0.5;
-                    float3 blisterDelta = float3(nBx, 0.0, nBz) * (0.28 * blisterMag);
+                    float3 blisterDelta = float3(nBx, 0.0, nBz) * (0.42 * blisterMag);
                     blisterDelta -= litN * dot(blisterDelta, litN);
                     litN = SafeNormalize(litN + blisterDelta);
                 }
 
-                float crackN = Stage8ValueNoise(input.posOS.xz * 9.5 + input.posOS.y * 8.1 + _BurnSeed * 5.7);
-                float crackVein = smoothstep(0.70, 0.86, crackN);
-                float emberMask = saturate((smoothstep(0.50, 0.66, burnField) * (1.0 - smoothstep(0.72, 0.90, burnField)) * (0.42 + 0.58 * bFine)
-                    + crackVein * charMask * 0.85) * _BurnGlow);
-                emberEmission = float3(1.0, 0.32, 0.045) * (3.6 * emberMask);
+                float crackN = Stage8ValueNoise(input.posOS.xz * 8.2 + input.posOS.y * 7.0 + _BurnSeed * 5.7);
+                float crackRidge = 1.0 - abs(crackN * 2.0 - 1.0);
+                float crackVein = smoothstep(0.88, 0.97, crackRidge);
+                float borderEmber = smoothstep(0.48, 0.56, burnField) * (1.0 - smoothstep(0.58, 0.68, burnField)) * (0.25 + 0.45 * bFine);
+                float emberMask = saturate((borderEmber * 0.50 + crackVein * charMask * 0.85) * _BurnGlow);
+                emberEmission = float3(1.0, 0.22, 0.025) * (2.35 * emberMask);
                 emberSkipMesopic = saturate(emberMask * 2.5);
             }
 

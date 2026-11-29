@@ -77,7 +77,8 @@ Shader "Stage8F/GroundMark"
             float3 wb = SafeNormalize(cross(wn, wt) * input.tangentWS.w);
 
             float4 nm = SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, input.uv0);
-            float3 tsN = normalize(float3((nm.rg * 2.0 - 1.0) * _BumpScale, max(0.05, nm.b * 2.0 - 1.0)));
+            float bumpAlpha = smoothstep(0.0, 0.40, input.color0.a);
+            float3 tsN = normalize(float3((nm.rg * 2.0 - 1.0) * (_BumpScale * bumpAlpha), max(0.05, nm.b * 2.0 - 1.0)));
             float3 litN = SafeNormalize(wt * tsN.x + wb * tsN.y + wn * tsN.z);
 
             float3 alb = tex.rgb * _BaseColor.rgb * input.color0.rgb;

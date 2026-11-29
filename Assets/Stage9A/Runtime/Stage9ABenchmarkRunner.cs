@@ -952,11 +952,12 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         if (camCtrl.cam != null)
         {
             Vector3 wPos = bootstrap.TankVisuals[nWreckTankId].GroundPos;
-            Vector3 nTarget = new Vector3(-10f, wPos.y + 1.0f, -65f);
-            Vector3 nCamPos = new Vector3(-24f, wPos.y + 7.2f, -81f);
+            Vector3 nTarget = new Vector3(-10f, wPos.y + 1.1f, -65f);
+            Vector3 nCamPos = new Vector3(-24f, wPos.y + 8.0f, -82f);
             camCtrl.cam.transform.SetPositionAndRotation(nCamPos, Quaternion.LookRotation((nTarget - nCamPos).normalized, Vector3.up));
             Shader.SetGlobalVector("_Stage8ActiveCamPos", nCamPos);
         }
+        bootstrap.UpdateActiveHeadlights(true);
         yield return null;
         yield return new WaitForEndOfFrame();
         CaptureScreenPng(Path.Combine(outDir, "unity_night_lights_fire_closeup.png"));

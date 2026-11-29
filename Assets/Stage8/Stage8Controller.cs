@@ -297,6 +297,8 @@ public class Stage8Controller : MonoBehaviour
     }
 
     Texture2D runtimeRainOcclusionTex;
+    bool rainOccBuilt;
+    int lastRainOccTankCount = -1;
 
     public void RefreshRuntimeRainOcclusion(string reason)
     {
@@ -322,6 +324,8 @@ public class Stage8Controller : MonoBehaviour
         string msg = $"[Stage8] RainOcc runtime ({reason}): method={Stage8RainOccRuntime.LastMethod}, {sw.ElapsedMilliseconds} ms;{ao} {log}";
         Debug.Log(msg);
         Stage8RainOccRuntime.WriteDebug(tex, msg);
+        rainOccBuilt = true;
+        lastRainOccTankCount = stressTankCount;
     }
 
     void OnEnable()
@@ -407,7 +411,8 @@ public class Stage8Controller : MonoBehaviour
             freezeRipples = false;
         }
         ApplyState(currentState, forceProbeUpdate: true);
-        RefreshRuntimeRainOcclusion("state " + currentState);
+        if (!rainOccBuilt)
+            RefreshRuntimeRainOcclusion("state " + currentState);
     }
 
     public void ToggleFreezeRain()
@@ -418,7 +423,9 @@ public class Stage8Controller : MonoBehaviour
 
     public void SetStressTankCount(int count)
     {
-        stressTankCount = Mathf.Clamp(count, 1, 500);
+        int clamped = Mathf.Clamp(count, 1, 500);
+        if (rainOccBuilt && clamped == Mathf.Max(1, lastRainOccTankCount)) return;
+        stressTankCount = clamped;
         RefreshRuntimeRainOcclusion("tanks " + stressTankCount);
     }
 
