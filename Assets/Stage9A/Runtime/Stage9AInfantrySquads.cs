@@ -340,8 +340,9 @@ public class Stage9AInfantrySquads : MonoBehaviour
         cap.radius = 0.58f;
         cap.height = 1.95f;
 
-        // Selection ring (1.05m radius unscaled-ish world feel -> ~0.92 local * 1.15 = 1.06m)
+        // Selection ring (FX layer excluded from planar reflection + renderQueue > water)
         var ringGo = new GameObject("SelectionRing");
+        ringGo.layer = Stage8Layers.FX;
         ringGo.transform.SetParent(root.transform, false);
         var lr = ringGo.AddComponent<LineRenderer>();
         lr.useWorldSpace = false;
@@ -354,6 +355,7 @@ public class Stage9AInfantrySquads : MonoBehaviour
             ? new Material(unlitFxMaterial)
             : new Material(Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default"));
         ringMat.color = new Color(0.22f, 1f, 0.38f, 0.95f);
+        ringMat.renderQueue = 3150;
         lr.material = ringMat;
         for (int s = 0; s < 24; s++)
         {

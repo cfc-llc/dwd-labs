@@ -414,7 +414,7 @@ namespace Dwd.SimCore
         Fix32 GetAttackRange(UnitKind k) => k == UnitKind.Tank ? Config.AttackRange : (k == UnitKind.Drone ? Fix32.FromInt(36) : (k == UnitKind.Rifleman ? Fix32.FromInt(38) : Fix32.FromInt(66)));
         int GetReloadTicks(UnitKind k) => k == UnitKind.Tank ? Config.ReloadTicks : (k == UnitKind.Drone ? 240 : (k == UnitKind.Rifleman ? 10 : 44));
         Fix32 GetProjectileSpeed(UnitKind k) => k == UnitKind.Tank ? Config.ProjectileSpeed : (k == UnitKind.Drone ? Fix32.FromInt(12) : (k == UnitKind.Rifleman ? Fix32.FromInt(105) : Fix32.FromInt(155)));
-        int GetProjectileDamage(UnitKind k) => k == UnitKind.Tank ? Config.ProjectileDamage : (k == UnitKind.Drone ? 48 : (k == UnitKind.Rifleman ? 6 : 22));
+        int GetProjectileDamage(UnitKind k) => k == UnitKind.Tank ? Config.ProjectileDamage : (k == UnitKind.Drone ? 110 : (k == UnitKind.Rifleman ? 6 : 22));
         int GetProjectileLifeTicks(UnitKind k) => k == UnitKind.Tank ? Config.ProjectileLifeTicks : (k == UnitKind.Drone ? 80 : (k == UnitKind.Rifleman ? 10 : 12));
 
         public void EnqueueCommand(SimCommand cmd)
@@ -610,6 +610,9 @@ namespace Dwd.SimCore
                         int uid = cmd.UnitIds[i];
                         if (uid >= 0 && uid < TankCount && Tanks[uid].Alive != 0 && Tanks[uid].Team == cmd.Team && Tanks[targetId].Team != cmd.Team)
                         {
+                            // Tanks and drones cannot attack airborne drones; never chase them
+                            if (Tanks[targetId].Kind == UnitKind.Drone && (Tanks[uid].Kind == UnitKind.Tank || Tanks[uid].Kind == UnitKind.Drone))
+                                continue;
                             if (validCount < slotBuffer.Length)
                                 queryBuffer[validCount++] = uid;
                         }
@@ -814,7 +817,7 @@ namespace Dwd.SimCore
                 else if (t.OrderType == OrderType.AttackUnit)
                 {
                     int tid = t.OrderTargetId;
-                    if (tid < 0 || tid >= TankCount || Tanks[tid].Alive == 0)
+                    if (tid < 0 || tid >= TankCount || Tanks[tid].Alive == 0 || Tanks[tid].Kind == UnitKind.Drone)
                     {
                         t.OrderType = OrderType.None;
                         t.OrderTargetId = -1;
@@ -890,7 +893,7 @@ namespace Dwd.SimCore
                     if (fireTargetId == -1 && t.LastAttackerId >= 0)
                     {
                         int aid = t.LastAttackerId;
-                        if (aid < TankCount && Tanks[aid].Alive != 0 &&
+                        if (aid < TankCount && Tanks[aid].Alive != 0 && Tanks[aid].Kind != UnitKind.Drone &&
                             FixVec2.Distance(t.Pos, t.HomePos) <= Config.AutoRetaliateLeash &&
                             FixVec2.Distance(Tanks[aid].Pos, t.HomePos) <= Config.AttackRange + Config.AutoRetaliateLeash)
                         {
@@ -1152,24 +1155,24 @@ namespace Dwd.SimCore
             t.AimTargetPos = targetPos;
             t.IsFiring = 0;
 
-            // 4) Bomb release check (parabolic lead + altitude-dependent scatter; evading drones can still drop at higher altitude with wider scatter)
+            // 4) Free-fall ballistic bomb release check (pure gravity + inherited drone inertia)
             if (hasBombTarget && t.ReloadTicks == 0)
             {
-                // Predict fall time t_fall = sqrt(2 * h / g)
                 Fix32 g = Fix32.FromMilli(9800);
-                Fix32 fallTime = Fix32.Sqrt((t.Altitude * 2) / g);
+                Fix32 vDown = t.VerticalVel.Raw < 0 ? -t.VerticalVel : Fix32.Zero;
+                Fix32 fallTime = (-vDown + Fix32.Sqrt(vDown * vDown + (t.Altitude * 2) * g)) / g;
                 FixVec2 predictedImpact = t.Pos + t.Vel * fallTime;
                 Fix32 impactErr = FixVec2.Distance(predictedImpact, targetPos);
-                Fix32 releaseWindow = t.Altitude <= Fix32.FromInt(10) ? Fix32.FromMilli(4200) : Fix32.FromMilli(6800);
-                if (impactErr <= releaseWindow || distGoal <= Fix32.FromMilli(5500))
+                Fix32 releaseWindow = t.Altitude <= Fix32.FromInt(10) ? Fix32.FromMilli(3600) : Fix32.FromMilli(5800);
+                if (impactErr <= releaseWindow || (distGoal <= Fix32.FromMilli(3800) && curSpd < Fix32.FromInt(4)))
                 {
-                    DropDroneBomb(ref t, targetPos, fallTime);
+                    DropDroneBomb(ref t, predictedImpact);
                     t.IsFiring = 1;
                 }
             }
         }
 
-        private void DropDroneBomb(ref TankState drone, FixVec2 targetPos, Fix32 fallTime)
+        private void DropDroneBomb(ref TankState drone, FixVec2 predictedImpact)
         {
             int slot = -1;
             for (int i = 0; i < Projectiles.Length; i++)
@@ -1178,22 +1181,16 @@ namespace Dwd.SimCore
             }
             if (slot == -1) return;
 
-            // Higher altitude -> larger bomb scatter (incentivizes flying lower!)
-            int scatterMilli = Math.Max(200, (drone.Altitude.Raw * 160) >> 16);
-            Fix32 sx = Fix32.FromMilli(Rng.NextInt(-scatterMilli, scatterMilli + 1));
-            Fix32 sz = Fix32.FromMilli(Rng.NextInt(-scatterMilli, scatterMilli + 1));
-            FixVec2 aimDrop = targetPos + new FixVec2(sx, sz);
-            FixVec2 bombVel = drone.Vel;
-            if (fallTime > Fix32.FromMilli(200))
-            {
-                // Blend drone inertia with slight release trim toward aimDrop
-                FixVec2 idealVel = (aimDrop - drone.Pos) / fallTime;
-                bombVel = (drone.Vel * Fix32.FromMilli(650)) + (idealVel * Fix32.FromMilli(350));
-            }
+            // Pure free-fall: inherit drone horizontal velocity + subtle altitude-dependent wind drift (no guided pull)
+            int driftMilli = Math.Max(150, (drone.Altitude.Raw * 55) >> 16);
+            Fix32 jx = Fix32.FromMilli(Rng.NextInt(-driftMilli, driftMilli + 1));
+            Fix32 jz = Fix32.FromMilli(Rng.NextInt(-driftMilli, driftMilli + 1));
+            FixVec2 bombVel = drone.Vel + new FixVec2(jx, jz);
+            Fix32 initVy = drone.VerticalVel.Raw < 0 ? drone.VerticalVel : Fix32.Zero;
 
-            // Variable crater size (radius 2.2..3.4m, depth 0.80..1.15m)
-            Fix32 cRad = Fix32.FromMilli(2200 + Rng.NextInt(0, 1201));
-            Fix32 cDepth = Fix32.FromMilli(800 + Rng.NextInt(0, 351));
+            // Large heavy bomb crater (radius 4.6..6.8m, depth 1.45..2.05m — >2x prior scale)
+            Fix32 cRad = Fix32.FromMilli(4600 + Rng.NextInt(0, 2201));
+            Fix32 cDepth = Fix32.FromMilli(1450 + Rng.NextInt(0, 601));
 
             Projectiles[slot] = new ProjectileState
             {
@@ -1207,14 +1204,14 @@ namespace Dwd.SimCore
                 OriginPos = drone.Pos,
                 Vel = bombVel,
                 Damage = GetProjectileDamage(UnitKind.Drone),
-                RemainingTicks = 120,
+                RemainingTicks = 140,
                 PosY = drone.Altitude,
-                VelY = Fix32.Zero,
-                SplashRadius = Fix32.FromMilli(4800),
+                VelY = initVy,
+                SplashRadius = Fix32.FromMilli(10000),
                 CraterRadius = cRad,
                 CraterDepth = cDepth,
                 IsGroundAttack = 1,
-                TargetGroundPos = aimDrop
+                TargetGroundPos = predictedImpact
             };
 
             drone.ReloadTicks = GetReloadTicks(UnitKind.Drone); // 240 ticks = 12.0s cooldown
@@ -1230,7 +1227,7 @@ namespace Dwd.SimCore
                 Pos = drone.Pos,
                 Angle = drone.Altitude
             });
-            AlertGroundUnitsNearImpact(aimDrop, Fix32.FromInt(9));
+            AlertGroundUnitsNearImpact(predictedImpact, Fix32.FromInt(15));
         }
 
         private void AlertGroundUnitsNearImpact(FixVec2 impactPos, Fix32 alertRadius)
@@ -2240,12 +2237,18 @@ namespace Dwd.SimCore
         {
             primaryTargetPos = FixVec2.Zero;
             var enemies = new List<int>(TankCount);
+            var airEnemies = new List<int>(8);
             for (int j = 0; j < TankCount; j++)
             {
                 if (Tanks[j].Alive != 0 && Tanks[j].Team != team)
-                    enemies.Add(j);
+                {
+                    if (Tanks[j].Kind == UnitKind.Drone) airEnemies.Add(j);
+                    else enemies.Add(j);
+                }
             }
-            if (enemies.Count == 0) return false;
+            if (enemies.Count == 0 && airEnemies.Count == 0) return false;
+            bool airOnly = enemies.Count == 0;
+            if (airOnly) enemies.AddRange(airEnemies);
 
             // Spatial clustering of enemies (merge within 48m) so armies assign coordinated encirclement arcs
             Fix32 clusterRadSq = Fix32.FromInt(48);
@@ -2285,6 +2288,8 @@ namespace Dwd.SimCore
             {
                 ref readonly TankState t = ref Tanks[i];
                 if (t.Alive == 0 || t.Team != team) continue;
+                // Tanks and drones cannot engage airborne drones; never send them chasing air-only clusters
+                if (airOnly && (t.Kind == UnitKind.Tank || t.Kind == UnitKind.Drone)) continue;
 
                 if (t.OrderType == OrderType.AttackMove &&
                     FindNearestVisibleEnemy(i, t.Pos, t.Team, Config.AttackRange) >= 0)
@@ -2796,9 +2801,10 @@ namespace Dwd.SimCore
 
                 if (p.Kind == ProjectileKind.DroneBomb)
                 {
-                    // 3D parabolic gravity fall
+                    // Exact midpoint free-fall gravity integration: y(t) = y0 + v0*t - 0.5*g*t^2
+                    Fix32 oldVy = p.VelY;
                     p.VelY = p.VelY - Fix32.FromMilli(9800) * dt;
-                    p.PosY = p.PosY + p.VelY * dt;
+                    p.PosY = p.PosY + ((oldVy + p.VelY) / 2) * dt;
                     if (p.PosY <= Fix32.Zero || p.RemainingTicks <= 0)
                     {
                         p.PosY = Fix32.Zero;
@@ -2855,6 +2861,7 @@ namespace Dwd.SimCore
                     int uid = queryBuffer[k];
                     ref readonly TankState target = ref Tanks[uid];
                     if (target.Alive == 0 || target.Team == p.Team) continue;
+                    if (target.Kind == UnitKind.Drone && p.Kind == ProjectileKind.TankShell) continue;
 
                     long radSq = target.Kind == UnitKind.Tank ? hitRadiusTankSq : hitRadiusInfSq;
                     long distSq = PointToSegmentDistSqRaw(target.Pos, p.PrevPos, p.Pos);
@@ -3036,7 +3043,9 @@ namespace Dwd.SimCore
 
                     // Linear radial falloff (min 35% at edge)
                     Fix32 frac = Fix32.One - (d / p.SplashRadius) * Fix32.FromMilli(650);
-                    int baseDmg = victim.Kind == UnitKind.Tank ? 26 : p.Damage;
+                    int baseDmg = victim.Kind == UnitKind.Tank
+                        ? (p.Kind == ProjectileKind.DroneBomb ? 68 : 26)
+                        : p.Damage;
                     int dmg = Math.Max(4, ((baseDmg * frac.Raw) >> 16));
 
                     // Infantry in Crater or Tank cover take 55% reduced splash damage
@@ -3046,7 +3055,8 @@ namespace Dwd.SimCore
                     }
 
                     victim.Hp -= dmg;
-                    victim.LastAttackerId = p.OwnerId;
+                    if (!(victim.Kind == UnitKind.Tank && ownerKind == UnitKind.Drone))
+                        victim.LastAttackerId = p.OwnerId;
                     if (victim.Hp <= 0)
                     {
                         ConvertTankToWreck(uid, p.OwnerId);

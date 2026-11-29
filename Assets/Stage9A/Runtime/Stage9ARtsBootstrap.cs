@@ -505,8 +505,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             ? groundMarkMaterial
             : new Material(Shader.Find("Universal Render Pipeline/Particles/Unlit") ?? Shader.Find("Sprites/Default"));
 
-        // Selection ring
+        // Selection ring (FX layer excluded from planar reflection + renderQueue > water so never refracted)
         var ringGo = new GameObject("SelectionRing");
+        ringGo.layer = Stage8Layers.FX;
         ringGo.transform.SetParent(root.transform, false);
         var lr = ringGo.AddComponent<LineRenderer>();
         lr.useWorldSpace = false;
@@ -519,6 +520,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             ? new Material(unlitFxMaterial)
             : new Material(Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default"));
         ringMat.color = new Color(0.22f, 1f, 0.38f, 0.95f);
+        ringMat.renderQueue = 3150;
         lr.material = ringMat;
         for (int s = 0; s < 32; s++)
         {
@@ -692,8 +694,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             rotors[a] = rPivot;
         }
 
-        // Selection ring on ground below drone
+        // Selection ring on ground below drone (FX layer + renderQueue > water)
         var ringGo = new GameObject("SelectionRing");
+        ringGo.layer = Stage8Layers.FX;
         ringGo.transform.SetParent(root.transform, false);
         var lr = ringGo.AddComponent<LineRenderer>();
         lr.useWorldSpace = false;
@@ -701,9 +704,10 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         lr.positionCount = 24;
         lr.startWidth = 0.18f;
         lr.endWidth = 0.18f;
-        lr.material = unlitFxMaterial != null ? unlitFxMaterial : new Material(Shader.Find("Sprites/Default"));
-        lr.startColor = new Color(0.25f, 0.96f, 0.52f, 0.95f);
-        lr.endColor = lr.startColor;
+        var dRingMat = unlitFxMaterial != null ? new Material(unlitFxMaterial) : new Material(Shader.Find("Sprites/Default"));
+        dRingMat.color = new Color(0.25f, 0.96f, 0.52f, 0.95f);
+        dRingMat.renderQueue = 3150;
+        lr.material = dRingMat;
         for (int p = 0; p < 24; p++)
         {
             float ang = p * Mathf.PI * 2f / 24f;
@@ -922,7 +926,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 else if (ev.Type == SimEventType.Hit)
                 {
                     if (ev.UnitKind == UnitKind.Drone)
-                        vfxController.SpawnExplosion(new Vector3(wp.x, wp.y + 0.65f, wp.z), 2.2f);
+                        vfxController.SpawnExplosion(new Vector3(wp.x, wp.y + 0.65f, wp.z), 4.2f);
                     else if (ev.UnitKind != UnitKind.Tank)
                         vfxController.SpawnBulletImpact(new Vector3(wp.x, wp.y + 1.15f, wp.z));
                     else
@@ -1076,6 +1080,11 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
         tv.Root.transform.position = new Vector3(x, gy, z);
         tv.GroundPos = tv.Root.transform.position;
+        if (tv.SelectionRing != null)
+        {
+            float ringLocalY = Mathf.Max(0f, (-1.648f + 0.14f) - gy - 0.32f);
+            tv.SelectionRing.transform.localPosition = new Vector3(0f, ringLocalY, 0f);
+        }
 
         bool alive = curr.Alive != 0;
         if (alive)

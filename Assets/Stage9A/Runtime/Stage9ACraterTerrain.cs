@@ -73,7 +73,11 @@ public sealed class Stage9ACraterTerrain
             var mf = allMfs[i];
             if (mf == null || mf.sharedMesh == null) continue;
             string nm = mf.gameObject.name;
-            if (nm == "Terrain_DesertChassis" || nm == "Road_Network" ||
+            if (nm == "Lake_WaterPlane")
+            {
+                SubdivideLakeWaterMesh(mf);
+            }
+            else if (nm == "Terrain_DesertChassis" || nm == "Road_Network" ||
                 nm.IndexOf("Terrain_Desert", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 RegisterSurface(mf, nm.IndexOf("Road", StringComparison.OrdinalIgnoreCase) >= 0);
@@ -114,6 +118,76 @@ public sealed class Stage9ACraterTerrain
         }
     }
 
+    static void SubdivideLakeWaterMesh(MeshFilter mf)
+    {
+        Mesh src = mf.sharedMesh;
+        if (src == null || !src.isReadable) return;
+        var verts = src.vertices;
+        var tris = src.triangles;
+        if (verts == null || tris == null || tris.Length < 3) return;
+        int triCount = tris.Length / 3;
+        if (triCount > 4000) return;
+
+        var norms = src.normals;
+        var cols = src.colors;
+        var uv0 = new List<Vector4>(); src.GetUVs(0, uv0);
+        var uv1 = new List<Vector4>(); src.GetUVs(1, uv1);
+        bool hasN = norms != null && norms.Length == verts.Length;
+        bool hasC = cols != null && cols.Length == verts.Length;
+        bool hasU0 = uv0.Count == verts.Length;
+        bool hasU1 = uv1.Count == verts.Length;
+
+        int outV = triCount * 12;
+        var nv = new Vector3[outV];
+        var nn = new Vector3[outV];
+        var nc = hasC ? new Color[outV] : null;
+        var nu0 = hasU0 ? new List<Vector4>(outV) : null;
+        var nu1 = hasU1 ? new List<Vector4>(outV) : null;
+        var nt = new int[outV];
+        int w = 0;
+
+        void EmitTri(Vector3 a, Vector3 b, Vector3 c, Vector3 na, Vector3 nb, Vector3 nc0, Color ca, Color cb, Color cc, Vector4 u0a, Vector4 u0b, Vector4 u0c, Vector4 u1a, Vector4 u1b, Vector4 u1c)
+        {
+            nv[w] = a; nv[w + 1] = b; nv[w + 2] = c;
+            nn[w] = na; nn[w + 1] = nb; nn[w + 2] = nc0;
+            if (nc != null) { nc[w] = ca; nc[w + 1] = cb; nc[w + 2] = cc; }
+            if (nu0 != null) { nu0.Add(u0a); nu0.Add(u0b); nu0.Add(u0c); }
+            if (nu1 != null) { nu1.Add(u1a); nu1.Add(u1b); nu1.Add(u1c); }
+            nt[w] = w; nt[w + 1] = w + 1; nt[w + 2] = w + 2;
+            w += 3;
+        }
+
+        for (int t = 0; t < triCount; t++)
+        {
+            int i0 = tris[t * 3], i1 = tris[t * 3 + 1], i2 = tris[t * 3 + 2];
+            Vector3 v0 = verts[i0], v1 = verts[i1], v2 = verts[i2];
+            Vector3 m01 = (v0 + v1) * 0.5f, m12 = (v1 + v2) * 0.5f, m20 = (v2 + v0) * 0.5f;
+            Vector3 n0 = hasN ? norms[i0] : Vector3.up, n1 = hasN ? norms[i1] : Vector3.up, n2 = hasN ? norms[i2] : Vector3.up;
+            Vector3 nm01 = (n0 + n1).normalized, nm12 = (n1 + n2).normalized, nm20 = (n2 + n0).normalized;
+            Color c0 = hasC ? cols[i0] : Color.white, c1 = hasC ? cols[i1] : Color.white, c2 = hasC ? cols[i2] : Color.white;
+            Color cm01 = Color.Lerp(c0, c1, 0.5f), cm12 = Color.Lerp(c1, c2, 0.5f), cm20 = Color.Lerp(c2, c0, 0.5f);
+            Vector4 a0 = hasU0 ? uv0[i0] : Vector4.zero, a1 = hasU0 ? uv0[i1] : Vector4.zero, a2 = hasU0 ? uv0[i2] : Vector4.zero;
+            Vector4 am01 = (a0 + a1) * 0.5f, am12 = (a1 + a2) * 0.5f, am20 = (a2 + a0) * 0.5f;
+            Vector4 b0 = hasU1 ? uv1[i0] : Vector4.zero, b1 = hasU1 ? uv1[i1] : Vector4.zero, b2 = hasU1 ? uv1[i2] : Vector4.zero;
+            Vector4 bm01 = (b0 + b1) * 0.5f, bm12 = (b1 + b2) * 0.5f, bm20 = (b2 + b0) * 0.5f;
+
+            EmitTri(v0, m01, m20, n0, nm01, nm20, c0, cm01, cm20, a0, am01, am20, b0, bm01, bm20);
+            EmitTri(m01, v1, m12, nm01, n1, nm12, cm01, c1, cm12, am01, a1, am12, bm01, b1, bm12);
+            EmitTri(m20, m12, v2, nm20, nm12, n2, cm20, cm12, c2, am20, am12, a2, bm20, bm12, b2);
+            EmitTri(m01, m12, m20, nm01, nm12, nm20, cm01, cm12, cm20, am01, am12, am20, bm01, bm12, bm20);
+        }
+
+        var mesh = new Mesh { name = src.name + "_LowPolySubdiv" };
+        mesh.vertices = nv;
+        mesh.normals = nn;
+        if (nc != null) mesh.colors = nc;
+        if (nu0 != null) mesh.SetUVs(0, nu0);
+        if (nu1 != null) mesh.SetUVs(1, nu1);
+        mesh.triangles = nt;
+        mesh.RecalculateBounds();
+        mf.sharedMesh = mesh;
+    }
+
     static long PackCell(int cx, int cz) => ((long)cx << 32) ^ (uint)cz;
 
     void RegisterSurface(MeshFilter mf, bool isRoad)
@@ -150,7 +224,7 @@ public sealed class Stage9ACraterTerrain
             WorkNorms = (norms != null && norms.Length == verts.Length) ? (Vector3[])norms.Clone() : new Vector3[verts.Length],
             OrigCols = (Color32[])cols.Clone(),
             WorkCols = (Color32[])cols.Clone(),
-            HasColors = hasCols,
+            HasColors = true,
             AllTris = tris
         };
 
@@ -263,14 +337,28 @@ public sealed class Stage9ACraterTerrain
                         Vector3 wpNew = new Vector3(wp0.x, wp0.y + deltaY, wp0.z);
                         ds.WorkVerts[vi] = ds.WorldToLocal.MultiplyPoint3x4(wpNew);
 
-                        if (ds.HasColors && scorch > 0.01f)
+                        // Full crater-bowl scorch (no double-lerp) across r <= 1.18 * radius
+                        float bowlScorch = 0f;
+                        for (int ci = 0; ci < count; ci++)
+                        {
+                            float cx0 = allCraters[ci].Pos.X.Raw / 65536f;
+                            float cz0 = allCraters[ci].Pos.Z.Raw / 65536f;
+                            float r0 = Mathf.Max(0.5f, allCraters[ci].Radius.Raw / 65536f);
+                            float d0 = Mathf.Sqrt((wp0.x - cx0) * (wp0.x - cx0) + (wp0.z - cz0) * (wp0.z - cz0));
+                            float t0 = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.15f, 1.18f, d0 / r0));
+                            if (t0 > bowlScorch) bowlScorch = t0;
+                        }
+                        float sc = Mathf.Clamp01(Mathf.Max(scorch, bowlScorch));
+                        if (sc > 0.01f)
                         {
                             bool underwater = wpNew.y < WaterLevelY + 0.05f;
                             Color baseC = ds.OrigCols[vi];
-                            Color tint = underwater
-                                ? new Color(baseC.r * 0.45f, baseC.g * 0.42f, baseC.b * 0.38f, baseC.a)
-                                : new Color(baseC.r * 0.24f, baseC.g * 0.20f, baseC.b * 0.17f, baseC.a);
-                            ds.WorkCols[vi] = Color.Lerp(baseC, tint, Mathf.Clamp(scorch * (ds.IsRoad ? 0.85f : 0.78f), 0f, 0.88f));
+                            float rgbFade = sc * (underwater ? 0.45f : 0.60f);
+                            float rMult = Mathf.Lerp(1f, 0.58f, rgbFade);
+                            float gMult = Mathf.Lerp(1f, 0.52f, rgbFade);
+                            float bMult = Mathf.Lerp(1f, 0.48f, rgbFade);
+                            float aVal = 1f - sc * (underwater ? 0.58f : 0.85f);
+                            ds.WorkCols[vi] = new Color(baseC.r * rMult, baseC.g * gMult, baseC.b * bMult, aVal);
                         }
 
                         touched = true;
@@ -304,6 +392,8 @@ public sealed class Stage9ACraterTerrain
                 ds.Mf.sharedMesh = ds.DynamicMesh;
             }
         }
+
+        UploadCraterShaderGlobals(allCraters, count);
 
         // Anti-floating re-grounding for trees, bushes, boulders
         float propCheckR = cr * 1.35f + 1.5f;
@@ -371,10 +461,36 @@ public sealed class Stage9ACraterTerrain
         }
         Shader.SetGlobalInt("_Stage8WaterDisturbCount", active);
         Shader.SetGlobalVectorArray("_Stage8WaterDisturb", waterShaderBuf);
+        Shader.SetGlobalFloat("_Stage9ACraterCount", (float)activeCraterCount);
+        Shader.SetGlobalVectorArray("_Stage9ACraters", craterShaderBuf);
+    }
+
+    readonly Vector4[] craterShaderBuf = new Vector4[32];
+    int activeCraterCount;
+
+    void UploadCraterShaderGlobals(SimCrater[] allCraters, int count)
+    {
+        int n = Mathf.Min(count, 32);
+        activeCraterCount = n;
+        int start = Mathf.Max(0, count - n);
+        for (int i = 0; i < n; i++)
+        {
+            var c = allCraters[start + i];
+            float wx = c.Pos.X.Raw / 65536f;
+            float wz = c.Pos.Z.Raw / 65536f;
+            float rad = Mathf.Max(0.5f, c.Radius.Raw / 65536f);
+            craterShaderBuf[i] = new Vector4(wx, wz, rad, 1.0f);
+        }
+        Shader.SetGlobalFloat("_Stage9ACraterCount", (float)n);
+        Shader.SetGlobalVectorArray("_Stage9ACraters", craterShaderBuf);
+        if (n > 0)
+            Debug.Log($"[Stage9A-Crater] Uploaded {n} craters; last=({craterShaderBuf[n - 1].x:F1},{craterShaderBuf[n - 1].y:F1},r={craterShaderBuf[n - 1].z:F1})");
     }
 
     public void ResetAll()
     {
+        activeCraterCount = 0;
+        Shader.SetGlobalFloat("_Stage9ACraterCount", 0f);
         for (int i = 0; i < surfaces.Count; i++)
         {
             var ds = surfaces[i];

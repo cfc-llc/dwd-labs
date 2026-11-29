@@ -492,8 +492,9 @@ public class Stage9AVfxController : MonoBehaviour
                 : (curr[i].Kind == ProjectileKind.TankShell ? 1.55f : (curr[i].Kind == ProjectileKind.SniperRound ? 1.05f : 1.48f));
             go.transform.position = new Vector3(x, gy + heightOff, z);
 
+            float vy = hasPrev ? (Stage9ARtsBootstrap.ToFloat(curr[i].PosY) - Stage9ARtsBootstrap.ToFloat(prev[i].PosY)) * 20f : -0.5f;
             Vector3 vel = curr[i].Kind == ProjectileKind.DroneBomb
-                ? new Vector3(Stage9ARtsBootstrap.ToFloat(curr[i].Vel.X), -12f, Stage9ARtsBootstrap.ToFloat(curr[i].Vel.Z))
+                ? new Vector3(Stage9ARtsBootstrap.ToFloat(curr[i].Vel.X), vy, Stage9ARtsBootstrap.ToFloat(curr[i].Vel.Z))
                 : new Vector3(Stage9ARtsBootstrap.ToFloat(curr[i].Vel.X), 0f, Stage9ARtsBootstrap.ToFloat(curr[i].Vel.Z));
             if (vel.sqrMagnitude > 0.01f)
                 go.transform.rotation = Quaternion.LookRotation(vel.normalized, Vector3.up);

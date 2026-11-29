@@ -177,7 +177,9 @@ Shader "Stage8F/Terrain"
 
             // 1. Dual Far/Near Monument Valley terracotta sand (color & multi-scale wind-ripple + quartz grain parity w/ Godot)
             float3 vtxSand = (dot(input.color0.rgb, 1.0) > 0.02) ? input.color0.rgb : _BaseColor.rgb;
+            float craterScorch = saturate((1.0 - input.color0.a) * 1.15);
             float3 baseSand = vtxSand * float3(1.02, 0.96, 0.92);
+            baseSand = lerp(baseSand, baseSand * float3(0.36, 0.31, 0.27), craterScorch);
             float soilMacro = PcgNoise2(xz * 0.014 + float2(4.2, -1.7));
             float soilMed = PcgNoise2(xz * 0.048 - float2(2.3, 6.1));
             float soilT = soilMacro * 0.65 + soilMed * 0.35;
@@ -453,6 +455,23 @@ Shader "Stage8F/Terrain"
             float sheenGrazingDamp = lerp(0.36, 1.0, smoothstep(0.08, 0.40, NdotV));
             float baseSpec = lerp(lerp(0.16, 0.22, localWet), 0.34 * sheenGrazingDamp, wetHalo * 0.65);
             half sandSpecScale = (half)(lerp(baseSpec, 0.58 * sheenGrazingDamp, pow(wetSheenRaw, 1.35)) * lerp(0.12, 1.0, skyAO * skyAO));
+
+            float pxScorch = 0.0;
+            if (_Stage9ACraterCount > 0.5)
+            {
+                float sootN = PcgNoise2(xz * 0.72) * 0.65 + PcgNoise2(xz * 1.95) * 0.35;
+                for (int ci = 0; ci < 32; ci++)
+                {
+                    if ((float)ci >= _Stage9ACraterCount) break;
+                    float4 c = _Stage9ACraters[ci];
+                    float d = length(xz - c.xy) / max(c.z, 0.5);
+                    float s = (1.0 - smoothstep(0.18, 1.18 + (sootN - 0.5) * 0.28, d)) * c.w;
+                    pxScorch = max(pxScorch, s);
+                }
+            }
+            float totalScorch = max(pxScorch, craterScorch * 0.75);
+            col = lerp(col, col * float3(0.22, 0.19, 0.17), totalScorch * 0.85);
+            finalRough = lerp(finalRough, 0.96, totalScorch * 0.7);
 
             return half4(Stage8EvaluateLitPBR(
                 posWS, litNormal, viewDir, shadowCoord, screenUV,

@@ -47,6 +47,8 @@ float _Stage8ShadowSoftness;
 float _Stage8ShadowTaps;
 float4 _Stage8RainLightPos[6];
 float4 _Stage8RainLightCol[6];
+float _Stage9ACraterCount;
+float4 _Stage9ACraters[32];
 
 void Stage8EvalRainLocalLights(float3 posWS, float3 viewDirWS, out float3 addCol, out float alphaBoost)
 {

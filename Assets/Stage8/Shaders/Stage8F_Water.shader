@@ -89,6 +89,7 @@ Shader "Stage8F/Water"
                 float3 posWS : TEXCOORD0;
                 float3 normalWS : TEXCOORD1;
                 float4 maskB : TEXCOORD2;
+                float2 wakeInfo : TEXCOORD3; // (energy, dispY)
                 UNITY_VERTEX_INPUT_INSTANCE_ID
                 UNITY_VERTEX_OUTPUT_STEREO
             };
@@ -166,12 +167,14 @@ Shader "Stage8F/Water"
 
                 float distY; float2 distG; float distE;
                 EvalWaterDisturbance(wp.xz, distY, distG, distE);
-                wp.y += distY * smoothstep(0.0, 0.25, rimFactor + 0.15);
+                float wakeY = distY * 1.05 * smoothstep(0.0, 0.20, rimFactor + 0.15);
+                wp.y += wakeY;
 
                 o.posWS = wp;
                 o.normalWS = TransformObjectToWorldNormal(input.normalOS);
                 o.positionCS = TransformWorldToHClip(wp);
                 o.maskB = input.uv1;
+                o.wakeInfo = float2(distE, wakeY);
                 return o;
             }
 
@@ -224,16 +227,17 @@ Shader "Stage8F/Water"
                     rainGrad = (g1 + g2) * (2.25 * rEff * rFade);
                 }
 
-                float wakeDispY; float2 wakeGrad; float wakeEnergy;
-                EvalWaterDisturbance(posWS.xz, wakeDispY, wakeGrad, wakeEnergy);
-                float wakeFac = saturate(wakeEnergy * 1.15);
+                // Pure faceted low-poly ripples: NO per-pixel smooth rings; rely 100% on displaced triangle flatN
+                float wakeEnergy = input.wakeInfo.x;
+                float wakeDispY = input.wakeInfo.y;
+                float wakeFac = saturate(wakeEnergy * 1.45);
 
                 float3 rawCross = cross(ddx(posWS), ddy(posWS));
                 float3 flatN = dot(rawCross, rawCross) > 1e-10 ? normalize(rawCross) : float3(0.0, 1.0, 0.0);
                 if (flatN.y < 0.0) flatN = -flatN;
-                float facetMix = lerp(lerp(0.28, 0.16, rEff), 0.72, wakeFac);
+                float facetMix = lerp(lerp(0.28, 0.16, rEff), 0.98, wakeFac);
                 float3 smoothGeoN = SafeNormalize(lerp(float3(0.0, 1.0, 0.0), flatN, facetMix));
-                float3 wn = SafeNormalize(smoothGeoN + float3(-(capGrad.x + rainGrad.x + wakeGrad.x * 1.4), 0.0, -(capGrad.y + rainGrad.y + wakeGrad.y * 1.4)));
+                float3 wn = SafeNormalize(smoothGeoN + float3(-(capGrad.x * (1.0 - wakeFac * 0.85) + rainGrad.x), 0.0, -(capGrad.y * (1.0 - wakeFac * 0.85) + rainGrad.y)));
 
                 // Snell refraction into clear desert oasis water (zero shoreline offset at depth=0)
                 float2 refrUV = clamp(screenUV + wn.xz * 0.022 * clamp(waterDepth, 0.0, 2.0) * smoothstep(0.0, 0.14, waterDepth), 0.002, 0.998);
@@ -289,8 +293,9 @@ Shader "Stage8F/Water"
                 float ripTilt = dot(rainGrad, normalize(viewDir.xz + float2(1e-4, 0.0)));
                 float ripEnergy = length(rainGrad);
                 reflCol *= (1.0 + clamp(ripTilt * 0.95, -0.32, 0.50));
-                float wakeFoam = smoothstep(0.65, 1.65, wakeEnergy) * (0.45 + 0.55 * saturate(wakeDispY * 4.5 + 0.4));
-                float3 ripCrestGlint = skyAmb * clamp(ripEnergy * 0.48, 0.0, 0.26) * shoreFeather + float3(0.82, 0.88, 0.92) * (wakeFoam * 0.16);
+                float facetSlope = 1.0 - saturate(flatN.y);
+                float wakeFoam = smoothstep(0.025, 0.14, facetSlope) * smoothstep(0.05, 0.35, wakeFac);
+                float3 ripCrestGlint = skyAmb * clamp(ripEnergy * 0.48, 0.0, 0.26) * shoreFeather + float3(0.84, 0.90, 0.94) * (wakeFoam * 0.18);
 
                 float reflW = fresnel * lerp(0.35, 1.0, shoreFeather);
                 float rainReflW = clamp(fresnel * 1.55 + 0.14, 0.18, 0.92) * lerp(0.45, 1.0, shoreFeather);
