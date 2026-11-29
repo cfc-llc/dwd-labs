@@ -429,7 +429,7 @@ public class Stage8Controller : MonoBehaviour
         if (urp != null)
         {
             urp.msaaSampleCount = qualityIndex >= 2 ? 4 : (qualityIndex == 1 ? 2 : 1);
-            urp.shadowDistance = qualityIndex >= 2 ? 1100f : (qualityIndex == 1 ? 820f : 520f);
+            urp.shadowDistance = qualityIndex >= 2 ? 360f : (qualityIndex == 1 ? 280f : 200f);
             urp.renderScale = 1.0f;
         }
         ApplyState(currentState, forceProbeUpdate: false);
@@ -466,8 +466,8 @@ public class Stage8Controller : MonoBehaviour
             sunLight.transform.rotation = Quaternion.LookRotation(-sunDir, Vector3.up);
             sunLight.color = sunCol;
             sunLight.intensity = sunEnergy;
-            sunLight.shadowBias = 0.035f;
-            sunLight.shadowNormalBias = 0.28f;
+            sunLight.shadowBias = 0.015f;
+            sunLight.shadowNormalBias = 0.06f;
             sunLight.shadowStrength = isRain ? 0.78f : (isAurora ? 0.16f : 0.90f);
         }
 

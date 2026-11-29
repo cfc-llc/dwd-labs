@@ -38,6 +38,7 @@ public class Stage9AInfantrySquads : MonoBehaviour
     public Material opticsMat;
     public Material coverRockMat;
     public Material unlitFxMaterial;
+    public Material groundMarkMaterial;
     public Material emotoBodyMat;
     public Material emotoFrameMat;
     public Material emotoTireMat;
@@ -100,18 +101,36 @@ public class Stage9AInfantrySquads : MonoBehaviour
         public float DeathTime;
         public bool DeathDone;
         public string CurrentAnim = "";
+        public Vector3 ChosenStancePos;
         public string ChosenStance = "Fire_Prone";
         public Vector3 ProneNormal = Vector3.up;
+        public Vector3 DeathNormal = Vector3.up;
+        public float DeathY;
         public float LastEvalAimYaw = 9999f;
         public float LastEvalTime = -10f;
         public string LastEvalReason = "";
         public float LastSlopeDeg;
         public bool LastProneLos;
         public bool LastKneelLos;
+        public bool HasPrevFootPos;
+        public Vector2 PrevFootXZ;
+        public float FootstepDist;
+        public bool NextFootRight;
+        public Transform ContactShadow;
+        public MeshRenderer ContactShadowRenderer;
         internal LodMixer Lod0;
         internal LodMixer Lod1;
         internal Stage9AProceduralRider.SoldierRigBindings BindingsLod0;
         internal Stage9AProceduralRider.SoldierRigBindings BindingsLod1;
+    }
+
+    public sealed class WheelEntry
+    {
+        public Transform WheelTf;
+        public Quaternion BaseLocalRot;
+        public Vector3 AxleLocal;
+        public MeshRenderer BlurRenderer;
+        public Material BlurMat;
     }
 
     public sealed class BikeVisual
@@ -120,6 +139,11 @@ public class Stage9AInfantrySquads : MonoBehaviour
         public GameObject Root;
         public Vector3 GroundPos;
         public float LastWheelDist;
+        public float MarkWheelDist;
+        public int MarkWheelSeq;
+        public float DustCooldown;
+        public Transform ContactShadow;
+        public readonly List<WheelEntry> Wheels = new List<WheelEntry>(4);
         public Stage9AProceduralRider.VehicleRideSockets Sockets;
     }
 
@@ -129,6 +153,33 @@ public class Stage9AInfantrySquads : MonoBehaviour
     readonly List<GameObject> coverBoulders = new List<GameObject>();
     readonly Dictionary<Mesh, Mesh> restPosMeshCache = new Dictionary<Mesh, Mesh>();
     Transform bouldersContainer;
+    Stage9AGroundMarks groundMarks;
+    Stage9AVfxController vfxController;
+    Material runtimeMarkMat;
+    Mesh soldierContactShadowMesh;
+    Mesh bikeContactShadowMesh;
+    Mesh wheelSpinBlurMesh;
+
+    public void SetPresentationHooks(Stage9AGroundMarks marks, Stage9AVfxController vfx)
+    {
+        groundMarks = marks;
+        vfxController = vfx;
+    }
+
+    Material GetGroundMarkMat()
+    {
+        if (groundMarkMaterial != null) return groundMarkMaterial;
+        if (runtimeMarkMat == null)
+        {
+            Shader sh = Shader.Find("Universal Render Pipeline/Particles/Unlit") ?? Shader.Find("Sprites/Default");
+            runtimeMarkMat = new Material(sh) { name = "Mat_Stage9A_ContactFallback" };
+            if (runtimeMarkMat.HasProperty("_Surface")) runtimeMarkMat.SetFloat("_Surface", 1f);
+            if (runtimeMarkMat.HasProperty("_Cull")) runtimeMarkMat.SetFloat("_Cull", 0f);
+            if (runtimeMarkMat.HasProperty("_ZWrite")) runtimeMarkMat.SetInt("_ZWrite", 0);
+            runtimeMarkMat.renderQueue = 3000;
+        }
+        return runtimeMarkMat;
+    }
 
     public void Clear()
     {
@@ -338,8 +389,111 @@ public class Stage9AInfantrySquads : MonoBehaviour
             BindingsLod1 = bind1,
         };
         soldiers.Add(sv);
+
+        if (soldierContactShadowMesh == null)
+        {
+            soldierContactShadowMesh = Stage9AGroundMarks.CreateContactShadowMesh(
+                "SoldierContactAO",
+                new Stage9AGroundMarks.ShadowRectSpec(0f, 0f, 0.20f, 0.18f, 0.48f, 0.44f, 0.52f));
+        }
+        var csGo = new GameObject("ContactAO");
+        csGo.transform.SetParent(root.transform, false);
+        csGo.transform.localPosition = new Vector3(0f, 0.028f, 0f);
+        var csMf = csGo.AddComponent<MeshFilter>();
+        csMf.sharedMesh = soldierContactShadowMesh;
+        var csMr = csGo.AddComponent<MeshRenderer>();
+        csMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        csMr.receiveShadows = false;
+        csMr.sharedMaterial = GetGroundMarkMat();
+        sv.ContactShadow = csGo.transform;
+        sv.ContactShadowRenderer = csMr;
+
         ApplyPoseToMixers(sv, "Idle", sv.LoopTime);
         return sv;
+    }
+
+    static Mesh CreateSpinBlurDiscMesh()
+    {
+        const int segs = 24;
+        const float innerR = 0.080f;
+        const float outerR = 0.258f;
+        var verts = new List<Vector3>(segs * 4 * 2);
+        var norms = new List<Vector3>(segs * 4 * 2);
+        var cols = new List<Color32>(segs * 4 * 2);
+        var tris = new List<int>(segs * 6 * 2);
+
+        float[] sideXs = { -0.024f, 0.024f };
+        for (int sIdx = 0; sIdx < sideXs.Length; sIdx++)
+        {
+            float sx = sideXs[sIdx];
+            Vector3 nx = new Vector3(sx < 0f ? -1f : 1f, 0f, 0f);
+            for (int i = 0; i < segs; i++)
+            {
+                float a0 = i * Mathf.PI * 2f / segs;
+                float a1 = (i + 1) * Mathf.PI * 2f / segs;
+                // 6 rotational spoke streaks around wheel
+                float streak = 0.5f + 0.5f * Mathf.Cos(i * (6f * Mathf.PI * 2f / segs));
+                float aIn = Mathf.Lerp(0.18f, 0.85f, streak);
+                float aOut = Mathf.Lerp(0.08f, 0.45f, streak);
+                Color32 cIn = new Color(0.065f, 0.068f, 0.074f, aIn);
+                Color32 cOut = new Color(0.045f, 0.048f, 0.052f, aOut);
+
+                int b = verts.Count;
+                verts.Add(new Vector3(sx, Mathf.Sin(a0) * innerR, Mathf.Cos(a0) * innerR)); cols.Add(cIn);
+                verts.Add(new Vector3(sx, Mathf.Sin(a0) * outerR, Mathf.Cos(a0) * outerR)); cols.Add(cOut);
+                verts.Add(new Vector3(sx, Mathf.Sin(a1) * outerR, Mathf.Cos(a1) * outerR)); cols.Add(cOut);
+                verts.Add(new Vector3(sx, Mathf.Sin(a1) * innerR, Mathf.Cos(a1) * innerR)); cols.Add(cIn);
+                for (int k = 0; k < 4; k++) norms.Add(nx);
+                tris.AddRange(new[] { b + 0, b + 1, b + 2, b + 0, b + 2, b + 3 });
+            }
+        }
+        var m = new Mesh { name = "EMoto_SpinBlurDisc" };
+        m.SetVertices(verts);
+        m.SetNormals(norms);
+        m.SetColors(cols);
+        m.SetTriangles(tris, 0, true);
+        return m;
+    }
+
+    void BindBikeWheels(GameObject lodGo, Transform rootTf, List<WheelEntry> wheels)
+    {
+        if (lodGo == null) return;
+        if (wheelSpinBlurMesh == null) wheelSpinBlurMesh = CreateSpinBlurDiscMesh();
+
+        var allTfs = lodGo.GetComponentsInChildren<Transform>(true);
+        for (int i = 0; i < allTfs.Length; i++)
+        {
+            var t = allTfs[i];
+            if (!t.name.Contains("Wheel_Front") && !t.name.Contains("Wheel_Rear")) continue;
+
+            Vector3 axleLocal = t.InverseTransformDirection(rootTf.right).normalized;
+            if (axleLocal.sqrMagnitude < 1e-4f) axleLocal = Vector3.right;
+
+            var blurGo = new GameObject("SpinBlur");
+            blurGo.transform.SetParent(t, false);
+            blurGo.transform.localPosition = Vector3.zero;
+            blurGo.transform.localRotation = Quaternion.FromToRotation(Vector3.right, axleLocal);
+            blurGo.layer = Stage8Layers.Solid;
+            var bmf = blurGo.AddComponent<MeshFilter>();
+            bmf.sharedMesh = wheelSpinBlurMesh;
+            var bmr = blurGo.AddComponent<MeshRenderer>();
+            bmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            bmr.receiveShadows = false;
+            var bmat = new Material(GetGroundMarkMat()) { name = "Mat_EMoto_SpinBlur" };
+            bmat.color = new Color(1f, 1f, 1f, 0f);
+            if (bmat.HasProperty("_BaseColor")) bmat.SetColor("_BaseColor", new Color(1f, 1f, 1f, 0f));
+            bmr.sharedMaterial = bmat;
+            bmr.enabled = false;
+
+            wheels.Add(new WheelEntry
+            {
+                WheelTf = t,
+                BaseLocalRot = t.localRotation,
+                AxleLocal = axleLocal,
+                BlurRenderer = bmr,
+                BlurMat = bmat,
+            });
+        }
     }
 
     public BikeVisual CreateBikeVisual(int bikeId, Transform parent)
@@ -354,9 +508,11 @@ public class Stage9AInfantrySquads : MonoBehaviour
         visualYaw.transform.SetParent(root.transform, false);
         visualYaw.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
 
+        var wheels = new List<WheelEntry>(4);
         GameObject lod0 = Instantiate(emotoLod0Prefab, visualYaw.transform, false);
         lod0.name = "LOD0";
         ApplyEMotoMaterials(lod0);
+        BindBikeWheels(lod0, root.transform, wheels);
         var lodGroup = root.AddComponent<LODGroup>();
         var r0 = lod0.GetComponentsInChildren<Renderer>(true);
         if (emotoLod1Prefab != null)
@@ -364,6 +520,7 @@ public class Stage9AInfantrySquads : MonoBehaviour
             GameObject lod1 = Instantiate(emotoLod1Prefab, visualYaw.transform, false);
             lod1.name = "LOD1";
             ApplyEMotoMaterials(lod1);
+            BindBikeWheels(lod1, root.transform, wheels);
             var r1 = lod1.GetComponentsInChildren<Renderer>(true);
             lodGroup.SetLODs(new[] { new LOD(0.06f, r0), new LOD(0.004f, r1) });
         }
@@ -372,6 +529,24 @@ public class Stage9AInfantrySquads : MonoBehaviour
             lodGroup.SetLODs(new[] { new LOD(0.004f, r0) });
         }
         lodGroup.RecalculateBounds();
+
+        if (bikeContactShadowMesh == null)
+        {
+            bikeContactShadowMesh = Stage9AGroundMarks.CreateContactShadowMesh(
+                "BikeContactAO",
+                new Stage9AGroundMarks.ShadowRectSpec(0f, 0.01f, 0.10f, 0.62f, 0.28f, 0.92f, 0.44f),
+                new Stage9AGroundMarks.ShadowRectSpec(0f,  0.68f, 0.08f, 0.20f, 0.22f, 0.36f, 0.56f),
+                new Stage9AGroundMarks.ShadowRectSpec(0f, -0.66f, 0.09f, 0.22f, 0.24f, 0.38f, 0.56f));
+        }
+        var baoGo = new GameObject("ContactAO");
+        baoGo.transform.SetParent(root.transform, false);
+        baoGo.transform.localPosition = new Vector3(0f, 0.026f, 0f);
+        var baoMf = baoGo.AddComponent<MeshFilter>();
+        baoMf.sharedMesh = bikeContactShadowMesh;
+        var baoMr = baoGo.AddComponent<MeshRenderer>();
+        baoMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        baoMr.receiveShadows = false;
+        baoMr.sharedMaterial = GetGroundMarkMat();
 
         Transform MakeSocket(string n, Vector3 lp)
         {
@@ -389,13 +564,14 @@ public class Stage9AInfantrySquads : MonoBehaviour
             PegL = MakeSocket("PegL", new Vector3(-0.21f, 0.34f, -0.05f)),
             PegR = MakeSocket("PegR", new Vector3(0.21f, 0.34f, -0.05f)),
         };
-        var bv = new BikeVisual { BikeId = bikeId, Root = root, Sockets = sockets };
+        var bv = new BikeVisual { BikeId = bikeId, Root = root, Sockets = sockets, ContactShadow = baoGo.transform };
+        bv.Wheels.AddRange(wheels);
         bikes.Add(bv);
         bikeById[bikeId] = bv;
         return bv;
     }
 
-    public void UpdateBikeVisual(BikeVisual bv, in BikeSnapshot prev, in BikeSnapshot curr, float alpha)
+    public void UpdateBikeVisual(BikeVisual bv, in BikeSnapshot prev, in BikeSnapshot curr, float alpha, float frameDt = 0f)
     {
         if (bv == null || bv.Root == null) return;
         float x = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.Pos.X), Stage9ARtsBootstrap.ToFloat(curr.Pos.X), alpha);
@@ -403,13 +579,67 @@ public class Stage9AInfantrySquads : MonoBehaviour
         float yawRad = Mathf.LerpAngle(Stage9ARtsBootstrap.ToFloat(prev.Yaw) * Mathf.Rad2Deg, Stage9ARtsBootstrap.ToFloat(curr.Yaw) * Mathf.Rad2Deg, alpha) * Mathf.Deg2Rad;
         Vector3 fwd = new Vector3(Mathf.Cos(yawRad), 0f, Mathf.Sin(yawRad));
         if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
-        float gy = Stage9ARtsBootstrap.SampleTerrainY(x, z);
+        else fwd.Normalize();
+        Vector3 right = Vector3.Cross(Vector3.up, fwd).normalized;
+
+        float fx = x + fwd.x * (0.68f * infantryScale), fz = z + fwd.z * (0.68f * infantryScale);
+        float rx = x - fwd.x * (0.66f * infantryScale), rz = z - fwd.z * (0.66f * infantryScale);
+        Stage9ARtsBootstrap.SampleGroundSurface(fx, fz, out float yF, out _, out _);
+        Stage9ARtsBootstrap.SampleGroundSurface(rx, rz, out float yR, out _, out bool rearRoad);
+        Stage9ARtsBootstrap.SampleGroundSurface(x, z, out float yC, out _, out bool centerRoad);
+
+        float avgY = Mathf.Max(yC, (yF + yR) * 0.5f) - ((centerRoad || rearRoad) ? 0.004f : 0.020f);
+        Vector3 slopeFwd = new Vector3(fx - rx, yF - yR, fz - rz);
+        if (slopeFwd.sqrMagnitude < 1e-4f) slopeFwd = fwd;
+        else slopeFwd.Normalize();
+
         float leanDeg = curr.RiderUnitId < 0 ? 7f : 0f;
         bv.Root.transform.SetPositionAndRotation(
-            new Vector3(x, gy, z),
-            Quaternion.LookRotation(fwd, Vector3.up) * Quaternion.Euler(0f, 0f, leanDeg));
+            new Vector3(x, avgY, z),
+            Quaternion.LookRotation(slopeFwd, Vector3.up) * Quaternion.Euler(0f, 0f, leanDeg));
         bv.GroundPos = bv.Root.transform.position;
-        bv.LastWheelDist = Mathf.Lerp(Stage9ARtsBootstrap.ToFloat(prev.WheelDist), Stage9ARtsBootstrap.ToFloat(curr.WheelDist), alpha);
+
+        float wdPrev = Stage9ARtsBootstrap.ToFloat(prev.WheelDist);
+        float wdCurr = Stage9ARtsBootstrap.ToFloat(curr.WheelDist);
+        float wheelDist = Mathf.Lerp(wdPrev, wdCurr, alpha);
+        float bikeSpeed = Mathf.Abs(wdCurr - wdPrev) / 0.05f;
+        float angleDeg = (wheelDist / (0.33f * infantryScale)) * Mathf.Rad2Deg;
+        float blurAlpha = Mathf.SmoothStep(2.2f, 10.5f, bikeSpeed) * 0.30f;
+
+        for (int i = 0; i < bv.Wheels.Count; i++)
+        {
+            var w = bv.Wheels[i];
+            if (w.WheelTf != null)
+                w.WheelTf.localRotation = w.BaseLocalRot * Quaternion.AngleAxis(angleDeg, w.AxleLocal);
+            if (w.BlurRenderer != null && w.BlurMat != null)
+            {
+                bool showBlur = blurAlpha > 0.015f;
+                w.BlurRenderer.enabled = showBlur;
+                if (showBlur)
+                {
+                    var c = new Color(1f, 1f, 1f, blurAlpha);
+                    w.BlurMat.color = c;
+                    if (w.BlurMat.HasProperty("_BaseColor")) w.BlurMat.SetColor("_BaseColor", c);
+                }
+            }
+        }
+
+        if (frameDt > 0f)
+        {
+            if (wheelDist - bv.MarkWheelDist >= 0.58f)
+            {
+                bv.MarkWheelDist = wheelDist;
+                bv.MarkWheelSeq++;
+                groundMarks?.EmitBikeTireMark(new Vector3(rx, yR, rz), fwd, right, bv.MarkWheelSeq, Stage9ARtsBootstrap.SampleGroundSurface);
+            }
+            bv.DustCooldown -= frameDt;
+            if (!rearRoad && bikeSpeed > 2.5f && bv.DustCooldown <= 0f && vfxController != null)
+            {
+                bv.DustCooldown = 0.24f;
+                vfxController.SpawnTrackDust(new Vector3(rx, yR + 0.14f, rz));
+            }
+        }
+        bv.LastWheelDist = wheelDist;
     }
 
     void ApplyEMotoMaterials(GameObject go)
@@ -487,11 +717,15 @@ public class Stage9AInfantrySquads : MonoBehaviour
         float hullRad = Mathf.LerpAngle(Stage9ARtsBootstrap.ToFloat(prev.HullAngle) * Mathf.Rad2Deg, Stage9ARtsBootstrap.ToFloat(curr.HullAngle) * Mathf.Rad2Deg, alpha) * Mathf.Deg2Rad;
         Vector3 facingFwd = new Vector3(Mathf.Cos(hullRad), 0f, Mathf.Sin(hullRad));
         if (facingFwd.sqrMagnitude < 1e-4f) facingFwd = Vector3.forward;
-        Quaternion facingRot = Quaternion.LookRotation(facingFwd, Vector3.up) * Quaternion.Euler(0f, modelYawOffsetDeg, 0f);
-        float gy = Stage9ARtsBootstrap.SampleTerrainY(x, z);
+        Vector3 facingRotFwd = facingFwd;
+        if (facingRotFwd.sqrMagnitude < 1e-4f) facingRotFwd = Vector3.forward;
+        Quaternion facingRot = Quaternion.LookRotation(facingRotFwd, Vector3.up) * Quaternion.Euler(0f, modelYawOffsetDeg, 0f);
+        Stage9ARtsBootstrap.SampleGroundSurface(x, z, out float rawGy, out _, out bool isRoad);
+        float gy = rawGy - (isRoad ? 0.002f : 0.015f);
 
         sv.Root.transform.position = new Vector3(x, gy, z);
         sv.GroundPos = sv.Root.transform.position;
+        Vector2 currXZ = new Vector2(x, z);
 
         float dx = Stage9ARtsBootstrap.ToFloat(curr.Pos.X - prev.Pos.X);
         float dz = Stage9ARtsBootstrap.ToFloat(curr.Pos.Z - prev.Pos.Z);
@@ -501,6 +735,7 @@ public class Stage9AInfantrySquads : MonoBehaviour
         bool alive = curr.Alive != 0;
         if (!alive)
         {
+            sv.HasPrevFootPos = false;
             if (sv.WasMounted)
             {
                 sv.WasMounted = false;
@@ -515,11 +750,25 @@ public class Stage9AInfantrySquads : MonoBehaviour
                 sv.DeathDone = false;
                 if (sv.SelectionRing != null) sv.SelectionRing.enabled = false;
                 if (sv.PickCollider != null) sv.PickCollider.enabled = false;
+                SampleFootprintPlane(currXZ, facingFwd, out float dY, out Vector3 dNorm, out _, out _);
+                sv.DeathNormal = dNorm;
+                sv.DeathY = dY + 0.012f;
             }
             if (!sv.DeathDone)
                 sv.DeathTime += Mathf.Max(0f, frameDt);
 
-            sv.Root.transform.rotation = facingRot;
+            Vector3 fwdProj = Vector3.ProjectOnPlane(facingFwd, sv.DeathNormal);
+            if (fwdProj.sqrMagnitude < 1e-4f) fwdProj = facingFwd;
+            sv.Root.transform.SetPositionAndRotation(
+                new Vector3(x, sv.DeathY, z),
+                Quaternion.LookRotation(fwdProj.normalized, sv.DeathNormal) * Quaternion.Euler(0f, modelYawOffsetDeg, 0f));
+            sv.GroundPos = sv.Root.transform.position;
+            if (sv.ContactShadowRenderer != null && sv.ContactShadow != null)
+            {
+                sv.ContactShadowRenderer.enabled = true;
+                sv.ContactShadow.localPosition = new Vector3(-0.18f, 0.032f, 0.45f);
+                sv.ContactShadow.localScale = new Vector3(1.65f, 1f, 2.25f);
+            }
             float dLen = GetClipLength(sv.Lod0, "Death");
             if (sv.DeathTime >= dLen - 0.02f)
             {
@@ -532,9 +781,11 @@ public class Stage9AInfantrySquads : MonoBehaviour
 
         if (curr.MountedBikeId >= 0 && bikeById.TryGetValue(curr.MountedBikeId, out BikeVisual bv))
         {
+            sv.HasPrevFootPos = false;
             sv.WasMounted = true;
             sv.WasFiring = false;
             sv.ShotPlaying = false;
+            if (sv.ContactShadowRenderer != null) sv.ContactShadowRenderer.enabled = false;
             sv.Root.transform.SetPositionAndRotation(
                 bv.Root.transform.position,
                 bv.Root.transform.rotation * Quaternion.Euler(0f, modelYawOffsetDeg, 0f));
@@ -560,6 +811,37 @@ public class Stage9AInfantrySquads : MonoBehaviour
             sv.WasFiring = false;
             sv.ShotPlaying = false;
             sv.Root.transform.rotation = facingRot;
+            if (sv.ContactShadowRenderer != null && sv.ContactShadow != null)
+            {
+                sv.ContactShadowRenderer.enabled = true;
+                sv.ContactShadow.localPosition = new Vector3(0f, 0.028f, 0f);
+                sv.ContactShadow.localScale = Vector3.one;
+            }
+            if (frameDt > 0f)
+            {
+                if (!sv.HasPrevFootPos)
+                {
+                    sv.PrevFootXZ = currXZ;
+                    sv.HasPrevFootPos = true;
+                }
+                else
+                {
+                    float dFoot = Vector2.Distance(currXZ, sv.PrevFootXZ);
+                    sv.PrevFootXZ = currXZ;
+                    if (dFoot < 2.5f)
+                    {
+                        sv.FootstepDist += dFoot;
+                        if (sv.FootstepDist >= 0.85f)
+                        {
+                            sv.FootstepDist = Mathf.Min(sv.FootstepDist - 0.85f, 0.5f);
+                            sv.NextFootRight = !sv.NextFootRight;
+                            Vector3 facingRight = Vector3.Cross(Vector3.up, facingFwd).normalized;
+                            Vector3 footPos = new Vector3(x, rawGy, z) + facingRight * (sv.NextFootRight ? 0.14f : -0.14f);
+                            groundMarks?.EmitBootPrint(footPos, facingFwd, facingRight, sv.NextFootRight, Stage9ARtsBootstrap.SampleGroundSurface);
+                        }
+                    }
+                }
+            }
             float runRate = Mathf.Clamp(speed / 4.8f, 0.75f, 1.45f);
             sv.LoopTime += Mathf.Max(0f, frameDt) * runRate;
             float rLen = GetClipLength(sv.Lod0, "Run");
@@ -567,6 +849,8 @@ public class Stage9AInfantrySquads : MonoBehaviour
             ApplyPoseToMixers(sv, "Run", sv.LoopTime);
             return;
         }
+        sv.PrevFootXZ = currXZ;
+        sv.HasPrevFootPos = true;
 
         if (curr.IsFiring != 0)
         {
@@ -613,6 +897,20 @@ public class Stage9AInfantrySquads : MonoBehaviour
             }
 
             sv.WasFiring = true;
+            if (sv.ContactShadowRenderer != null && sv.ContactShadow != null)
+            {
+                sv.ContactShadowRenderer.enabled = true;
+                if (animName == "Fire_Prone")
+                {
+                    sv.ContactShadow.localPosition = new Vector3(0f, 0.028f, 0.20f);
+                    sv.ContactShadow.localScale = new Vector3(1.15f, 1f, 2.0f);
+                }
+                else
+                {
+                    sv.ContactShadow.localPosition = new Vector3(0f, 0.028f, 0f);
+                    sv.ContactShadow.localScale = Vector3.one;
+                }
+            }
             float animTime = 0f;
             if (sv.ShotPlaying)
             {
@@ -636,6 +934,12 @@ public class Stage9AInfantrySquads : MonoBehaviour
         // Idle
         sv.WasFiring = false;
         sv.ShotPlaying = false;
+        if (sv.ContactShadowRenderer != null && sv.ContactShadow != null)
+        {
+            sv.ContactShadowRenderer.enabled = true;
+            sv.ContactShadow.localPosition = new Vector3(0f, 0.028f, 0f);
+            sv.ContactShadow.localScale = Vector3.one;
+        }
         sv.Root.transform.rotation = facingRot;
         sv.LoopTime += Mathf.Max(0f, frameDt);
         float iLen = GetClipLength(sv.Lod0, "Idle");

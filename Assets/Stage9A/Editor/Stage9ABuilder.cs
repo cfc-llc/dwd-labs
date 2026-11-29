@@ -146,6 +146,8 @@ public static class Stage9ABuilder
         bootstrap.opticsMaterial = opticsMat;
         bootstrap.boreBlackMaterial = boreBlackMat;
         bootstrap.unlitFxMaterial = unlitFxMat;
+        Material groundMarkMat = CreateOrUpdateGroundMarkMat("Assets/Stage9A/Materials/Mat_Stage9A_GroundMark.mat");
+        bootstrap.groundMarkMaterial = groundMarkMat;
 
         bootstrap.stage8Controller = s8Ctrl;
         bootstrap.cameraController = camCtrl;
@@ -228,6 +230,7 @@ public static class Stage9ABuilder
         infSquads.opticsMat = infOpticsMat;
         infSquads.coverRockMat = rockMat;
         infSquads.unlitFxMaterial = unlitFxMat;
+        infSquads.groundMarkMaterial = groundMarkMat;
 
         var infClips = LoadClips("Assets/Stage9A/Assets/Infantry_V3.fbx");
         infSquads.infIdleClip = FindClip(infClips, "Idle");
@@ -531,6 +534,35 @@ public static class Stage9ABuilder
         mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
         mat.renderQueue = 3000;
         mat.SetColor("_BaseColor", Color.white);
+        mat.color = Color.white;
+        EditorUtility.SetDirty(mat);
+        return mat;
+    }
+
+    static Material CreateOrUpdateGroundMarkMat(string path)
+    {
+        var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
+        Shader sh = Shader.Find("Universal Render Pipeline/Particles/Unlit") ?? Shader.Find("Sprites/Default");
+        if (mat == null)
+        {
+            mat = new Material(sh);
+            AssetDatabase.CreateAsset(mat, path);
+        }
+        else if (mat.shader != sh)
+        {
+            mat.shader = sh;
+        }
+        if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+        if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 0f);
+        if (mat.HasProperty("_ColorMode")) mat.SetFloat("_ColorMode", 0f);
+        if (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+        if (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+        if (mat.HasProperty("_ZWrite")) mat.SetInt("_ZWrite", 0);
+        if (mat.HasProperty("_Cull")) mat.SetFloat("_Cull", 0f);
+        mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+        mat.DisableKeyword("_ALPHATEST_ON");
+        mat.renderQueue = 3000;
+        if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", Color.white);
         mat.color = Color.white;
         EditorUtility.SetDirty(mat);
         return mat;

@@ -826,8 +826,7 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         sb.AppendLine("  ],");
         sb.AppendLine($"  \"sniper_prone_count\": {proneCnt},");
         sb.AppendLine($"  \"sniper_kneel_count\": {kneelCnt},");
-        sb.AppendLine($"  \"combined_sim_hash\": \"{combatHash:X16}\"");
-        sb.AppendLine("}");
+        sb.AppendLine($"  \"combined_sim_hash\": \"{combatHash:X16}\",");
 
         // 6) Rain shadows shot: Blue tanks, soldiers, and parked E-Motos under Rain preset
         bootstrap.InitializeFromGridAndUnits(grid, tape, includeInfantry: true);
@@ -847,6 +846,80 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
         yield return new WaitForEndOfFrame();
         CaptureScreenPng(Path.Combine(outDir, "unity_rain_shadows.png"));
         bootstrap.stage8Controller?.SetState("noon");
+
+        // 7) Close-up of dead Rifleman + dead Sniper (flat weapons on ground, natural bent legs, slope-hugging)
+        int dRifleId = -1, dSniperId = -1;
+        var killerIds = new List<int>();
+        bootstrap.InitializeCustomMatch(grid, tape.Seed, w =>
+        {
+            dRifleId = w.SpawnUnit(UnitKind.Rifleman, Team.Blue, new FixVec2(Fix32.FromInt(-32), Fix32.FromInt(-55)), Fix32.FromMilli(1571));
+            dSniperId = w.SpawnUnit(UnitKind.Sniper, Team.Blue, new FixVec2(Fix32.FromMilli(-29500), Fix32.FromInt(-55)), Fix32.FromMilli(1571));
+            for (int k = 0; k < 5; k++)
+                killerIds.Add(w.SpawnUnit(UnitKind.Rifleman, Team.Red, new FixVec2(Fix32.FromInt(-33 + k), Fix32.FromInt(-61)), Fix32.FromMilli(1571)));
+        });
+        world = bootstrap.World;
+        world.EnqueueCommand(new SimCommand { ExecuteTick = world.CurrentTick + 1, Type = CommandType.AttackMove, Team = Team.Red, TargetPos = new FixVec2(Fix32.FromInt(-31), Fix32.FromInt(-55)), UnitIds = killerIds.ToArray() });
+        int afterDeathSteps = 0;
+        for (int s = 0; s < 180; s++)
+        {
+            bootstrap.StepOnceTimed();
+            bootstrap.SyncVisuals(1f, 0.05f);
+            vfx?.StepTransients(0.05f);
+            if (world.Tanks[dRifleId].Alive == 0 && world.Tanks[dSniperId].Alive == 0)
+            {
+                afterDeathSteps++;
+                if (afterDeathSteps >= 40) break;
+            }
+        }
+        Vector3 dAvg = (bootstrap.TankVisuals[dRifleId].GroundPos + bootstrap.TankVisuals[dSniperId].GroundPos) * 0.5f;
+        if (camCtrl.cam != null)
+        {
+            Vector3 dTarget = dAvg + new Vector3(0f, 0.16f, 0f);
+            Vector3 dCamPos = dAvg + new Vector3(2.0f, 2.30f, 3.6f);
+            camCtrl.cam.transform.SetPositionAndRotation(dCamPos, Quaternion.LookRotation((dTarget - dCamPos).normalized, Vector3.up));
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", dCamPos);
+        }
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "unity_death_grounding_closeup.png"));
+
+        // 8) Close-up of 4-track Object 279 ruts, E-Moto tire rut + wheel spin blur, and running boot prints (road -> sand)
+        int mkTankId = -1, mkRiderId = -1, mkWalkerA = -1, mkWalkerB = -1;
+        bootstrap.InitializeCustomMatch(grid, tape.Seed, w =>
+        {
+            mkTankId = w.SpawnUnit(UnitKind.Tank, Team.Blue, new FixVec2(Fix32.FromInt(-14), Fix32.FromInt(-47)), Fix32.FromMilli(-1571));
+            mkRiderId = w.SpawnUnit(UnitKind.Rifleman, Team.Blue, new FixVec2(Fix32.FromInt(-7), Fix32.FromInt(-47)), Fix32.FromMilli(-1500));
+            w.SpawnBike(new FixVec2(Fix32.FromInt(-7), Fix32.FromInt(-47)), Fix32.FromMilli(-1500));
+            mkWalkerA = w.SpawnUnit(UnitKind.Rifleman, Team.Blue, new FixVec2(Fix32.FromInt(-20), Fix32.FromInt(-47)), Fix32.FromMilli(-1571));
+            mkWalkerB = w.SpawnUnit(UnitKind.Rifleman, Team.Blue, new FixVec2(Fix32.FromInt(-22), Fix32.FromInt(-47)), Fix32.FromMilli(-1571));
+        });
+        world = bootstrap.World;
+        world.EnqueueCommand(new SimCommand { ExecuteTick = world.CurrentTick + 1, Type = CommandType.Move, Team = Team.Blue, TargetPos = new FixVec2(Fix32.FromInt(-14), Fix32.FromInt(-68)), UnitIds = new[] { mkTankId } });
+        world.EnqueueCommand(new SimCommand { ExecuteTick = world.CurrentTick + 1, Type = CommandType.Move, Team = Team.Blue, TargetPos = new FixVec2(Fix32.FromInt(-5), Fix32.FromInt(-76)), UnitIds = new[] { mkRiderId } });
+        world.EnqueueCommand(new SimCommand { ExecuteTick = world.CurrentTick + 1, Type = CommandType.Move, Team = Team.Blue, TargetPos = new FixVec2(Fix32.FromInt(-21), Fix32.FromInt(-63)), UnitIds = new[] { mkWalkerA, mkWalkerB } });
+        for (int s = 0; s < 72; s++)
+        {
+            bootstrap.StepOnceTimed();
+            bootstrap.SyncVisuals(0.6f, 0.05f);
+            vfx?.StepTransients(0.05f);
+        }
+        Vector3 mkTankPos = bootstrap.TankVisuals[mkTankId].GroundPos;
+        Vector3 mkRoadPt = new Vector3(-14f, Stage9ARtsBootstrap.SampleTerrainY(-14f, -47f), -47f);
+        Vector3 mkFocus = Vector3.Lerp(mkRoadPt, mkTankPos, 0.52f);
+        if (camCtrl.cam != null)
+        {
+            Vector3 mTarget = mkFocus + new Vector3(1.0f, 0.4f, 1.5f);
+            Vector3 mCamPos = mkFocus + new Vector3(-8.5f, 8.2f, -11.5f);
+            camCtrl.cam.transform.SetPositionAndRotation(mCamPos, Quaternion.LookRotation((mTarget - mCamPos).normalized, Vector3.up));
+            Shader.SetGlobalVector("_Stage8ActiveCamPos", mCamPos);
+        }
+        yield return null;
+        yield return new WaitForEndOfFrame();
+        CaptureScreenPng(Path.Combine(outDir, "unity_tracks_marks_closeup.png"));
+
+        sb.AppendLine($"  \"ground_marks_emitted\": {bootstrap.GroundMarksEmitted},");
+        sb.AppendLine($"  \"road_marks_skipped\": {bootstrap.RoadMarksSkipped}");
+        sb.AppendLine("}");
 
         File.WriteAllText(Path.Combine(outDir, "infantry_showcase_unity.json"), sb.ToString(), new UTF8Encoding(false));
         Debug.Log($"[Stage9A] Infantry Showcase PASS: {outDir}");

@@ -274,10 +274,16 @@ Shader "Stage8F/Tank"
             metallic *= (1.0 - tankDustMask * 0.85);
             clearCoat *= (1.0 - tankDustMask * 0.78);
 
+            float hAbove = (_Stage8HasTerrainHeight > 0.5) ? max(0.0, posWS.y - Stage8SampleGroundHeight(posWS)) : 1.0;
+            half contactAo = (half)lerp(0.56, 1.0, smoothstep(0.0, 0.36, hAbove));
+            half bounceW = saturate((half)(-wn.y * 0.72 + 0.22)) * (half)smoothstep(1.30, 0.04, hAbove)
+                * (half)(1.0 - saturate(_Stage8Wetness) * 0.65) * (half)(1.0 - saturate(_Stage8MesopicFactor) * 0.85);
+            half3 sandBounce = (half3)alb * half3(0.11h, 0.052h, 0.020h) * bounceW;
+
             return half4(Stage8EvaluateLitPBR(
                 posWS, litN, viewDir, shadowCoord, screenUV,
-                (half3)alb, (half)metallic, (half)rough, 1.0h,
-                (half)(clearCoat * _Stage8OptMicroOptics), 0.94h, 0.0h, 0.0h), 1.0h);
+                (half3)alb, (half)metallic, (half)rough, contactAo,
+                (half)(clearCoat * _Stage8OptMicroOptics), 0.94h, sandBounce, 0.0h, 1.0h), 1.0h);
         }
         ENDHLSL
 

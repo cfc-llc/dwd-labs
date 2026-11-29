@@ -26,6 +26,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public Material boreBlackMaterial;
     public Material wreckTracksMaterial;
     public Material unlitFxMaterial;
+    public Material groundMarkMaterial;
     public string[] hullSubmeshRoles;
     public string[] tracksSubmeshRoles;
     public string[] turretSubmeshRoles;
@@ -54,6 +55,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public readonly List<TankVisual> TankVisuals = new List<TankVisual>();
     public readonly List<Stage9AInfantrySquads.BikeVisual> BikeVisuals = new List<Stage9AInfantrySquads.BikeVisual>();
     public int CoverBlocksCount { get; private set; }
+    public Stage9AGroundMarks GroundMarks { get; private set; }
+    public int GroundMarksEmitted => GroundMarks != null ? GroundMarks.EmittedCount : 0;
+    public int RoadMarksSkipped => GroundMarks != null ? GroundMarks.RoadSkippedCount : 0;
     public FixVec2 LastMoveOrderPos { get; private set; }
     public bool HasLastMoveOrder { get; private set; }
     public bool AutoBattleEnabled { get; private set; }
@@ -67,6 +71,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     int simStepCount;
 
     static Texture2D whiteTex;
+    static Mesh tankContactShadowMesh;
 
     public class TankVisual
     {
@@ -88,6 +93,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         public float PitchDeg;
         public float PitchVel;
         public float LastTrackDist;
+        public float MarkTrackDist;
+        public int MarkTrackSeq;
         public float DustCooldown;
     }
 
@@ -202,9 +209,21 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         IsInitialized = true;
     }
 
+    void EnsureGroundMarks()
+    {
+        if (GroundMarks == null)
+        {
+            var gmGo = new GameObject("Stage9A_GroundMarks");
+            gmGo.transform.SetParent(transform, false);
+            GroundMarks = gmGo.AddComponent<Stage9AGroundMarks>();
+            GroundMarks.Initialize(groundMarkMaterial);
+        }
+    }
+
     void ClearVisuals()
     {
         infantrySquads?.Clear();
+        GroundMarks?.Clear();
         for (int i = 0; i < TankVisuals.Count; i++)
         {
             if (TankVisuals[i].Root != null) Destroy(TankVisuals[i].Root);
@@ -226,6 +245,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         var container = GameObject.Find("Stage9A_Units");
         if (container == null) container = new GameObject("Stage9A_Units");
 
+        EnsureGroundMarks();
+        infantrySquads?.SetPresentationHooks(GroundMarks, vfxController);
         infantrySquads?.BuildCoverBoulders();
 
         for (int i = 0; i < World.TankCount; i++)
@@ -234,6 +255,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             if (t.Kind == UnitKind.Tank)
             {
                 TankVisual tv = CreateTankVisual(i, t.Team, container.transform);
+                tv.MarkTrackDist = ToFloat(World.CurrTankSnapshots[i].TrackDist);
+                tv.LastTrackDist = tv.MarkTrackDist;
                 TankVisuals.Add(tv);
                 ApplyTankPose(tv, World.CurrTankSnapshots[i], World.CurrTankSnapshots[i], 1f, 0f);
             }
@@ -263,8 +286,10 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 var bv = infantrySquads.CreateBikeVisual(i, container.transform);
                 if (bv != null)
                 {
+                    bv.MarkWheelDist = ToFloat(World.CurrBikeSnapshots[i].WheelDist);
+                    bv.LastWheelDist = bv.MarkWheelDist;
                     BikeVisuals.Add(bv);
-                    infantrySquads.UpdateBikeVisual(bv, World.CurrBikeSnapshots[i], World.CurrBikeSnapshots[i], 1f);
+                    infantrySquads.UpdateBikeVisual(bv, World.CurrBikeSnapshots[i], World.CurrBikeSnapshots[i], 1f, 0f);
                 }
             }
         }
@@ -304,6 +329,29 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         barrelPivot.localRotation = Quaternion.Euler(1.5f, 0f, 0f);
         var barrelGo = CreatePart("Barrel", barrelPivot, barrelMesh, BuildPartMaterials(barrelSubmeshRoles, armorMat, false), Vector3.zero, Quaternion.identity);
         armorRenderers.Add(barrelGo.GetComponent<MeshRenderer>());
+
+        // 5-patch low-poly Contact AO shadow under hull + 4 tracks
+        if (tankContactShadowMesh == null)
+        {
+            tankContactShadowMesh = Stage9AGroundMarks.CreateContactShadowMesh(
+                "TankContactAO",
+                new Stage9AGroundMarks.ShadowRectSpec(0f, 0f, 0.95f, 2.25f, 1.65f, 2.85f, 0.42f),
+                new Stage9AGroundMarks.ShadowRectSpec(-1.43f, 0f, 0.22f, 2.45f, 0.38f, 2.85f, 0.52f),
+                new Stage9AGroundMarks.ShadowRectSpec(-0.69f, 0f, 0.22f, 2.45f, 0.38f, 2.85f, 0.52f),
+                new Stage9AGroundMarks.ShadowRectSpec( 0.69f, 0f, 0.22f, 2.45f, 0.38f, 2.85f, 0.52f),
+                new Stage9AGroundMarks.ShadowRectSpec( 1.43f, 0f, 0.22f, 2.45f, 0.38f, 2.85f, 0.52f));
+        }
+        var aoGo = new GameObject("ContactAO");
+        aoGo.transform.SetParent(hullPivot, false);
+        aoGo.transform.localPosition = new Vector3(0f, 0.032f, 0f);
+        var aoMf = aoGo.AddComponent<MeshFilter>();
+        aoMf.sharedMesh = tankContactShadowMesh;
+        var aoMr = aoGo.AddComponent<MeshRenderer>();
+        aoMr.shadowCastingMode = ShadowCastingMode.Off;
+        aoMr.receiveShadows = false;
+        aoMr.sharedMaterial = groundMarkMaterial != null
+            ? groundMarkMaterial
+            : new Material(Shader.Find("Universal Render Pipeline/Particles/Unlit") ?? Shader.Find("Sprites/Default"));
 
         // Selection ring
         var ringGo = new GameObject("SelectionRing");
@@ -609,7 +657,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         if (infantrySquads != null)
         {
             for (int i = 0; i < BikeVisuals.Count && i < World.BikeCount; i++)
-                infantrySquads.UpdateBikeVisual(BikeVisuals[i], World.PrevBikeSnapshots[i], World.CurrBikeSnapshots[i], alpha);
+                infantrySquads.UpdateBikeVisual(BikeVisuals[i], World.PrevBikeSnapshots[i], World.CurrBikeSnapshots[i], alpha, frameDt);
         }
 
         for (int i = 0; i < TankVisuals.Count; i++)
@@ -621,6 +669,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         {
             vfxController.SyncProjectiles(World.PrevProjectileSnapshots, World.CurrProjectileSnapshots, World.MaxProjectiles, alpha, SampleTerrainY);
         }
+        GroundMarks?.Step(frameDt);
     }
 
     void ApplyTankPose(TankVisual tv, in TankSnapshot prev, in TankSnapshot curr, float alpha, float frameDt)
@@ -711,27 +760,56 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             tv.TurretPivot.localRotation *= Quaternion.Euler(7f, 18f, -5f);
         }
 
-        // Moving track dust (wreck smoke & flames handled directly by Stage9AVfxController's SR-71 particle rig pool)
-        if (vfxController != null && frameDt > 0f && alive)
+        // Moving track dust & 4-track low-poly sand ruts
+        if (frameDt > 0f && alive)
         {
             float td = ToFloat(curr.TrackDist);
             float moved = td - tv.LastTrackDist;
             tv.LastTrackDist = td;
-            tv.DustCooldown -= frameDt;
-            if (moved > 0.02f && tv.DustCooldown <= 0f)
+            if (vfxController != null)
             {
-                tv.DustCooldown = 0.22f;
-                Vector3 rearOffset = tv.HullPivot.rotation * new Vector3(0f, 0.25f, 2.8f);
-                vfxController.SpawnTrackDust(tv.Root.transform.position + rearOffset);
+                tv.DustCooldown -= frameDt;
+                if (moved > 0.02f && tv.DustCooldown <= 0f)
+                {
+                    tv.DustCooldown = 0.22f;
+                    Vector3 rearOffset = tv.HullPivot.rotation * new Vector3(0f, 0.25f, 2.8f);
+                    vfxController.SpawnTrackDust(tv.Root.transform.position + rearOffset);
+                }
+            }
+            if (GroundMarks != null && td - tv.MarkTrackDist >= 0.72f)
+            {
+                tv.MarkTrackDist = td;
+                tv.MarkTrackSeq++;
+                Vector3 tankFwd = -tv.HullPivot.forward; tankFwd.y = 0f;
+                if (tankFwd.sqrMagnitude < 1e-4f) tankFwd = Vector3.forward; else tankFwd.Normalize();
+                Vector3 tankRight = tv.HullPivot.right; tankRight.y = 0f;
+                if (tankRight.sqrMagnitude < 1e-4f) tankRight = Vector3.right; else tankRight.Normalize();
+                GroundMarks.EmitTank4TrackSet(tv.GroundPos, tankFwd, tankRight, tv.MarkTrackSeq, SampleGroundSurface);
             }
         }
     }
 
-    public static float SampleTerrainY(float x, float z)
+    public static void SampleGroundSurface(float x, float z, out float y, out Vector3 normal, out bool isHardRoad)
     {
         if (Physics.Raycast(new Vector3(x, 200f, z), Vector3.down, out RaycastHit hit, 400f, Stage8Layers.GroundMask, QueryTriggerInteraction.Ignore))
-            return hit.point.y;
-        return 0f;
+        {
+            y = hit.point.y;
+            normal = hit.normal.sqrMagnitude > 1e-4f ? hit.normal.normalized : Vector3.up;
+            string cname = hit.collider != null ? hit.collider.gameObject.name : "";
+            isHardRoad = cname.IndexOf("Road", StringComparison.OrdinalIgnoreCase) >= 0
+                || cname.IndexOf("Lake", StringComparison.OrdinalIgnoreCase) >= 0
+                || y <= -1.48f;
+            return;
+        }
+        y = 0f;
+        normal = Vector3.up;
+        isHardRoad = false;
+    }
+
+    public static float SampleTerrainY(float x, float z)
+    {
+        SampleGroundSurface(x, z, out float y, out _, out _);
+        return y;
     }
 
     public static void SampleTankSupportPose(float x, float z, float hullYawDeg, out float supportY, out Vector3 clampedNormal)
@@ -766,7 +844,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         clampedNormal = Vector3.RotateTowards(Vector3.up, rawNormal, maxTiltDeg * Mathf.Deg2Rad, 0f).normalized;
 
         float avgY = (yFL + yFR + yRL + yRR) * 0.25f;
-        supportY = Mathf.Max(yC, avgY) + 0.04f;
+        SampleGroundSurface(x, z, out _, out _, out bool isRoad);
+        supportY = Mathf.Max(yC, avgY) - (isRoad ? 0.005f : 0.025f);
 
         float ny = Mathf.Max(0.25f, clampedNormal.y);
         float maxPen = 0f;
