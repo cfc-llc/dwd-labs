@@ -238,6 +238,8 @@ Shader "Stage8F/Building"
             #pragma multi_compile _ _ADDITIONAL_LIGHT_SHADOWS
             #pragma multi_compile _ _CLUSTER_LIGHT_LOOP
             #pragma multi_compile _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
+            #pragma multi_compile _ _SCREEN_SPACE_OCCLUSION
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_IRRADIANCE
             #pragma multi_compile _ _STAGE8_PLANAR_CLIP
             #pragma multi_compile_instancing
             ENDHLSL
@@ -292,6 +294,35 @@ Shader "Stage8F/Building"
                 return o;
             }
             half4 DepthFrag(V i) : SV_Target { return 0; }
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "DepthNormals"
+            Tags { "LightMode"="DepthNormals" }
+            Cull Back ZWrite On
+            HLSLPROGRAM
+            #pragma vertex DepthNormalsVert
+            #pragma fragment DepthNormalsFrag
+            #pragma multi_compile _ _STAGE8_PLANAR_CLIP
+            #pragma multi_compile_instancing
+            struct DNAttr { float4 posOS : POSITION; float3 nOS : NORMAL; UNITY_VERTEX_INPUT_INSTANCE_ID };
+            struct DNVary { float4 posCS : SV_POSITION; float3 posWS : TEXCOORD0; float3 nWS : TEXCOORD1; };
+            DNVary DepthNormalsVert(DNAttr i)
+            {
+                DNVary o;
+                UNITY_SETUP_INSTANCE_ID(i);
+                o.posWS = TransformObjectToWorld(i.posOS.xyz);
+                o.posCS = TransformWorldToHClip(o.posWS);
+                o.nWS = TransformObjectToWorldNormal(i.nOS);
+                return o;
+            }
+            half4 DepthNormalsFrag(DNVary i) : SV_Target
+            {
+                Stage8ApplyPlanarClip(i.posWS);
+                return half4(NormalizeNormalPerPixel(i.nWS), 0);
+            }
             ENDHLSL
         }
     }

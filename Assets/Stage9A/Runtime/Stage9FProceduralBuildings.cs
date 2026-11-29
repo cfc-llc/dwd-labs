@@ -771,13 +771,40 @@ public sealed class Stage9FCityDistrict
         }
     }
 
+    static bool IsPointInExcludedZones(Vector2 wp, float rectPad, float unitClearRadius, IReadOnlyList<Rect> rects, IReadOnlyList<Vector2> unitPts)
+    {
+        if (rects != null)
+        {
+            for (int i = 0; i < rects.Count; i++)
+            {
+                Rect r = rects[i];
+                if (wp.x >= r.xMin - rectPad && wp.x <= r.xMax + rectPad && wp.y >= r.yMin - rectPad && wp.y <= r.yMax + rectPad)
+                    return true;
+            }
+        }
+        if (unitPts != null)
+        {
+            float rSq = unitClearRadius * unitClearRadius;
+            for (int i = 0; i < unitPts.Count; i++)
+            {
+                Vector2 u = unitPts[i];
+                float dx = wp.x - u.x;
+                float dz = wp.y - u.y;
+                if (dx * dx + dz * dz < rSq) return true;
+            }
+        }
+        return false;
+    }
+
     public void BuildDistrict(
         uint seed,
         int targetCount,
         Func<float, float, float> sampleTerrainY,
         SimMapGrid grid = null,
         byte[] cleanGridSnapshot = null,
-        Transform parent = null)
+        Transform parent = null,
+        IReadOnlyList<Rect> excludedZoneRects = null,
+        IReadOnlyList<Vector2> excludedUnitPoints = null)
     {
         Clear(grid, cleanGridSnapshot);
         CurrentSeed = seed;
@@ -797,7 +824,7 @@ public sealed class Stage9FCityDistrict
         float avenueEvery = 3f;
 
         var candidates = new List<(Vector2 pos, float maxW, float maxD, float yaw, float distScore)>(512);
-        Vector2 cityCenter = new Vector2(28f + rng.Range(-8f, 8f), -68f + rng.Range(-6f, 6f));
+        Vector2 cityCenter = new Vector2(46f + rng.Range(-6f, 6f), -68f + rng.Range(-6f, 6f));
         float gridAngleDeg = rng.Range(-14f, 14f);
         float rad = gridAngleDeg * Mathf.Deg2Rad;
         Vector2 axX = new Vector2(Mathf.Cos(rad), Mathf.Sin(rad));
@@ -814,7 +841,7 @@ public sealed class Stage9FCityDistrict
                 float lz = gz * blockPitch + aveOffZ + rng.Range(-1.8f, 1.8f);
                 Vector2 wp = cityCenter + axX * lx + axZ * lz;
 
-                if (wp.x < -135f || wp.x > 135f || wp.y < -148f || wp.y > 95f) continue;
+                if (wp.x < -142f || wp.x > 142f || wp.y < -148f || wp.y > 100f) continue;
                 if (Vector2.Distance(wp, new Vector2(-11.0f, -6.7f)) < 43.5f) continue;
                 if (Vector2.Distance(wp, new Vector2(2.0f, -50.0f)) < 21.0f) continue;
                 if (Vector2.Distance(wp, new Vector2(-14.0f, -34.0f)) < 14.0f) continue;
@@ -856,6 +883,8 @@ public sealed class Stage9FCityDistrict
 
                 float maxW = Mathf.Clamp(blockPitch - 6.8f, 8.2f, 14.8f);
                 float maxD = Mathf.Clamp(blockPitch - 6.8f, 8.2f, 14.8f);
+                float halfRad = Mathf.Max(maxW, maxD) * 0.52f;
+                if (IsPointInExcludedZones(wp, halfRad + 2.0f, halfRad + 7.5f, excludedZoneRects, excludedUnitPoints)) continue;
                 float yaw = gridAngleDeg + rng.RangeInt(0, 4) * 90f;
                 float dist = Vector2.Distance(wp, cityCenter) + rng.Range(0f, 14f);
                 candidates.Add((wp, maxW, maxD, yaw, dist));
@@ -895,7 +924,7 @@ public sealed class Stage9FCityDistrict
         }
 
         // Build district-level inter-building catenary cables, overhead pipe bridges, and street utility poles
-        BuildDistrictConnections(ref rng, sampleTerrainY, mat);
+        BuildDistrictConnections(ref rng, sampleTerrainY, mat, excludedZoneRects, excludedUnitPoints);
     }
 
     static BuildingArchetype PickArchetype(ref DetRng rng, float normDist)
@@ -984,7 +1013,7 @@ public sealed class Stage9FCityDistrict
         var go = new GameObject($"CyberBld_{idx:D3}_{arch}");
         go.transform.SetParent(districtRoot.transform, false);
         go.transform.SetPositionAndRotation(new Vector3(xz.x, baseY, xz.y), Quaternion.Euler(0f, yawDeg, 0f));
-        go.layer = 0;
+        go.layer = Stage8Layers.Solid;
 
         var mf = go.AddComponent<MeshFilter>();
         mf.sharedMesh = mesh;
@@ -1595,7 +1624,7 @@ public sealed class Stage9FCityDistrict
     // -------------------------------------------------------------------------
     // District-Level Connections: Inter-Building Catenary Power Cables, Overhead Pipe Bridges & Street Poles
     // -------------------------------------------------------------------------
-    void BuildDistrictConnections(ref DetRng rng, Func<float, float, float> sampleTerrainY, Material mat)
+    void BuildDistrictConnections(ref DetRng rng, Func<float, float, float> sampleTerrainY, Material mat, IReadOnlyList<Rect> excludedZoneRects = null, IReadOnlyList<Vector2> excludedUnitPoints = null)
     {
         if (buildings.Count < 2) return;
         districtConnBuilder.Clear();
@@ -1676,7 +1705,7 @@ public sealed class Stage9FCityDistrict
             float pz = b.Center.z + Mathf.Sin(ang) * rad;
 
             Stage9ARtsBootstrap.SampleGroundSurface(px, pz, out _, out _, out bool isRoad);
-            if (isRoad) continue;
+            if (isRoad || IsPointInExcludedZones(new Vector2(px, pz), 2.5f, 6.5f, excludedZoneRects, excludedUnitPoints)) continue;
 
             float py = sampleTerrainY(px, pz);
             float poleH = rng.Range(8.5f, 10.5f);
@@ -1700,7 +1729,7 @@ public sealed class Stage9FCityDistrict
             connectionsMesh = districtConnBuilder.Bake("Stage9F_DistrictConnections");
             connectionsGo = new GameObject("Stage9F_DistrictConnections");
             connectionsGo.transform.SetParent(districtRoot.transform, false);
-            connectionsGo.layer = 0;
+            connectionsGo.layer = Stage8Layers.Solid;
             var mf = connectionsGo.AddComponent<MeshFilter>();
             mf.sharedMesh = connectionsMesh;
             var mr = connectionsGo.AddComponent<MeshRenderer>();

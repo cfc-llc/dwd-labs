@@ -63,6 +63,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public Stage9ACraterTerrain CraterTerrain { get; private set; }
     public Stage9FCityDistrict CityDistrict { get; private set; }
     byte[] cleanMapGridCells;
+    readonly List<Rect> armyDeployExclusionRects = new List<Rect>(4);
+    readonly List<Vector2> initialUnitExclusionPts = new List<Vector2>(256);
+    readonly List<Vector2> liveUnitExclusionPts = new List<Vector2>(256);
     int cityTargetCount = 48;
     uint cityRandomNonce = 1u;
     static Stage9ARtsBootstrap activeInstance;
@@ -345,7 +348,18 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         }
         else
         {
-            CityDistrict.BuildDistrict(seed, count, SampleBaseTerrainY, MapGrid, cleanMapGridCells);
+            liveUnitExclusionPts.Clear();
+            liveUnitExclusionPts.AddRange(initialUnitExclusionPts);
+            for (int i = 0; i < World.TankCount; i++)
+            {
+                if (World.Tanks[i].Alive == 0 || World.Tanks[i].Kind == UnitKind.Drone) continue;
+                liveUnitExclusionPts.Add(new Vector2(ToFloat(World.Tanks[i].Pos.X), ToFloat(World.Tanks[i].Pos.Z)));
+            }
+            for (int i = 0; i < World.BikeCount; i++)
+            {
+                liveUnitExclusionPts.Add(new Vector2(ToFloat(World.Bikes[i].Pos.X), ToFloat(World.Bikes[i].Pos.Z)));
+            }
+            CityDistrict.BuildDistrict(seed, count, SampleBaseTerrainY, MapGrid, cleanMapGridCells, null, armyDeployExclusionRects, liveUnitExclusionPts);
         }
 
         World.FlowFields.Clear();
@@ -416,6 +430,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         if (includeDrones)
             World.SpawnDefaultDrones();
 
+        CaptureArmyDeploymentZones();
         ClearVisuals();
         BuildAllTankVisuals();
         IsInitialized = true;
@@ -431,9 +446,54 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         cfg.AllowTankWading = allowWading;
         World = new SimWorld(MapGrid, cfg, seed);
         populate?.Invoke(World);
+        CaptureArmyDeploymentZones();
         ClearVisuals();
         BuildAllTankVisuals();
         IsInitialized = true;
+    }
+
+    void CaptureArmyDeploymentZones()
+    {
+        armyDeployExclusionRects.Clear();
+        initialUnitExclusionPts.Clear();
+        if (World == null) return;
+
+        bool hasBlue = false, hasRed = false;
+        float bMinX = float.MaxValue, bMaxX = float.MinValue, bMinZ = float.MaxValue, bMaxZ = float.MinValue;
+        float rMinX = float.MaxValue, rMaxX = float.MinValue, rMinZ = float.MaxValue, rMaxZ = float.MinValue;
+
+        for (int i = 0; i < World.TankCount; i++)
+        {
+            ref readonly TankState u = ref World.Tanks[i];
+            if (u.Kind == UnitKind.Drone) continue;
+            float x = ToFloat(u.Pos.X), z = ToFloat(u.Pos.Z);
+            initialUnitExclusionPts.Add(new Vector2(x, z));
+
+            if (u.Kind != UnitKind.Tank) continue;
+            if (u.Team == Team.Blue)
+            {
+                hasBlue = true;
+                if (x < bMinX) bMinX = x; if (x > bMaxX) bMaxX = x;
+                if (z < bMinZ) bMinZ = z; if (z > bMaxZ) bMaxZ = z;
+            }
+            else
+            {
+                hasRed = true;
+                if (x < rMinX) rMinX = x; if (x > rMaxX) rMaxX = x;
+                if (z < rMinZ) rMinZ = z; if (z > rMaxZ) rMaxZ = z;
+            }
+        }
+        for (int i = 0; i < World.BikeCount; i++)
+        {
+            float x = ToFloat(World.Bikes[i].Pos.X), z = ToFloat(World.Bikes[i].Pos.Z);
+            initialUnitExclusionPts.Add(new Vector2(x, z));
+        }
+
+        const float pad = 8.0f;
+        if (hasBlue)
+            armyDeployExclusionRects.Add(Rect.MinMaxRect(bMinX - pad, bMinZ - pad, bMaxX + pad, bMaxZ + pad));
+        if (hasRed)
+            armyDeployExclusionRects.Add(Rect.MinMaxRect(rMinX - pad, rMinZ - pad, rMaxX + pad, rMaxZ + pad));
     }
 
     void EnsureGroundMarks()
