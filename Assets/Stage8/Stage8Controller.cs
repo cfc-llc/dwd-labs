@@ -359,16 +359,17 @@ public class Stage8Controller : MonoBehaviour
 
     void EnsurePlanarRT()
     {
-        int rw = 480, rh = 270;
+        int rw = 512, rh = 256;
         if (planarReflRT == null || planarReflRT.width != rw || planarReflRT.height != rh)
         {
             if (planarReflRT != null) DestroyImmediate(planarReflRT);
             planarReflRT = new RenderTexture(rw, rh, 16, RenderTextureFormat.DefaultHDR)
             {
                 name = "Stage8F_PlanarRefl",
-                filterMode = FilterMode.Bilinear,
+                filterMode = FilterMode.Trilinear,
                 wrapMode = TextureWrapMode.Clamp,
-                useMipMap = false
+                useMipMap = true,
+                autoGenerateMips = true
             };
             planarReflRT.Create();
         }
