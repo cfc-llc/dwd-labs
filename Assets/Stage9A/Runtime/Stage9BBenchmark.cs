@@ -24,6 +24,12 @@ public class Stage9BBenchmark : MonoBehaviour
 {
     public Stage9ARtsBootstrap bootstrap;
 
+    public bool ExternalManagedExit;
+    public int? ExternalVSyncOverride;
+    public Action<SimWorld> ExternalOnStart;
+    public Action<SimWorld, double> ExternalOnFrame;
+    public Func<bool> ExternalShouldContinue;
+
     const float FixInv = Stage9ARtsBootstrap.FixInv;
     const float FixedSimDt = 0.05f; // 20 Hz rule tick
 
@@ -206,7 +212,7 @@ public class Stage9BBenchmark : MonoBehaviour
         bool wantScgi = scgiArg == "on" || (scgiArg == "auto" && quality == "high");
 
         Directory.CreateDirectory(outDir);
-        QualitySettings.vSyncCount = 0;
+        QualitySettings.vSyncCount = ExternalVSyncOverride ?? 0;
         Application.targetFrameRate = -1;
         Application.runInBackground = true;
         Screen.SetResolution(1920, 1080, FullScreenMode.Windowed);
@@ -755,6 +761,7 @@ public class Stage9BBenchmark : MonoBehaviour
             warmFrames++;
             yield return null;
         }
+        ExternalOnStart?.Invoke(world);
 
         // Optional clean screenshots BEFORE measured loop (yield null -> RenderFrame9B -> WaitForEndOfFrame on SAME frame!)
         if (captureShots && mainCam != null)
@@ -807,7 +814,7 @@ public class Stage9BBenchmark : MonoBehaviour
 
         var swTotal = Stopwatch.StartNew();
         swFrame.Start();
-        while (swTotal.Elapsed.TotalSeconds < seconds || frames < 20)
+        while ((ExternalShouldContinue != null ? ExternalShouldContinue() : (swTotal.Elapsed.TotalSeconds < seconds)) || frames < 20)
         {
             yield return null;
             swFrame.Stop();
@@ -854,6 +861,7 @@ public class Stage9BBenchmark : MonoBehaviour
                     gpuSamples++;
                 }
             }
+            ExternalOnFrame?.Invoke(world, wallDt);
             frames++;
         }
         swTotal.Stop();
@@ -943,7 +951,7 @@ public class Stage9BBenchmark : MonoBehaviour
 
         Debug.Log($"[Stage9B] {tag}: FPS={wallFps:0.0} (1%low={low1Fps:0.0}) sim={avgSingleSimMs:0.00}ms submit={avgSubmitMs:0.00}ms dc={avgDrawCalls:0} tris={avgTris:0} bot={bottleneck}");
         if (goContainer != null) Destroy(goContainer);
-        Application.Quit(0);
+        if (!ExternalManagedExit) Application.Quit(0);
     }
 
     // -------------------------------------------------------------------------

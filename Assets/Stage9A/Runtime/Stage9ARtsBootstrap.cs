@@ -90,6 +90,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public bool IsLockstepActive => LockstepController != null && LockstepController.IsActive;
     public Stage10AMultiMapController MultiMapController { get; set; }
     public bool IsMultiMapActive => MultiMapController != null && MultiMapController.IsActive;
+    public Stage10BLlmController LlmController { get; set; }
+    public bool IsLlmDirectorActive => LlmController != null && LlmController.IsActive;
     int lastAutoBattleIssueTick = -100;
     byte[] cachedGridBytes;
     string cachedTapeJson;
@@ -100,6 +102,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     Rect GetCityDensityButtonRect() => new Rect(Screen.width - 116f, 46f, 104f, 28f);
     Rect GetLanButtonRect() => new Rect(Screen.width - 252f, 78f, 240f, 28f);
     Rect GetMultiMapButtonRect() => new Rect(Screen.width - 252f, 110f, 240f, 28f);
+    Rect GetLlmButtonRect() => new Rect(Screen.width - 252f, 142f, 240f, 28f);
 
     float simAccumulator;
     const float FixedSimDt = 0.05f; // 20 Hz
@@ -176,6 +179,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         LockstepController.bootstrap = this;
         MultiMapController = GetComponent<Stage10AMultiMapController>() ?? gameObject.AddComponent<Stage10AMultiMapController>();
         MultiMapController.bootstrap = this;
+        LlmController = GetComponent<Stage10BLlmController>() ?? gameObject.AddComponent<Stage10BLlmController>();
+        LlmController.bootstrap = this;
         IsAutomatedMode = HasAutomatedArgs();
         if (!IsAutomatedMode && !Application.isBatchMode)
         {
@@ -209,7 +214,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 string.Equals(args[i], "--bench9d-lan-auto", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench10a-multimap", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--test10a-save-exit", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(args[i], "--test10a-reload-check", StringComparison.OrdinalIgnoreCase))
+                string.Equals(args[i], "--test10a-reload-check", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench10b-llm", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -497,7 +503,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         if (IsAutomatedMode) return false;
         Vector2 guiPt = new Vector2(inputSystemScreenPos.x, Screen.height - inputSystemScreenPos.y);
         if (IsMultiMapActive)
-            return MultiMapController != null && MultiMapController.IsPointerOverGui(guiPt);
+            return (MultiMapController != null && MultiMapController.IsPointerOverGui(guiPt))
+                || (IsLlmDirectorActive && LlmController.IsPointerOverGui(guiPt));
         if (debugOverlay != null && !debugOverlay.showHud) return false;
         return GetLightsButtonRect().Contains(guiPt)
             || GetResetButtonRect().Contains(guiPt)
@@ -505,6 +512,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             || GetCityDensityButtonRect().Contains(guiPt)
             || GetLanButtonRect().Contains(guiPt)
             || GetMultiMapButtonRect().Contains(guiPt)
+            || GetLlmButtonRect().Contains(guiPt)
+            || (IsLlmDirectorActive && LlmController.IsPointerOverGui(guiPt))
             || (LockstepController != null && LockstepController.IsPointerOverLanGui(guiPt));
     }
 
@@ -585,6 +594,29 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         }
         BuildAllTankVisuals();
         IsInitialized = true;
+    }
+
+    public void RefreshTankVisualsForNewUnits()
+    {
+        if (World == null) return;
+        var container = GameObject.Find("Stage9A_Units");
+        if (container == null) container = new GameObject("Stage9A_Units");
+        int maxIdx = -1;
+        for (int i = 0; i < TankVisuals.Count; i++)
+            if (TankVisuals[i].UnitId > maxIdx) maxIdx = TankVisuals[i].UnitId;
+
+        for (int i = maxIdx + 1; i < World.TankCount; i++)
+        {
+            ref readonly TankState t = ref World.Tanks[i];
+            if (t.Kind == UnitKind.Tank)
+            {
+                TankVisual tv = CreateTankVisual(i, t.Team, container.transform);
+                tv.MarkTrackDist = ToFloat(World.CurrTankSnapshots[i].TrackDist);
+                tv.LastTrackDist = tv.MarkTrackDist;
+                TankVisuals.Add(tv);
+                ApplyTankPose(tv, World.CurrTankSnapshots[i], World.CurrTankSnapshots[i], 1f, 0f);
+            }
+        }
     }
 
     void CaptureArmyDeploymentZones()
@@ -1955,6 +1987,16 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 GUI.color = Color.white;
                 if (GUI.Button(mmRect, "10A 双地图前后台 [M]"))
                     MultiMapController.EnterInteractiveMode();
+            }
+
+            if (!IsLockstepActive && !IsMultiMapActive && LlmController != null)
+            {
+                Rect llmRect = GetLlmButtonRect();
+                GUI.color = IsLlmDirectorActive ? new Color(0.16f, 0.42f, 0.34f, 0.94f) : new Color(0.22f, 0.24f, 0.38f, 0.94f);
+                GUI.DrawTexture(llmRect, whiteTex);
+                GUI.color = Color.white;
+                if (GUI.Button(llmRect, "10B 本地模型导演 [F8]"))
+                    LlmController.ToggleActive();
             }
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.68f);

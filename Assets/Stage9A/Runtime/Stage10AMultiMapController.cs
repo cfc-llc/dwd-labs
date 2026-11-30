@@ -14,6 +14,7 @@ public class Stage10AMultiMapController : MonoBehaviour
     public Stage9ARtsBootstrap bootstrap;
 
     public bool IsActive { get; private set; }
+    public bool AllowExternalUpdateStep;
     public MultiSectorSession Session { get; private set; }
 
     const uint CitySeed = 104729u;
@@ -338,7 +339,7 @@ public class Stage10AMultiMapController : MonoBehaviour
 
     void Update()
     {
-        if (!IsActive || Session == null || bootstrap == null || bootstrap.IsAutomatedMode) return;
+        if (!IsActive || Session == null || bootstrap == null || (bootstrap.IsAutomatedMode && !AllowExternalUpdateStep)) return;
 
         float dt = Mathf.Min(Time.deltaTime, 0.25f);
         if (!isPaused)

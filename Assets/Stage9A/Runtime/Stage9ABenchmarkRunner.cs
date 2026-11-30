@@ -84,6 +84,13 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                 ctrl10a.StartBenchFromArgs(args);
                 return;
             }
+            if (string.Equals(args[i], "--bench10b-llm", StringComparison.OrdinalIgnoreCase))
+            {
+                var ctrl10b = GetComponent<Stage10BLlmController>() ?? gameObject.AddComponent<Stage10BLlmController>();
+                ctrl10b.bootstrap = bootstrap;
+                ctrl10b.StartBenchFromArgs(args);
+                return;
+            }
         }
     }
 

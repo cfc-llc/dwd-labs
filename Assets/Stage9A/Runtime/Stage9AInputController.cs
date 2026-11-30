@@ -79,6 +79,16 @@ public class Stage9AInputController : MonoBehaviour
             bootstrap.MultiMapController.ToggleInteractiveMode();
             return;
         }
+        if (kb != null && kb.f8Key.wasPressedThisFrame && bootstrap.LlmController != null && !bootstrap.IsLockstepActive)
+        {
+            bootstrap.LlmController.ToggleActive();
+            return;
+        }
+        if (kb != null && kb.jKey.wasPressedThisFrame && bootstrap.IsLlmDirectorActive)
+        {
+            bootstrap.LlmController.TriggerJudgmentNow();
+            return;
+        }
         if (bootstrap.IsMultiMapActive && kb != null)
         {
             if (kb.tabKey.wasPressedThisFrame)
