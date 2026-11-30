@@ -67,6 +67,14 @@ public class Stage9ACameraController : MonoBehaviour
         Shader.SetGlobalVector("_Stage8ActiveCamPos", pos);
     }
 
+    public void ApplySavedPose(Vector3 pos, Quaternion rot, float fov)
+    {
+        Vector3 e = rot.eulerAngles;
+        yaw = e.y;
+        pitch = e.x > 180f ? e.x - 360f : e.x;
+        ApplyCameraPose(pos, rot, fov);
+    }
+
     void Update()
     {
         if (!cam) return;

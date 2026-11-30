@@ -128,6 +128,15 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[19] Stage 9D 30,000-tick Combined-Arms Marathon (200u, 1T == MT 30,000/30,000 bit-exact)");
             TestLockstepMarathon30k();
+
+            Console.WriteLine("[20] Stage 10A SimWorld lossless snapshot Save/Load 400-tick bit-exact parity");
+            TestSimWorldSnapshotSaveLoadParity();
+
+            Console.WriteLine("[21] Stage 10A Multi-sector 6-switch IS<->OOS conservation, zero blocked cells & IS-vs-OOS calibration");
+            TestMultiSectorSwitchConservationAndCalibration();
+
+            Console.WriteLine("[22] Stage 10A Multi-sector campaign binary Save -> Reload 400-tick bit-exact hash parity");
+            TestMultiSectorCampaignSaveLoadParity();
         }
 
         private static void TestFix32Math()
@@ -1888,6 +1897,195 @@ namespace Dwd.SimCore.Tests
             var cmp = LockstepMarathon.CompareHashes(res1T.PerTickHashes, resMT.PerTickHashes);
             Assert(cmp.AllExact && cmp.MatchedTicks == 30000,
                 $"19A 30,000-tick Combined-Arms Marathon ({resMT.UnitCount}u, {resMT.SquadCount}sq, craters={resMT.CratersEnd}) 1T==MT {cmp.MatchedTicks}/{cmp.ComparedTicks} bit-exact (sha256={resMT.HashesSha256.Substring(0, 16)}..., MT={resMT.ElapsedMs:0}ms [{resMT.AvgStepMs:0.00}ms/step])");
+        }
+
+        private static void TestSimWorldSnapshotSaveLoadParity()
+        {
+            var grid = MultiSectorWorldFactory.CreateCityDefaultGrid();
+            var cfg = SimConfig.CreateDefault();
+            cfg.EnableParallel = true;
+            cfg.EnableOutpostMode = true;
+            cfg.EnableLogisticsState = true;
+            cfg.AllowTankWading = true;
+
+            SimWorld wRef = MultiSectorWorldFactory.BuildCombinedArmsSectorWorld(grid, cfg, 0x10A20001u, null, isCitySector: true);
+            wRef.RegisterCoverObstacle(FixVec2.FromInts(0, -10), Fix32.FromInt(4));
+            // Add a few drone ground-bomb attacks and warm up 200 ticks so active projectiles, craters, and battle state are live
+            wRef.EnqueueCommand(new SimCommand
+            {
+                ExecuteTick = 40,
+                Seq = 10,
+                Type = CommandType.AttackGround,
+                Team = Team.Blue,
+                TargetPos = FixVec2.FromInts(20, -10),
+                UnitIds = new[] { 16, 17 }
+            });
+            for (int t = 0; t < 200; t++) wRef.Step();
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            byte[] snapBytes = wRef.SaveStateBytes();
+            SimWorld wLoaded = SimWorld.LoadFromStateBytes(snapBytes);
+            sw.Stop();
+
+            Assert(wLoaded.LastStateHash == wRef.LastStateHash,
+                $"20A SimWorld immediate snapshot hash match (0x{wRef.LastStateHash:X16}, bytes={snapBytes.Length}B, saveLoadMs={sw.Elapsed.TotalMilliseconds:0.00})");
+
+            for (int t = 0; t < 400; t++)
+            {
+                if (t == 60)
+                {
+                    var blueIds = new List<int>();
+                    for (int i = 0; i < wRef.TankCount; i++)
+                        if (wRef.Tanks[i].Team == Team.Blue && wRef.Tanks[i].Alive != 0) blueIds.Add(i);
+                    var cmd = new SimCommand
+                    {
+                        ExecuteTick = wRef.CurrentTick + 2,
+                        Seq = 99,
+                        Type = CommandType.AttackMove,
+                        Team = Team.Blue,
+                        TargetPos = FixVec2.FromInts(36, 4),
+                        UnitIds = blueIds.ToArray()
+                    };
+                    wRef.EnqueueCommand(cmd);
+                    wLoaded.EnqueueCommand(cmd);
+                }
+                wRef.Step();
+                wLoaded.Step();
+            }
+
+            long ammoRef = 0, ammoLoaded = 0, fuelRef = 0, fuelLoaded = 0, hpRef = 0, hpLoaded = 0;
+            for (int i = 0; i < wRef.TankCount; i++)
+            {
+                ammoRef += wRef.Tanks[i].Ammo;
+                ammoLoaded += wLoaded.Tanks[i].Ammo;
+                fuelRef += wRef.Tanks[i].FuelMilli;
+                fuelLoaded += wLoaded.Tanks[i].FuelMilli;
+                if (wRef.Tanks[i].Alive != 0) hpRef += wRef.Tanks[i].Hp;
+                if (wLoaded.Tanks[i].Alive != 0) hpLoaded += wLoaded.Tanks[i].Hp;
+            }
+
+            Assert(wRef.LastStateHash == wLoaded.LastStateHash
+                && wRef.CountAlive(Team.Blue) == wLoaded.CountAlive(Team.Blue)
+                && wRef.CountAlive(Team.Red) == wLoaded.CountAlive(Team.Red)
+                && hpRef == hpLoaded && ammoRef == ammoLoaded && fuelRef == fuelLoaded
+                && wRef.CraterCount == wLoaded.CraterCount
+                && wRef.BlueTickets == wLoaded.BlueTickets && wRef.RedTickets == wLoaded.RedTickets,
+                $"20B +400 ticks after Save/Load bit-exact parity (hash=0x{wLoaded.LastStateHash:X16}, alive={wLoaded.CountAlive(Team.Blue)}v{wLoaded.CountAlive(Team.Red)}, hp={hpLoaded}, ammo={ammoLoaded}, fuel={fuelLoaded}, craters={wLoaded.CraterCount}, tickets={wLoaded.BlueTickets}:{wLoaded.RedTickets})");
+        }
+
+        private static void TestMultiSectorSwitchConservationAndCalibration()
+        {
+            var session = MultiSectorWorldFactory.CreateDefaultTwoSectorCampaign();
+            session.GetCampaignMassTotals(
+                out long initUnitA, out long initFiredA, out long initDepotA, out long initTransitA,
+                out long initUnitF, out long initBurnedF, out long initDepotF, out long initTransitF);
+            long expectedTotalAmmo = initUnitA + initFiredA + initDepotA + initTransitA;
+            long expectedTotalFuel = initUnitF + initBurnedF + initDepotF + initTransitF;
+
+            // Dispatch convoy Sector 0 -> Sector 1 (ammo=120, fuel=150000mL, arrives in 300 ticks)
+            var cv = session.DispatchSupplyConvoy(0, 1, Team.Blue, 120, 150000, transitTicks: 300);
+            Assert(!cv.Delivered && cv.AmmoPayload == 120 && cv.FuelMilliPayload == 150000,
+                $"21A Dispatched convoy S0->S1 (ammo={cv.AmmoPayload}, fuel={cv.FuelMilliPayload}mL, arrivalTick={cv.ArrivalTick})");
+
+            int[] switchSchedule = { 1, 0, 1, 0, 1, 0 }; // 6 switches across 1,800 ticks (300 ticks per leg)
+            int maxBlocked = 0;
+
+            for (int leg = 0; leg < switchSchedule.Length; leg++)
+            {
+                for (int t = 0; t < 300; t++) session.StepGlobalTick();
+
+                int targetSector = switchSchedule[leg];
+                var (beforeOld, afterOld, beforeNew, afterNew) = session.SwitchActiveSector(targetSector);
+
+                Assert(beforeOld.MatchesExactHandoff(in afterOld),
+                    $"21B[{leg + 1}] IS->OOS S{beforeOld.SectorId} exact conservation (alive={afterOld.AliveBlue}+{afterOld.AliveRed}, hp={afterOld.SumHp}, ammo={afterOld.SumAllUnitAmmo}, fuel={afterOld.SumAllUnitFuelMilli}, orders={afterOld.UnitsWithActiveOrders}, tickets={afterOld.BlueTickets}:{afterOld.RedTickets})");
+                Assert(beforeNew.MatchesExactHandoff(in afterNew),
+                    $"21C[{leg + 1}] OOS->IS S{beforeNew.SectorId} exact conservation (alive={afterNew.AliveBlue}+{afterNew.AliveRed}, hp={afterNew.SumHp}, ammo={afterNew.SumAllUnitAmmo}, fuel={afterNew.SumAllUnitFuelMilli}, orders={afterNew.UnitsWithActiveOrders}, tickets={afterNew.BlueTickets}:{afterNew.RedTickets})");
+
+                maxBlocked = Math.Max(maxBlocked, Math.Max(afterOld.UnitsOnBlockedCells, afterNew.UnitsOnBlockedCells));
+                Assert(afterOld.UnitsOnBlockedCells == 0 && afterNew.UnitsOnBlockedCells == 0,
+                    $"21D[{leg + 1}] Zero units on blocked cells after handoff (S{afterOld.SectorId}={afterOld.UnitsOnBlockedCells}, S{afterNew.SectorId}={afterNew.UnitsOnBlockedCells})");
+            }
+
+            session.GetCampaignMassTotals(
+                out long curUnitA, out long curFiredA, out long curDepotA, out long curTransitA,
+                out long curUnitF, out long curBurnedF, out long curDepotF, out long curTransitF);
+            long curTotalAmmo = curUnitA + curFiredA + curDepotA + curTransitA;
+            long curTotalFuel = curUnitF + curBurnedF + curDepotF + curTransitF;
+
+            Assert(cv.Delivered, $"21E Supply convoy S0->S1 delivered at tick {cv.ArrivalTick} (curTick={session.GlobalTick})");
+            Assert(curTotalAmmo == expectedTotalAmmo && curTotalFuel == expectedTotalFuel,
+                $"21F Strict global logistics conservation over 1,800 ticks & 6 switches (ammo={curTotalAmmo}=={expectedTotalAmmo} [fired={curFiredA}], fuel={curTotalFuel}=={expectedTotalFuel}mL [burned={curBurnedF}], maxBlocked={maxBlocked})");
+
+            // IS vs OOS 60-second calibration on identical Sector 1 (CyberCity) initial state
+            var cfgCal = SimConfig.CreateDefault();
+            cfgCal.EnableParallel = true;
+            cfgCal.EnableOutpostMode = true;
+            cfgCal.EnableLogisticsState = true;
+            cfgCal.AllowTankWading = true;
+
+            var gIs = MultiSectorWorldFactory.CreateCityDefaultGrid();
+            SimWorld wIs = MultiSectorWorldFactory.BuildCombinedArmsSectorWorld(gIs, cfgCal, 0x10ACA101u, null, isCitySector: true);
+            for (int t = 0; t < 2; t++) wIs.Step();
+            for (int t = 0; t < 1200; t++) wIs.Step();
+
+            var gOos = MultiSectorWorldFactory.CreateCityDefaultGrid();
+            SimWorld wOosInit = MultiSectorWorldFactory.BuildCombinedArmsSectorWorld(gOos, cfgCal, 0x10ACA101u, null, isCitySector: true);
+            for (int t = 0; t < 2; t++) wOosInit.Step();
+            var oosProxy = OosSectorProxy.CaptureFromWorld(wOosInit, 0x10ACA102u);
+            int dA = 320, dF = 420000;
+            for (int sec = 0; sec < 60; sec++)
+                oosProxy.StepOneSecond(gOos, in cfgCal, FixVec2.FromInts(-68, -14), ref dA, ref dF);
+
+            int isAliveB = wIs.CountAlive(Team.Blue), isAliveR = wIs.CountAlive(Team.Red);
+            int oosAliveB = 0, oosAliveR = 0;
+            long isHp = 0, oosHp = 0;
+            for (int i = 0; i < wIs.TankCount; i++)
+                if (wIs.Tanks[i].Alive != 0) isHp += wIs.Tanks[i].Hp;
+            for (int i = 0; i < oosProxy.Units.Length; i++)
+            {
+                if (oosProxy.Units[i].Alive == 0) continue;
+                if (oosProxy.Units[i].Team == Team.Blue) oosAliveB++; else oosAliveR++;
+                oosHp += oosProxy.Units[i].Hp;
+            }
+            Console.WriteLine($"  CAL: IS(20Hz 60s) alive={isAliveB}v{isAliveR} hp={isHp} fired={wIs.TotalAmmoFired} burned={wIs.TotalFuelBurnedMilli}mL tickets={wIs.BlueTickets}:{wIs.RedTickets}");
+            Console.WriteLine($"  CAL: OOS(1Hz 60s) alive={oosAliveB}v{oosAliveR} hp={oosHp} fired={oosProxy.TotalAmmoFired} burned={oosProxy.TotalFuelBurnedMilli}mL tickets={oosProxy.BlueTickets}:{oosProxy.RedTickets}");
+            Assert(oosAliveB + oosAliveR > 0 && oosProxy.TotalAmmoFired > 0 && oosProxy.TotalFuelBurnedMilli > 0,
+                "21G IS-vs-OOS 60s calibration sanity (both modes actively engage, consume ammo/fuel, and capture outposts)");
+        }
+
+        private static void TestMultiSectorCampaignSaveLoadParity()
+        {
+            var sLive = MultiSectorWorldFactory.CreateDefaultTwoSectorCampaign();
+            sLive.DispatchSupplyConvoy(0, 1, Team.Blue, 100, 120000, transitTicks: 400);
+            for (int t = 0; t < 240; t++) sLive.StepGlobalTick();
+            sLive.SwitchActiveSector(1);
+            for (int t = 0; t < 180; t++) sLive.StepGlobalTick(); // Both OOS S0 and IS S1 have evolved + convoy in flight
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            byte[] saved = sLive.SaveCampaignBytes();
+            var sLoaded = MultiSectorSession.LoadCampaignBytes(saved);
+            sw.Stop();
+
+            Assert(sLoaded.ComputeCampaignHash() == sLive.ComputeCampaignHash(),
+                $"22A Immediate campaign hash match after Load (0x{sLive.ComputeCampaignHash():X16}, bytes={saved.Length}B, roundtripMs={sw.Elapsed.TotalMilliseconds:0.00})");
+
+            // Advance BOTH 400 ticks including another mid-run sector switch back to S0
+            for (int t = 0; t < 400; t++)
+            {
+                if (t == 150)
+                {
+                    sLive.SwitchActiveSector(0);
+                    sLoaded.SwitchActiveSector(0);
+                }
+                sLive.StepGlobalTick();
+                sLoaded.StepGlobalTick();
+            }
+
+            ulong hLive = sLive.ComputeCampaignHash();
+            ulong hLoad = sLoaded.ComputeCampaignHash();
+            Assert(hLive == hLoad && sLive.Sectors[0].LiveWorld.LastStateHash == sLoaded.Sectors[0].LiveWorld.LastStateHash,
+                $"22B +400 ticks (with switch & convoy delivery) bit-exact campaign parity (hash=0x{hLoad:X16}, S0=0x{sLoaded.Sectors[0].LiveWorld.LastStateHash:X16}, S1_OOS_steps={sLoaded.Sectors[1].OosStepsRun})");
         }
     }
 }

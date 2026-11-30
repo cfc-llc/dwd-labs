@@ -312,6 +312,7 @@ namespace Dwd.SimCore
             }
 
             StepBikeVerticalPhysics(dt);
+            if (Config.EnableLogisticsState) StepLogisticsFuelTick();
             UpdateProjectiles();
 
             CurrentTick++;
@@ -1100,7 +1101,7 @@ namespace Dwd.SimCore
                 t.TurretAngle = Fix32.MoveTowardsAngle(t.TurretAngle, desiredTurret, turretMaxTurn);
                 t.AimTargetPos = groundFirePos;
                 Fix32 err = Fix32.Abs(Fix32.DeltaAngle(t.TurretAngle, desiredTurret));
-                if (err <= Config.FireConeRad && t.ReloadTicks == 0)
+                if (err <= Config.FireConeRad && t.ReloadTicks == 0 && (!Config.EnableLogisticsState || t.Ammo > 0))
                 {
                     fireKind = 2;
                     fireAimAngle = desiredTurret;
@@ -1114,7 +1115,7 @@ namespace Dwd.SimCore
                 t.TurretAngle = Fix32.MoveTowardsAngle(t.TurretAngle, desiredTurret, turretMaxTurn);
 
                 Fix32 err = Fix32.Abs(Fix32.DeltaAngle(t.TurretAngle, desiredTurret));
-                if (err <= Config.FireConeRad && t.ReloadTicks == 0)
+                if (err <= Config.FireConeRad && t.ReloadTicks == 0 && (!Config.EnableLogisticsState || t.Ammo > 0))
                 {
                     fireKind = 1;
                     fireAimAngle = desiredTurret;
@@ -1364,7 +1365,7 @@ namespace Dwd.SimCore
                 t.AimTargetPos = tgtPos;
 
                 Fix32 err = Fix32.Abs(Fix32.DeltaAngle(t.TurretAngle, desiredAim));
-                if (err <= Config.FireConeRad && t.ReloadTicks == 0)
+                if (err <= Config.FireConeRad && t.ReloadTicks == 0 && (!Config.EnableLogisticsState || t.Ammo > 0))
                 {
                     if (groundFireActive)
                     {
@@ -1455,6 +1456,7 @@ namespace Dwd.SimCore
         {
             bool inForest = Map.IsForestWorld(t.Pos);
             Fix32 maxSpeed = GetUnitSpeed(t.Kind) * (inForest ? GetForestSpeedMul(t.Kind) : Fix32.One);
+            if (Config.EnableLogisticsState) maxSpeed = ApplyLogisticsSpeedScale(in t, maxSpeed);
             Fix32 accel = Fix32.FromInt(18);
             Fix32 decel = Fix32.FromInt(24);
             Fix32 turnRate = Fix32.FromInt(t.Kind == UnitKind.Rifleman ? 12 : 10);
@@ -1647,6 +1649,7 @@ namespace Dwd.SimCore
             Fix32 effTurnRate = inForest ? (Config.HullTurnRateRad * forestTurnScale) : Config.HullTurnRateRad;
             Fix32 effTurnAccel = inForest ? (Config.HullTurnAccelRad * forestTurnScale) : Config.HullTurnAccelRad;
             Fix32 maxAllowedSpeed = Config.TankSpeed * terrainSpeedScale;
+            if (Config.EnableLogisticsState) maxAllowedSpeed = ApplyLogisticsSpeedScale(in t, maxAllowedSpeed);
 
             if (wantsMove && moveDir.LengthSqRaw() > 0)
             {

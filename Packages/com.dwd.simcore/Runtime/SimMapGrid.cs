@@ -28,6 +28,12 @@ namespace Dwd.SimCore
         private readonly int cellSizeShift;
         private bool pendingDynamicVersionBump;
         public int DynamicVersion { get; private set; }
+        internal bool PendingDynamicVersionBump => pendingDynamicVersionBump;
+        internal void RestoreDynamicVersion(int version, bool pending)
+        {
+            DynamicVersion = version;
+            pendingDynamicVersionBump = pending;
+        }
         public bool HasBuildings { get; set; }
 
         public SimMapGrid CreateExpandedCopy(int addWestCells, int addEastCells, int addSouthCells, int addNorthCells)

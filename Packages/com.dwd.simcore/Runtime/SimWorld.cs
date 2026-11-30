@@ -37,6 +37,8 @@ namespace Dwd.SimCore
         public int RedTickets { get; private set; }
         public byte WinnerTeam { get; private set; }  // 0=None, 1=Blue, 2=Red
         public byte WinReason { get; private set; }   // 0=None, 1=Tickets, 2=Annihilation
+        public long TotalAmmoFired { get; private set; }
+        public long TotalFuelBurnedMilli { get; private set; }
 
         public struct CoverObstacle
         {
@@ -222,7 +224,13 @@ namespace Dwd.SimCore
                 SquadId = -1,
                 SquadSlot = 0,
                 CachedEnemyId = -1,
-                CachedEnemyAge = 0
+                CachedEnemyAge = 0,
+                Ammo = kind == UnitKind.Tank ? 24 : (kind == UnitKind.Rifleman ? 60 : (kind == UnitKind.Sniper ? 20 : 4)),
+                MaxAmmo = kind == UnitKind.Tank ? 24 : (kind == UnitKind.Rifleman ? 60 : (kind == UnitKind.Sniper ? 20 : 4)),
+                FuelMilli = kind == UnitKind.Tank ? 100000 : (kind == UnitKind.Drone ? 60000 : 0),
+                MaxFuelMilli = kind == UnitKind.Tank ? 100000 : (kind == UnitKind.Drone ? 60000 : 0),
+                MobilityDamagePct = 0,
+                SupplyCargo = 0
             };
 
             CaptureSnapshot(id, ref PrevTankSnapshots[id]);
@@ -583,6 +591,7 @@ namespace Dwd.SimCore
             EnforceMaxTickDisplacement();
             StepBikeVerticalPhysics(Config.TickDt);
             StepAntiTwitchMonitor();
+            if (Config.EnableLogisticsState) StepLogisticsFuelTick();
             UpdateProjectiles();
 
             CurrentTick++;
@@ -1059,6 +1068,7 @@ namespace Dwd.SimCore
         private void UpdateDroneUnit(int selfId, ref TankState t, Fix32 dt)
         {
             Fix32 maxSpeed = GetUnitSpeed(UnitKind.Drone); // 14 m/s
+            if (Config.EnableLogisticsState) maxSpeed = ApplyLogisticsSpeedScale(in t, maxSpeed);
             Fix32 maxAccel = Fix32.FromInt(11);            // 11 m/s^2 -> noticeable inertia & banking
             Fix32 cruiseAlt = Fix32.FromInt(14);
             Fix32 attackAlt = Fix32.FromMilli(7500);       // dives low for better bombing accuracy
@@ -1276,6 +1286,7 @@ namespace Dwd.SimCore
 
         private void DropDroneBomb(ref TankState drone, FixVec2 predictedImpact)
         {
+            if (Config.EnableLogisticsState && drone.Ammo <= 0) return;
             int slot = -1;
             for (int i = 0; i < Projectiles.Length; i++)
             {
@@ -1316,6 +1327,11 @@ namespace Dwd.SimCore
                 TargetGroundPos = predictedImpact
             };
 
+            if (Config.EnableLogisticsState)
+            {
+                drone.Ammo--;
+                TotalAmmoFired++;
+            }
             drone.ReloadTicks = GetReloadTicks(UnitKind.Drone); // 240 ticks = 12.0s cooldown
             eventBuffer.Add(new SimEvent
             {
@@ -1351,6 +1367,7 @@ namespace Dwd.SimCore
 
         private void FireGroundShell(ref TankState shooter, Fix32 aimAngle, FixVec2 targetGround)
         {
+            if (Config.EnableLogisticsState && shooter.Ammo <= 0) return;
             int slot = -1;
             for (int i = 0; i < Projectiles.Length; i++)
             {
@@ -1391,6 +1408,16 @@ namespace Dwd.SimCore
                 TargetGroundPos = targetGround
             };
 
+            if (Config.EnableLogisticsState)
+            {
+                shooter.Ammo--;
+                TotalAmmoFired++;
+            }
+            if (Config.EnableLogisticsState)
+            {
+                shooter.Ammo--;
+                TotalAmmoFired++;
+            }
             shooter.ReloadTicks = GetReloadTicks(shooter.Kind);
             eventBuffer.Add(new SimEvent
             {
@@ -2127,6 +2154,7 @@ namespace Dwd.SimCore
         {
             bool inForest = Map.IsForestWorld(t.Pos);
             Fix32 maxSpeed = GetUnitSpeed(t.Kind) * (inForest ? GetForestSpeedMul(t.Kind) : Fix32.One);
+            if (Config.EnableLogisticsState) maxSpeed = ApplyLogisticsSpeedScale(in t, maxSpeed);
             Fix32 accel = Fix32.FromInt(18);
             Fix32 decel = Fix32.FromInt(24);
             Fix32 turnRate = Fix32.FromInt(t.Kind == UnitKind.Rifleman ? 12 : 10);
@@ -2263,6 +2291,7 @@ namespace Dwd.SimCore
             Fix32 effTurnRate = inForest ? (Config.HullTurnRateRad * forestTurnScale) : Config.HullTurnRateRad;
             Fix32 effTurnAccel = inForest ? (Config.HullTurnAccelRad * forestTurnScale) : Config.HullTurnAccelRad;
             Fix32 maxAllowedSpeed = Config.TankSpeed * terrainSpeedScale;
+            if (Config.EnableLogisticsState) maxAllowedSpeed = ApplyLogisticsSpeedScale(in t, maxAllowedSpeed);
 
             if (wantsMove && moveDir.LengthSqRaw() > 0)
             {
@@ -2879,6 +2908,7 @@ namespace Dwd.SimCore
 
         private void FireProjectile(ref TankState shooter, Fix32 aimAngle)
         {
+            if (Config.EnableLogisticsState && shooter.Ammo <= 0) return;
             int slot = -1;
             int len = Projectiles.Length;
             int start = TankCount > 128 ? projectileCursor : 0;
@@ -2916,6 +2946,16 @@ namespace Dwd.SimCore
                 RemainingTicks = GetProjectileLifeTicks(shooter.Kind)
             };
 
+            if (Config.EnableLogisticsState)
+            {
+                shooter.Ammo--;
+                TotalAmmoFired++;
+            }
+            if (Config.EnableLogisticsState)
+            {
+                shooter.Ammo--;
+                TotalAmmoFired++;
+            }
             shooter.ReloadTicks = GetReloadTicks(shooter.Kind);
             eventBuffer.Add(new SimEvent
             {
@@ -3497,6 +3537,7 @@ namespace Dwd.SimCore
 
                     victim.Hp -= p.Damage;
                     victim.LastAttackerId = p.OwnerId;
+                    if (Config.EnableLogisticsState) UpdateUnitMobilityDamage(ref victim);
 
                     eventBuffer.Add(new SimEvent
                     {
@@ -3581,6 +3622,7 @@ namespace Dwd.SimCore
                     victim.Hp -= dmg;
                     if (!(victim.Kind == UnitKind.Tank && ownerKind == UnitKind.Drone))
                         victim.LastAttackerId = p.OwnerId;
+                    if (Config.EnableLogisticsState) UpdateUnitMobilityDamage(ref victim);
                     if (victim.Hp <= 0)
                     {
                         ConvertTankToWreck(uid, p.OwnerId);
@@ -3667,6 +3709,11 @@ namespace Dwd.SimCore
             s.ReloadTicks = t.ReloadTicks;
             s.MaxReloadTicks = GetReloadTicks(t.Kind);
             s.IsWading = t.IsWading;
+            s.Ammo = t.Ammo;
+            s.MaxAmmo = t.MaxAmmo;
+            s.FuelMilli = t.FuelMilli;
+            s.MaxFuelMilli = t.MaxFuelMilli;
+            s.MobilityDamagePct = t.MobilityDamagePct;
         }
 
         private void StepBikeVerticalPhysics(Fix32 dt)
@@ -4044,7 +4091,102 @@ namespace Dwd.SimCore
                 }
             }
 
+            if (Config.EnableLogisticsState)
+            {
+                h = Fnv(h, (uint)(TotalAmmoFired & 0xFFFFFFFFu));
+                h = Fnv(h, (uint)(TotalFuelBurnedMilli & 0xFFFFFFFFu));
+                for (int i = 0; i < TankCount; i++)
+                {
+                    ref readonly TankState t = ref Tanks[i];
+                    h = Fnv(h, (uint)t.Ammo);
+                    h = Fnv(h, (uint)t.FuelMilli);
+                    h = Fnv(h, t.MobilityDamagePct);
+                    h = Fnv(h, (uint)t.SupplyCargo);
+                }
+            }
+
             return h;
+        }
+
+        internal Fix32 ApplyLogisticsSpeedScale(in TankState t, Fix32 baseSpeed)
+        {
+            if (!Config.EnableLogisticsState) return baseSpeed;
+            int scaleMilli = 1000;
+            if (t.MaxFuelMilli > 0 && t.FuelMilli <= 0)
+                scaleMilli = 250; // Out-of-fuel limp speed
+            if (t.MobilityDamagePct > 0)
+                scaleMilli = (scaleMilli * (100 - Math.Min(75, (int)t.MobilityDamagePct))) / 100;
+            return scaleMilli == 1000 ? baseSpeed : (baseSpeed * Fix32.FromMilli(scaleMilli));
+        }
+
+        internal static void UpdateUnitMobilityDamage(ref TankState victim)
+        {
+            if (victim.Alive == 0 || victim.MaxHp <= 0) return;
+            int hpPct = (victim.Hp * 100) / victim.MaxHp;
+            byte dmgPct = hpPct < 25 ? (byte)45 : (hpPct < 50 ? (byte)25 : (byte)0);
+            if (dmgPct > victim.MobilityDamagePct)
+                victim.MobilityDamagePct = dmgPct;
+        }
+
+        internal void StepLogisticsFuelTick()
+        {
+            for (int i = 0; i < TankCount; i++)
+            {
+                ref TankState t = ref Tanks[i];
+                if (t.Alive == 0 || t.MaxFuelMilli <= 0 || t.FuelMilli <= 0) continue;
+                int spdMilli = (int)((t.Vel.Length().Raw * 1000L) >> 16);
+                int burn = 4 + (spdMilli / 80); // ~4 mL idle, ~116 mL @ 9 m/s per 50ms tick
+                if (burn > t.FuelMilli) burn = t.FuelMilli;
+                t.FuelMilli -= burn;
+                TotalFuelBurnedMilli += burn;
+            }
+        }
+
+        public void ResupplyUnit(int id, int addAmmo, int addFuelMilli, int repairHp = 0)
+        {
+            if (id < 0 || id >= TankCount) return;
+            ref TankState t = ref Tanks[id];
+            if (t.Alive == 0) return;
+            if (addAmmo > 0) t.Ammo = Math.Min(t.MaxAmmo, t.Ammo + addAmmo);
+            if (addFuelMilli > 0 && t.MaxFuelMilli > 0) t.FuelMilli = Math.Min(t.MaxFuelMilli, t.FuelMilli + addFuelMilli);
+            if (repairHp > 0 && t.Hp < t.MaxHp)
+            {
+                t.Hp = Math.Min(t.MaxHp, t.Hp + repairHp);
+                int hpPct = (t.Hp * 100) / Math.Max(1, t.MaxHp);
+                t.MobilityDamagePct = hpPct >= 50 ? (byte)0 : (hpPct >= 25 ? (byte)25 : (byte)45);
+            }
+        }
+
+        public void MarkDynamicBlockedFromWrecks()
+        {
+            Map.ClearDynamic();
+            for (int i = 0; i < TankCount; i++)
+            {
+                if (Tanks[i].Alive == 0 && Tanks[i].Kind == UnitKind.Tank)
+                    Map.SetDynamicBlockedCircle(Tanks[i].Pos, Fix32.FromMilli(3800), true, deferVersionBump: true);
+            }
+            Map.FlushPendingDynamicVersion();
+        }
+
+        public void SyncAllSnapshotsToCurrent()
+        {
+            for (int i = 0; i < TankCount; i++)
+            {
+                CaptureSnapshot(i, ref PrevTankSnapshots[i]);
+                CaptureSnapshot(i, ref CurrTankSnapshots[i]);
+            }
+            for (int i = 0; i < BikeCount; i++)
+            {
+                CaptureBikeSnapshot(i, ref PrevBikeSnapshots[i]);
+                CaptureBikeSnapshot(i, ref CurrBikeSnapshots[i]);
+            }
+            for (int i = 0; i < Projectiles.Length; i++)
+            {
+                CaptureProjectileSnapshot(i, ref PrevProjectileSnapshots[i]);
+                CaptureProjectileSnapshot(i, ref CurrProjectileSnapshots[i]);
+            }
+            Spatial.Rebuild(Tanks, TankCount);
+            LastStateHash = ComputeStateHash();
         }
 
         private static ulong Fnv(ulong h, uint val)

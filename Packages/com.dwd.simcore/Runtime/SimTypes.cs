@@ -107,6 +107,7 @@ namespace Dwd.SimCore
         public bool AllowTankWading;
         public bool EnableParallel;
         public bool EnableOutpostMode;
+        public bool EnableLogisticsState;
 
         public static SimConfig CreateDefault()
         {
@@ -193,6 +194,12 @@ namespace Dwd.SimCore
         public byte SquadSlot;
         public int CachedEnemyId;
         public byte CachedEnemyAge;
+        public int Ammo;
+        public int MaxAmmo;
+        public int FuelMilli;
+        public int MaxFuelMilli;
+        public byte MobilityDamagePct;
+        public int SupplyCargo;
     }
 
     public struct SquadState
@@ -306,6 +313,11 @@ namespace Dwd.SimCore
         public int ReloadTicks;
         public int MaxReloadTicks;
         public byte IsWading;
+        public int Ammo;
+        public int MaxAmmo;
+        public int FuelMilli;
+        public int MaxFuelMilli;
+        public byte MobilityDamagePct;
     }
 
     public struct BikeSnapshot

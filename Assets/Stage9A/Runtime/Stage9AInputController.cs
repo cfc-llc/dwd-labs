@@ -74,11 +74,39 @@ public class Stage9AInputController : MonoBehaviour
             IsAttackMoveArmed = false;
             IsAttackGroundArmed = false;
         }
-        if (kb != null && kb.tabKey.wasPressedThisFrame)
+        if (kb != null && kb.mKey.wasPressedThisFrame && bootstrap.MultiMapController != null && !bootstrap.IsLockstepActive)
+        {
+            bootstrap.MultiMapController.ToggleInteractiveMode();
+            return;
+        }
+        if (bootstrap.IsMultiMapActive && kb != null)
+        {
+            if (kb.tabKey.wasPressedThisFrame)
+            {
+                bootstrap.MultiMapController.SwitchToOtherSector();
+                return;
+            }
+            if (kb.f5Key.wasPressedThisFrame)
+            {
+                bootstrap.MultiMapController.QuickSave();
+                return;
+            }
+            if (kb.f6Key.wasPressedThisFrame)
+            {
+                bootstrap.MultiMapController.DispatchQuickConvoy();
+                return;
+            }
+            if (kb.f9Key.wasPressedThisFrame)
+            {
+                bootstrap.MultiMapController.QuickLoad();
+                return;
+            }
+        }
+        if (kb != null && kb.tabKey.wasPressedThisFrame && !bootstrap.IsMultiMapActive)
         {
             bootstrap.ToggleAutoBattle();
         }
-        if (kb != null && kb.nKey.wasPressedThisFrame && bootstrap.LockstepController != null && !bootstrap.IsLockstepActive)
+        if (kb != null && kb.nKey.wasPressedThisFrame && bootstrap.LockstepController != null && !bootstrap.IsLockstepActive && !bootstrap.IsMultiMapActive)
         {
             bootstrap.LockstepController.ToggleLobby();
         }
@@ -86,12 +114,12 @@ public class Stage9AInputController : MonoBehaviour
         {
             bootstrap.ToggleHeadlights();
         }
-        if (kb != null && kb.rKey.wasPressedThisFrame)
+        if (kb != null && kb.rKey.wasPressedThisFrame && !bootstrap.IsMultiMapActive)
         {
             bootstrap.ResetMatch();
             return;
         }
-        if (kb != null && kb.bKey.wasPressedThisFrame)
+        if (kb != null && kb.bKey.wasPressedThisFrame && !bootstrap.IsMultiMapActive)
         {
             bootstrap.RebuildCityRandom();
             return;

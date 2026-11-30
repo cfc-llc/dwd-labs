@@ -75,6 +75,13 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                 ctrl9d.StartFromArgs(args);
                 return;
             }
+            if (string.Equals(args[i], "--bench10a-multimap", StringComparison.OrdinalIgnoreCase))
+            {
+                var ctrl10a = GetComponent<Stage10AMultiMapController>() ?? gameObject.AddComponent<Stage10AMultiMapController>();
+                ctrl10a.bootstrap = bootstrap;
+                ctrl10a.StartBenchFromArgs(args);
+                return;
+            }
         }
     }
 
