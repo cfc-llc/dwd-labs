@@ -50,6 +50,7 @@ public struct LlmCallOptions
     public string LayerTag;
     public StrategicDoctrine ForcedDoctrine;
     public bool IsBlueTeam;
+    public bool LowSpecNews;
 }
 
 public struct OutpostBrief
@@ -509,6 +510,86 @@ public static class PromptBuilder
             UserPlain = up.ToString(),
             UserRich = ur.ToString()
         };
+    }
+
+    public static PromptPayload BuildLowSpecNewsPrompt(
+        in TacticalSnapshot snap,
+        NewsHeadlineStyle style,
+        Dictionary<string, string> prevDiff = null,
+        Dictionary<string, string> nextDiff = null)
+    {
+        var up = new StringBuilder(512);
+        var ur = new StringBuilder(900);
+
+        AppendStatic(up, ur, "战况 t=");
+        AppendDynamic(up, ur, $"{snap.SimSeconds:0}s", "ls_t", prevDiff, nextDiff);
+        AppendStatic(up, ur, " | 票数 蓝");
+        AppendDynamic(up, ur, $"{snap.BlueTickets}:红{snap.RedTickets}", "ls_tkt", prevDiff, nextDiff);
+
+        var opStr = new StringBuilder(48);
+        if (snap.Outposts != null)
+        {
+            for (int i = 0; i < snap.Outposts.Length; i++)
+            {
+                var o = snap.Outposts[i];
+                string own = o.Owner == 1 ? "蓝" : (o.Owner == 2 ? "红" : "中立");
+                if (i > 0) opStr.Append(' ');
+                opStr.Append(o.Label).Append('(').Append(own).Append(')');
+            }
+        }
+        AppendStatic(up, ur, " | 据点 ");
+        AppendDynamic(up, ur, opStr.ToString(), "ls_op", prevDiff, nextDiff);
+
+        AppendStatic(up, ur, "\n蓝军: ");
+        AppendDynamic(up, ur, FormatCompactTeamLine(snap.BlueSquads), "ls_blue", prevDiff, nextDiff);
+        AppendStatic(up, ur, "\n红军: ");
+        AppendDynamic(up, ur, FormatCompactTeamLine(snap.RedSquads), "ls_red", prevDiff, nextDiff);
+
+        if (!string.IsNullOrEmpty(snap.RecentEvents))
+        {
+            string ev = snap.RecentEvents.Replace('\n', ' ').Trim();
+            if (ev.Length > 64) ev = ev.Substring(0, 64);
+            AppendStatic(up, ur, "\n动态: ");
+            AppendDynamic(up, ur, ev, "ls_ev", prevDiff, nextDiff);
+        }
+
+        if (style == NewsHeadlineStyle.Tabloid)
+        {
+            AppendStatic(up, ur, "\n任务: 毒舌小报风格，直接输出2条带吐槽的中文战地标题（编号1. 2.，每条14-24字）。");
+        }
+        else if (style == NewsHeadlineStyle.SoldierTweets)
+        {
+            AppendStatic(up, ur, "\n任务: 以当前存活兵种口吻输出2条战地短推文（格式：@蓝军重坦: 内容 #标签，每条28字内，严禁全灭小队发言）。");
+        }
+        else
+        {
+            AppendStatic(up, ur, "\n任务: 突发战地快讯风格，直接输出2条简短有力的中文新闻标题（编号1. 2.，每条14-24字）。");
+        }
+
+        return new PromptPayload
+        {
+            SystemPlain = LlamaServerHttpProvider.SystemPromptLowSpecNews,
+            UserPlain = up.ToString(),
+            UserRich = ur.ToString()
+        };
+    }
+
+    static string FormatCompactTeamLine(SquadBrief[] squads)
+    {
+        if (squads == null || squads.Length == 0) return "无";
+        var sb = new StringBuilder(96);
+        for (int i = 0; i < squads.Length; i++)
+        {
+            var s = squads[i];
+            if (i > 0) sb.Append(" ");
+            if (s.AliveCount <= 0)
+                sb.Append(s.Code).Append("(全灭)");
+            else
+                sb.Append(s.Code).Append(s.Name.Substring(0, Math.Min(2, s.Name.Length)))
+                  .Append('(').Append(s.AliveCount).Append('/').Append(s.TotalCount)
+                  .Append(",血").Append(s.AvgHpPct).Append("%,在").Append(s.GridCode).Append(')');
+        }
+        return sb.ToString();
     }
 
     public static PromptPayload BuildTask3ChatPrompt(
@@ -997,6 +1078,9 @@ public sealed class LlamaServerHttpProvider
         "你是战地新闻与前线社交频道主编，根据实时战局数据写出真实、抓人眼球的中文内容。\n" +
         "硬性规则：战场全图位置公开（无侦察/探路机制）；中2是中心大湖（仅拖慢地面坦克，S3/R3空中飞行不受减速）；S1/R1是6重坦、S2/R2是8步4狙骑电动摩托、S3/R3是3架空中投弹机；中1/中4分别为蓝红补给维修基地。紧扣真实网格(北1-南4)、据点归属、趟湖减速、步狙防空、残血回补、投弹避险，严禁编造侦察/探路，严禁让【已全灭】小队发言，禁Markdown。";
 
+    public const string SystemPromptLowSpecNews =
+        "你是战地快讯主编，只根据下方简短战况写中文快讯。规则：蓝红对抗抢A/B/C三点；1队重坦、2队摩托步狙、3队无人机；中2为大湖。严禁编造场外设定、严禁让全灭小队发言、禁Markdown。";
+
     public const string SystemPromptTask3Chat =
         "你是RTS战场全局复盘与实时战术参谋，掌握战场规则：4×3网格(中1蓝基地/中4红基地，+5血/s维修；中2大湖慢坦克70%；北2=A点/中3=B点/南2=C点，仅此3点可占，占1点每秒扣敌2票)；1队=6重坦(9m/s，怕2队步狙)、2队=8步4狙全摩托(12m/s，防空秒无人机)、3队=3投弹机(14m/s，专炸静止/涉水敌坦)；阵亡永不复活，全图公开位置但互盲指令。\n" +
         "请结合实时战场快照、[本局关键战况与红蓝双方决策时间线]与多轮对话记忆，用简洁、有时间点与数据依据的中文回答（3至6句话）。若询问复盘或本局发生了什么，必须依据时间线中的关键时刻、红蓝各自选用的战略思想、部队存亡/回补与胜负原因作答，严禁编造时间线外事件或侦察机制。";
@@ -1128,7 +1212,9 @@ public sealed class LlamaServerHttpProvider
     {
         TacticalSnapshot copy = snap;
         PromptPayload prompt = taskType == LlmTaskType.NewsHeadlines
-            ? PromptBuilder.BuildTask2HeadlinesPrompt(in copy, headlineStyle, prevDiff, nextDiff)
+            ? (opts.LowSpecNews
+                ? PromptBuilder.BuildLowSpecNewsPrompt(in copy, headlineStyle, prevDiff, nextDiff)
+                : PromptBuilder.BuildTask2HeadlinesPrompt(in copy, headlineStyle, prevDiff, nextDiff))
             : PromptBuilder.BuildTask3ChatPrompt(in copy, userQuestion, prevDiff, nextDiff);
 
         return Task.Run(() => StreamFreeTextInternalAsync(copy, taskType, prompt, maxTokens, timeoutMs, opts, onDelta, ct), ct);

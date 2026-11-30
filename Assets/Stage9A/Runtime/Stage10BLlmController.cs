@@ -157,6 +157,7 @@ public class Stage10BLlmController : MonoBehaviour
     StrategicDoctrine forcedDoctrine = StrategicDoctrine.Auto;
     StrategicDoctrine redForcedDoctrine = StrategicDoctrine.Auto;
     bool freeTaskThinkingEnabled = false;
+    bool lowSpecNewsMode = false;
     NewsHeadlineStyle headlineStyle = NewsHeadlineStyle.BreakingNews;
     int headlineMaxTokens = 160;
     int timeoutMsPref = 24000;
@@ -368,11 +369,35 @@ public class Stage10BLlmController : MonoBehaviour
         if (!string.IsNullOrEmpty(lblArg)) BackendLabel = lblArg;
         string mdlArg = GetArg(args, "--llm-model", null);
         if (!string.IsNullOrEmpty(mdlArg)) ModelName = mdlArg;
+        if (HasFlag(args, "--low-spec-news"))
+        {
+            lowSpecNewsMode = true;
+            headlineMaxTokens = 120;
+            blueMode = BlueControlMode.RuleAi;
+            redMode = RedControlMode.RuleAi;
+            currentTab = LlmTaskType.NewsHeadlines;
+        }
+        string qualArg = GetArg(args, "--quality", "").ToLowerInvariant();
+        if (qualArg == "low" || qualArg == "high")
+            ApplyQualityPreset(qualArg);
 
         if ((HasFlag(args, "--llm-arena") || HasFlag(args, "--llm-director")) && !HasFlag(args, "--bench10b-llm"))
         {
             EnterTacticalArena();
         }
+    }
+
+    void ApplyQualityPreset(string quality)
+    {
+        var s8 = bootstrap != null ? bootstrap.stage8Controller : FindFirstObjectByType<Stage8Controller>();
+        if (s8 == null) return;
+        bool isHigh = quality == "high";
+        s8.optSurfaceCacheGI = isHigh;
+        s8.optMicroOptics = isHigh;
+        s8.optSeamBevel = isHigh;
+        s8.optHeavyAtmos = isHigh;
+        s8.SetQualityIndex(isHigh ? 2 : 0);
+        s8.SetState("noon");
     }
 
     public void ToggleActive()
@@ -412,7 +437,17 @@ public class Stage10BLlmController : MonoBehaviour
 
         TacticalSnapshot snap = BuildTacticalSnapshot();
         currentInspectPrompt = BuildPromptForCurrentTab(in snap);
-        SetActionBanner("10B v3 公平战术沙盒已就绪（4×3网格+24摩托+双层思考）。点 [开始推演 F7] 开战！");
+        if (lowSpecNewsMode)
+        {
+            blueMode = BlueControlMode.RuleAi;
+            redMode = RedControlMode.RuleAi;
+            currentTab = LlmTaskType.NewsHeadlines;
+            SetActionBanner("10B 低配新闻档已就绪（规则AI接管指挥，轻量LLM专责低频战地新闻/推特）。点 [开始推演 F7] 开战！");
+        }
+        else
+        {
+            SetActionBanner("10B v3 公平战术沙盒已就绪（4×3网格+24摩托+双层思考）。点 [开始推演 F7] 开战！");
+        }
     }
 
     public void ResetTacticalArena()
@@ -1529,10 +1564,15 @@ public class Stage10BLlmController : MonoBehaviour
         else
             think = freeTaskThinkingEnabled;
 
+        bool isLowSpecNews = lowSpecNewsMode && task == LlmTaskType.NewsHeadlines;
+        if (isLowSpecNews) think = false;
+
         bool isBlue = side == Team.Blue;
         int seed = fixedSeedMode ? (isBlue ? fixedSeedValue : (redFixedSeedOverride >= 0 ? redFixedSeedOverride : fixedSeedValue + 101)) : -1;
         double temp;
-        if (fixedSeedMode)
+        if (isLowSpecNews)
+            temp = fixedSeedMode ? 0.35 : 0.72;
+        else if (fixedSeedMode)
             temp = think ? 0.20 : 0.05;
         else
             temp = task == LlmTaskType.StrategicPlan
@@ -1547,7 +1587,8 @@ public class Stage10BLlmController : MonoBehaviour
             ChatHistory = task == LlmTaskType.FreeChat ? new List<KeyValuePair<string, string>>(chatHistoryPairs) : null,
             LayerTag = layerTag,
             ForcedDoctrine = isBlue ? forcedDoctrine : redForcedDoctrine,
-            IsBlueTeam = isBlue
+            IsBlueTeam = isBlue,
+            LowSpecNews = isLowSpecNews
         };
     }
 
@@ -1680,7 +1721,9 @@ public class Stage10BLlmController : MonoBehaviour
         PromptPayload prompt = task == LlmTaskType.MultiSquadChoice
             ? PromptBuilder.BuildTask1ChoicePrompt(in snap, incPlan, prevDiffCopy, nextDiff)
             : (task == LlmTaskType.NewsHeadlines
-                ? PromptBuilder.BuildTask2HeadlinesPrompt(in snap, headlineStyle, prevDiffCopy, nextDiff)
+                ? (lowSpecNewsMode
+                    ? PromptBuilder.BuildLowSpecNewsPrompt(in snap, headlineStyle, prevDiffCopy, nextDiff)
+                    : PromptBuilder.BuildTask2HeadlinesPrompt(in snap, headlineStyle, prevDiffCopy, nextDiff))
                 : PromptBuilder.BuildTask3ChatPrompt(in snap, chatInputText, prevDiffCopy, nextDiff));
         if (isBlue || task != LlmTaskType.MultiSquadChoice)
         {
@@ -1705,7 +1748,7 @@ public class Stage10BLlmController : MonoBehaviour
         int timeoutMs = overrideTimeoutMs ?? timeoutMsPref;
         int maxTok = task == LlmTaskType.MultiSquadChoice
             ? (incPlan ? 220 : 76)
-            : (task == LlmTaskType.NewsHeadlines ? headlineMaxTokens : 380);
+            : (task == LlmTaskType.NewsHeadlines ? (lowSpecNewsMode ? 120 : headlineMaxTokens) : 380);
 
         if (!llmEnabled || string.IsNullOrEmpty(LlmBaseUrl) || string.Equals(LlmBaseUrl, "none", StringComparison.OrdinalIgnoreCase))
         {
@@ -2634,7 +2677,9 @@ public class Stage10BLlmController : MonoBehaviour
         if (currentTab == LlmTaskType.MultiSquadChoice)
             return PromptBuilder.BuildTask1ChoicePrompt(in snap, includePlanInChoice, lastPromptFieldSnapshot, null);
         if (currentTab == LlmTaskType.NewsHeadlines)
-            return PromptBuilder.BuildTask2HeadlinesPrompt(in snap, headlineStyle, lastPromptFieldSnapshot, null);
+            return lowSpecNewsMode
+                ? PromptBuilder.BuildLowSpecNewsPrompt(in snap, headlineStyle, lastPromptFieldSnapshot, null)
+                : PromptBuilder.BuildTask2HeadlinesPrompt(in snap, headlineStyle, lastPromptFieldSnapshot, null);
         return PromptBuilder.BuildTask3ChatPrompt(in snap, chatInputText, lastPromptFieldSnapshot, null);
     }
 
@@ -3751,6 +3796,14 @@ public class Stage10BLlmController : MonoBehaviour
         bool captureShots = HasFlag(args, "--capture-shots");
         string mdlArg = GetArg(args, "--llm-model", null);
         if (!string.IsNullOrEmpty(mdlArg)) ModelName = mdlArg;
+        if (HasFlag(args, "--low-spec-news") || mode == "lowspec_news")
+        {
+            lowSpecNewsMode = true;
+            headlineMaxTokens = 120;
+        }
+        string benchQuality = GetArg(args, "--quality", "").ToLowerInvariant();
+        if (benchQuality == "low" || benchQuality == "high")
+            ApplyQualityPreset(benchQuality);
 
         string rModeArg = GetArg(args, "--reasoning-mode", "dual").ToLowerInvariant();
         if (rModeArg == "fast" || rModeArg == "single_fast") reasoningMode = ReasoningLayerMode.SingleFast;
@@ -4024,6 +4077,34 @@ public class Stage10BLlmController : MonoBehaviour
 
         if (captureShots)
             yield return CaptureShotCoroutine(Path.Combine(outDir, $"s10b_{label}_standby.png"));
+
+        if (mode == "lowspec_news")
+        {
+            lowSpecNewsMode = true;
+            headlineMaxTokens = 120;
+            blueMode = BlueControlMode.RuleAi;
+            redMode = RedControlMode.RuleAi;
+            battleStarted = true;
+            yield return RunArenaPhaseBench(outDir, $"{label}_baseline", LlmTaskType.MultiSquadChoice, false, false, vsync, isBaseline: true, requests: 0, captureShotPath: null);
+            ClearConversationState();
+            SetupArenaWorld(seed: 0x10B2026u, startEngaged: true);
+            blueMode = BlueControlMode.RuleAi;
+            redMode = RedControlMode.RuleAi;
+            battleStarted = true;
+
+            headlineStyle = NewsHeadlineStyle.BreakingNews;
+            yield return RunArenaPhaseBench(outDir, $"{label}_breaking", LlmTaskType.NewsHeadlines, false, false, vsync, isBaseline: false, requests: requests,
+                captureShotPath: captureShots ? Path.Combine(outDir, $"s10b_{label}_breaking.png") : null);
+
+            headlineStyle = NewsHeadlineStyle.Tabloid;
+            yield return RunArenaPhaseBench(outDir, $"{label}_tabloid", LlmTaskType.NewsHeadlines, false, false, vsync, isBaseline: false, requests: requests,
+                captureShotPath: null);
+
+            headlineStyle = NewsHeadlineStyle.SoldierTweets;
+            yield return RunArenaPhaseBench(outDir, $"{label}_tweets", LlmTaskType.NewsHeadlines, false, false, vsync, isBaseline: false, requests: requests,
+                captureShotPath: captureShots ? Path.Combine(outDir, $"s10b_{label}_tweets.png") : null);
+            yield break;
+        }
 
         if (mode == "all" || mode == "baseline")
         {
