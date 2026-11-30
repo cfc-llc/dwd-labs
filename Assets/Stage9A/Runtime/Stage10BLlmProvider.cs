@@ -30,6 +30,17 @@ public enum ReasoningLayerMode
     SingleDeep = 2
 }
 
+public enum StrategicDoctrine
+{
+    Auto = 0,
+    FocusFire = 1,     // 重兵合围
+    FlankAvoid = 2,    // 避实击虚
+    AntiAirHunt = 3,   // 防空狩猎
+    SteadyPush = 4,    // 缓步推进
+    TerrainTrap = 5,   // 地利伏击
+    DesperatePush = 6  // 绝境强攻
+}
+
 public struct LlmCallOptions
 {
     public bool EnableThinking;
@@ -37,13 +48,15 @@ public struct LlmCallOptions
     public double Temperature;  // < 0 uses task default
     public List<KeyValuePair<string, string>> ChatHistory;
     public string LayerTag;
+    public StrategicDoctrine ForcedDoctrine;
+    public bool IsBlueTeam;
 }
 
 public struct OutpostBrief
 {
     public char Label;        // 'A' | 'B' | 'C'
     public string Direction;  // 北 | 中 | 南
-    public string GridCode;   // N2 | M3 | S2
+    public string GridCode;   // 北2 | 中3 | 南2
     public byte Owner;        // 0=中立, 1=蓝方, 2=红方
     public int CapturePct;    // -100..+100
     public bool Contested;
@@ -69,20 +82,24 @@ public struct SquadBrief
     public int AvgFuelPct;
     public bool UsesFuel;
     public int ZeroAmmoCount;
-    public string GridCode;        // N1..S4
-    public string NearestLandmark; // e.g. M1·蓝方基地
+    public string GridCode;        // 北1..南4
+    public string NearestLandmark; // e.g. 中1·蓝基地补给圈
     public float DistToA;
     public float DistToB;
     public float DistToC;
     public float DistToBase;
     public string CurrentOrder; // A | B | C | D | E | IDLE
-    public string CurrentVia;   // "" | N2 | N3 | S1 | S2 | S3
+    public string CurrentVia;   // "" | 北2 | 北3 | 南1 | 南2 | 南3 | 南4
+    public string ObservableStatus; // e.g. 行军中(朝北) / 交战中 / 静止待命
     public bool InDepot;
+    public float OrderHoldSec;
+    public float MoveSpeedMps;
 }
 
 public struct TacticalSnapshot
 {
     public float SimSeconds;
+    public bool PerspectiveIsBlue;
     public int BlueTickets;
     public int RedTickets;
     public int BlueOwned;
@@ -97,7 +114,12 @@ public struct TacticalSnapshot
     public string RecentEvents;
     public string BattlePhase;
     public string ActiveStrategy;
+    public string ActiveDoctrine;
+    public float StrategySimSec;
+    public float StrategyAgeSec;
     public string LastBluePlan;
+    public string BattleHistoryLog;
+    public string HomeTerrainSummary;
 }
 
 public struct PromptPayload
@@ -149,6 +171,7 @@ public sealed class LlmCallResult
     public int UsedSeed;
     public double UsedTemp;
     public string LayerTag;
+    public bool IsBlueTeam;
 
     // Task 1 orders & two-stage detour waypoints
     public string OrderS1;
@@ -158,6 +181,8 @@ public sealed class LlmCallResult
     public string ViaS2;
     public string ViaS3;
     public string TacticalPlan;
+    public string SelectedDoctrine;
+    public string DoctrineReason;
 
     // Task 1 single-squad 1-token probe & permutation test
     public bool IsSingleProbe;
@@ -181,29 +206,95 @@ public static class TacticalGridMap
     public static readonly float[] ColEdgesX = { -100f, -38f, 22f, 82f, 142f };
     public static readonly float[] RowEdgesZ = { -90f, -30f, 30f, 90f };
 
-    public static readonly string[] LegalViaCodes = { "", "N2", "N3", "S1", "S2", "S3" };
+    public static readonly string[] LegalViaCodes = { "", "北2", "北3", "南1", "南2", "南3", "南4" };
+
+    public static readonly string[] AllDoctrineNames =
+    {
+        "重兵合围", "避实击虚", "防空狩猎", "缓步推进", "地利伏击", "绝境强攻"
+    };
+
+    public static string GetDoctrineName(StrategicDoctrine d)
+    {
+        switch (d)
+        {
+            case StrategicDoctrine.FocusFire: return "重兵合围";
+            case StrategicDoctrine.FlankAvoid: return "避实击虚";
+            case StrategicDoctrine.AntiAirHunt: return "防空狩猎";
+            case StrategicDoctrine.SteadyPush: return "缓步推进";
+            case StrategicDoctrine.TerrainTrap: return "地利伏击";
+            case StrategicDoctrine.DesperatePush: return "绝境强攻";
+            default: return "AI自选";
+        }
+    }
+
+    public static string GetDoctrineShortLabel(StrategicDoctrine d)
+    {
+        switch (d)
+        {
+            case StrategicDoctrine.FocusFire: return "合围";
+            case StrategicDoctrine.FlankAvoid: return "避实";
+            case StrategicDoctrine.AntiAirHunt: return "防空";
+            case StrategicDoctrine.SteadyPush: return "缓推";
+            case StrategicDoctrine.TerrainTrap: return "伏击";
+            case StrategicDoctrine.DesperatePush: return "绝境";
+            default: return "AI自选";
+        }
+    }
+
+    public static StrategicDoctrine ParseDoctrineArg(string raw)
+    {
+        string s = (raw ?? "").Trim();
+        if (string.IsNullOrEmpty(s) || string.Equals(s, "auto", StringComparison.OrdinalIgnoreCase) || s == "AI自选")
+            return StrategicDoctrine.Auto;
+        if (s.Contains("合围")) return StrategicDoctrine.FocusFire;
+        if (s.Contains("避实")) return StrategicDoctrine.FlankAvoid;
+        if (s.Contains("防空")) return StrategicDoctrine.AntiAirHunt;
+        if (s.Contains("缓")) return StrategicDoctrine.SteadyPush;
+        if (s.Contains("伏击")) return StrategicDoctrine.TerrainTrap;
+        if (s.Contains("绝境")) return StrategicDoctrine.DesperatePush;
+        return StrategicDoctrine.Auto;
+    }
 
     public static readonly GridCellInfo[] Cells =
     {
-        new GridCellInfo { Code = "N1", CenterX = -69f, CenterZ =  60f, ShortLabel = "N1 悬崖",         IsHazard = true },
-        new GridCellInfo { Code = "N2", CenterX =  -8f, CenterZ =  60f, ShortLabel = "N2 A点·开阔",     IsHazard = false },
-        new GridCellInfo { Code = "N3", CenterX =  52f, CenterZ =  60f, ShortLabel = "N3 北道·林岩",    IsHazard = false },
-        new GridCellInfo { Code = "N4", CenterX = 112f, CenterZ =  60f, ShortLabel = "N4 悬崖禁入",     IsHazard = true },
-        new GridCellInfo { Code = "M1", CenterX = -69f, CenterZ =   0f, ShortLabel = "M1 蓝基地",       IsHazard = false },
-        new GridCellInfo { Code = "M2", CenterX =  -8f, CenterZ =   0f, ShortLabel = "M2 大湖·涉水70%", IsHazard = true },
-        new GridCellInfo { Code = "M3", CenterX =  52f, CenterZ =   0f, ShortLabel = "M3 B点·密林42%",  IsHazard = false },
-        new GridCellInfo { Code = "M4", CenterX = 112f, CenterZ =   0f, ShortLabel = "M4 红基地",       IsHazard = false },
-        new GridCellInfo { Code = "S1", CenterX = -69f, CenterZ = -60f, ShortLabel = "S1 南快道",       IsHazard = false },
-        new GridCellInfo { Code = "S2", CenterX =  -8f, CenterZ = -60f, ShortLabel = "S2 C点·开阔",     IsHazard = false },
-        new GridCellInfo { Code = "S3", CenterX =  52f, CenterZ = -60f, ShortLabel = "S3 南坦途",       IsHazard = false },
-        new GridCellInfo { Code = "S4", CenterX = 112f, CenterZ = -60f, ShortLabel = "S4 红南道",       IsHazard = false }
+        new GridCellInfo { Code = "北1", CenterX = -69f, CenterZ =  60f, ShortLabel = "北1 悬崖",         IsHazard = true },
+        new GridCellInfo { Code = "北2", CenterX =  -8f, CenterZ =  60f, ShortLabel = "北2 A点·开阔",     IsHazard = false },
+        new GridCellInfo { Code = "北3", CenterX =  52f, CenterZ =  60f, ShortLabel = "北3 北道·林岩",    IsHazard = false },
+        new GridCellInfo { Code = "北4", CenterX = 112f, CenterZ =  60f, ShortLabel = "北4 悬崖禁入",     IsHazard = true },
+        new GridCellInfo { Code = "中1", CenterX = -69f, CenterZ =   0f, ShortLabel = "中1 蓝基地",       IsHazard = false },
+        new GridCellInfo { Code = "中2", CenterX =  -8f, CenterZ =   0f, ShortLabel = "中2 大湖·涉水70%", IsHazard = true },
+        new GridCellInfo { Code = "中3", CenterX =  52f, CenterZ =   0f, ShortLabel = "中3 B点·密林42%",  IsHazard = false },
+        new GridCellInfo { Code = "中4", CenterX = 112f, CenterZ =   0f, ShortLabel = "中4 红基地",       IsHazard = false },
+        new GridCellInfo { Code = "南1", CenterX = -69f, CenterZ = -60f, ShortLabel = "南1 南快道",       IsHazard = false },
+        new GridCellInfo { Code = "南2", CenterX =  -8f, CenterZ = -60f, ShortLabel = "南2 C点·开阔",     IsHazard = false },
+        new GridCellInfo { Code = "南3", CenterX =  52f, CenterZ = -60f, ShortLabel = "南3 南坦途",       IsHazard = false },
+        new GridCellInfo { Code = "南4", CenterX = 112f, CenterZ = -60f, ShortLabel = "南4 红南道",       IsHazard = false }
     };
 
     public static string WorldToGridCode(float x, float z)
     {
-        char row = z >= 30f ? 'N' : (z >= -30f ? 'M' : 'S');
+        string row = z >= 30f ? "北" : (z >= -30f ? "中" : "南");
         int col = x < -38f ? 1 : (x < 22f ? 2 : (x < 82f ? 3 : 4));
-        return row.ToString() + col.ToString(CultureInfo.InvariantCulture);
+        return row + col.ToString(CultureInfo.InvariantCulture);
+    }
+
+    public static readonly string[] DefaultDoctrineNames =
+    {
+        "重兵合围", "避实击虚", "防空狩猎", "缓步推进", "地利伏击", "绝境强攻"
+    };
+
+    public static string[] BuildShuffledDoctrines(int shuffleSeed)
+    {
+        var arr = (string[])DefaultDoctrineNames.Clone();
+        var rng = new System.Random(shuffleSeed);
+        for (int i = arr.Length - 1; i > 0; i--)
+        {
+            int j = rng.Next(i + 1);
+            string tmp = arr[i];
+            arr[i] = arr[j];
+            arr[j] = tmp;
+        }
+        return arr;
     }
 
     public static string NormalizeViaCode(string raw)
@@ -211,6 +302,11 @@ public static class TacticalGridMap
         if (string.IsNullOrWhiteSpace(raw)) return "";
         string s = raw.Trim().ToUpperInvariant();
         if (s == "NONE" || s == "NULL" || s == "无" || s == "直行") return "";
+        if (s == "N2") return "北2";
+        if (s == "N3") return "北3";
+        if (s == "S1") return "南1";
+        if (s == "S2") return "南2";
+        if (s == "S3") return "南3";
         for (int i = 0; i < LegalViaCodes.Length; i++)
         {
             if (LegalViaCodes[i].Length > 0 && s == LegalViaCodes[i])
@@ -223,11 +319,12 @@ public static class TacticalGridMap
     {
         switch (NormalizeViaCode(viaCode))
         {
-            case "N2": x = 10f; z = 62f; return true;  // A point open ground
-            case "N3": x = 42f; z = 48f; return true;  // North corridor bypass
-            case "S1": x = -64f; z = -56f; return true; // South open highway
-            case "S2": x = 6f; z = -66f; return true;  // C point open ground
-            case "S3": x = 52f; z = -58f; return true; // South dry flank to B
+            case "北2": x = 10f; z = 62f; return true;  // A point open ground
+            case "北3": x = 42f; z = 48f; return true;  // North corridor bypass
+            case "南1": x = -64f; z = -56f; return true; // South open highway
+            case "南2": x = 6f; z = -66f; return true;  // C point open ground
+            case "南3": x = 52f; z = -58f; return true; // South dry flank to B
+            case "南4": x = 112f; z = -58f; return true; // Red south corridor bypass
             default: x = 0f; z = 0f; return false;
         }
     }
@@ -242,11 +339,24 @@ public static class PromptBuilder
         rich.Append(EscapeRich(text));
     }
 
-    public static void AppendDynamic(StringBuilder plain, StringBuilder rich, string value)
+    public static void AppendDynamic(
+        StringBuilder plain,
+        StringBuilder rich,
+        string value,
+        string diffKey = null,
+        Dictionary<string, string> prevDiff = null,
+        Dictionary<string, string> nextDiff = null)
     {
         string safe = value ?? "";
         plain.Append(safe);
-        rich.Append("<b><color=#FFD54F>");
+        bool changed = false;
+        if (!string.IsNullOrEmpty(diffKey))
+        {
+            if (nextDiff != null) nextDiff[diffKey] = safe;
+            if (prevDiff != null && prevDiff.TryGetValue(diffKey, out string oldVal) && !string.Equals(oldVal, safe, StringComparison.Ordinal))
+                changed = true;
+        }
+        rich.Append(changed ? "<b><color=#FF6B6B>" : "<b><color=#FFD54F>");
         rich.Append(EscapeRich(safe));
         rich.Append("</color></b>");
     }
@@ -258,17 +368,26 @@ public static class PromptBuilder
         return s.Replace("<", "‹").Replace(">", "›");
     }
 
-    public static PromptPayload BuildStrategicPrompt(in TacticalSnapshot snap)
+    public static PromptPayload BuildStrategicPrompt(
+        in TacticalSnapshot snap,
+        StrategicDoctrine forcedDoctrine = StrategicDoctrine.Auto,
+        Dictionary<string, string> prevDiff = null,
+        Dictionary<string, string> nextDiff = null,
+        string[] doctrineOrder = null)
     {
-        var up = new StringBuilder(1600);
-        var ur = new StringBuilder(2600);
-        AppendSnapshotBody(in snap, up, ur);
-        if (!string.IsNullOrEmpty(snap.LastBluePlan))
+        var up = new StringBuilder(1900);
+        var ur = new StringBuilder(2900);
+        AppendSnapshotBody(in snap, up, ur, prevDiff, nextDiff);
+        if (forcedDoctrine != StrategicDoctrine.Auto)
         {
-            AppendStatic(up, ur, "\n上轮我方战术执行摘要: ");
-            AppendDynamic(up, ur, snap.LastBluePlan);
+            string dn = TacticalGridMap.GetDoctrineName(forcedDoctrine);
+            AppendStatic(up, ur, "\n【指定作战思想约束】: 本轮必须严格围绕 ");
+            AppendDynamic(up, ur, dn, "forced_doc", prevDiff, nextDiff);
+            AppendStatic(up, ur, " 来制定具体落地方案！");
         }
-        AppendStatic(up, ur, "\n请以高级战略参谋身份，直接给出下一阶段的【蓝军大战略方针】（85字以内紧凑中文，禁止JSON与Markdown，明确：①主保哪2个据点；②重坦S1与步狙S2走南路via:S2/S3还是北路via:N2绕开M2大湖；③局部二打一目标与S3无人机投弹/补给时机；若某队已全灭请忽略它）。");
+        string[] docs = (doctrineOrder != null && doctrineOrder.Length == 6) ? doctrineOrder : TacticalGridMap.DefaultDoctrineNames;
+        AppendStatic(up, ur, "\n选型参考: 己侧近点有双侧翼或敌重兵蹲一点→优先[避实击虚]; 先稳控近点再逐次扩展或已控2点保胜→优先[缓步推进]; 善用中2大湖/中3密林拖慢敌坦→优先[地利伏击]; 敌3队无人机活跃威胁我方→优先[防空狩猎]; 敌分队孤立可2打1速吃→优先[重兵合围]; 票数落后须速翻盘→优先[绝境强攻]。");
+        AppendStatic(up, ur, $"\n请先写why分析战局，再从【{string.Join(" / ", docs)}】选出最契合的1项，输出单行合法JSON（严禁Markdown，why在前）:\n{{\"why\":\"20-40字说明看到了什么局势与地利距离为何选它\",\"doctrine\":\"六选一\",\"strategy\":\"80字以内具体方案:写明先抢[己侧近点]哪个点、再夺哪第2点、1/2队走北3还是南2/南3绕湖、3队避开敌步狙节奏\"}}");
         return new PromptPayload
         {
             SystemPlain = LlamaServerHttpProvider.SystemPromptStrategic,
@@ -277,31 +396,35 @@ public static class PromptBuilder
         };
     }
 
-    public static PromptPayload BuildTask1ChoicePrompt(in TacticalSnapshot snap, bool includePlan)
+    public static PromptPayload BuildTask1ChoicePrompt(
+        in TacticalSnapshot snap,
+        bool includePlan,
+        Dictionary<string, string> prevDiff = null,
+        Dictionary<string, string> nextDiff = null)
     {
-        var up = new StringBuilder(1700);
-        var ur = new StringBuilder(2800);
-        AppendSnapshotBody(in snap, up, ur);
+        var up = new StringBuilder(2000);
+        var ur = new StringBuilder(3200);
+        AppendSnapshotBody(in snap, up, ur, prevDiff, nextDiff);
         if (!string.IsNullOrEmpty(snap.ActiveStrategy))
         {
-            AppendStatic(up, ur, "\n【高层当前大战略方针(请严格贯彻)】: ");
-            AppendDynamic(up, ur, snap.ActiveStrategy);
-        }
-        if (!string.IsNullOrEmpty(snap.LastBluePlan))
-        {
-            AppendStatic(up, ur, "\n上轮意图: ");
-            AppendDynamic(up, ur, snap.LastBluePlan);
+            string docPrefix = string.IsNullOrEmpty(snap.ActiveDoctrine) ? "" : $"[{snap.ActiveDoctrine}] ";
+            AppendStatic(up, ur, string.Format(CultureInfo.InvariantCulture,
+                "\n【高层大战略参考(制定于 {0:0.0}s，已过 {1:0.0}s；仅供参考，若战局已变以实时态势为准)】: ",
+                snap.StrategySimSec >= 0f ? snap.StrategySimSec : 0f,
+                snap.StrategyAgeSec >= 0f ? snap.StrategyAgeSec : 0f));
+            AppendDynamic(up, ur, docPrefix + snap.ActiveStrategy, "active_strat", prevDiff, nextDiff);
         }
 
-        AppendStatic(up, ur, "\n指令枚举: A=攻A点(N2) B=攻B点(M3) C=攻C点(S2) D=原地固守 E=回蓝基地M1补给维修");
-        AppendStatic(up, ur, "\n途经绕路枚举(V1/V2/V3): \"\"=直行 | \"N2\"=经A点北绕 | \"N3\"=经北道 | \"S1\"=经南快道 | \"S2\"=经C点南绕 | \"S3\"=经南坦途切B (无人机S3/已全灭/选D/E时一律填\"\")");
+        string homeBase = snap.PerspectiveIsBlue ? "中1" : "中4";
+        AppendStatic(up, ur, $"\n指令枚举: A=攻A点(北2) B=攻B点(中3) C=攻C点(南2) D=原地固守 E=回我方基地{homeBase}补给维修");
+        AppendStatic(up, ur, "\n途经绕路枚举(V1/V2): \"\"=直行 | \"北2\"=经北2绕 | \"北3\"=经北道 | \"南1\"=经南西道 | \"南2\"=经C点南绕 | \"南3\"=经南坦途 | \"南4\"=经南东道 (3队无人机V3/已全灭/选D/E一律填\"\")");
         if (includePlan)
         {
-            AppendStatic(up, ur, "\n输出单行合法JSON: {\"S1\":\"?\",\"V1\":\"?\",\"S2\":\"?\",\"V2\":\"?\",\"S3\":\"?\",\"V3\":\"?\",\"plan\":\"28字以内中文意图\"}");
+            AppendStatic(up, ur, "\n输出单行合法JSON（plan在前，严格按plan得出指令）: {\"plan\":\"35-65字因果说明: 先写看到了什么实时战况/警报，再写一致的S1/S2/S3指令\",\"S1\":\"?\",\"V1\":\"?\",\"S2\":\"?\",\"V2\":\"?\",\"S3\":\"?\",\"V3\":\"\"}");
         }
         else
         {
-            AppendStatic(up, ur, "\n严禁解释或换行，只输出单行JSON: {\"S1\":\"?\",\"V1\":\"?\",\"S2\":\"?\",\"V2\":\"?\",\"S3\":\"?\",\"V3\":\"?\"}");
+            AppendStatic(up, ur, "\n严禁解释或换行，只输出单行JSON: {\"S1\":\"?\",\"V1\":\"?\",\"S2\":\"?\",\"V2\":\"?\",\"S3\":\"?\",\"V3\":\"\"}");
         }
         return new PromptPayload
         {
@@ -311,25 +434,32 @@ public static class PromptBuilder
         };
     }
 
-    public static PromptPayload BuildSingleProbePrompt(in TacticalSnapshot snap, int squadIdx, bool permuted)
+    public static PromptPayload BuildSingleProbePrompt(
+        in TacticalSnapshot snap,
+        int squadIdx,
+        bool permuted,
+        Dictionary<string, string> prevDiff = null,
+        Dictionary<string, string> nextDiff = null)
     {
         var up = new StringBuilder(1400);
         var ur = new StringBuilder(2200);
-        AppendSnapshotBody(in snap, up, ur);
-        SquadBrief sq = (snap.BlueSquads != null && squadIdx >= 0 && squadIdx < snap.BlueSquads.Length)
-            ? snap.BlueSquads[squadIdx]
+        AppendSnapshotBody(in snap, up, ur, prevDiff, nextDiff);
+        SquadBrief[] mySquads = snap.PerspectiveIsBlue ? snap.BlueSquads : snap.RedSquads;
+        SquadBrief sq = (mySquads != null && squadIdx >= 0 && squadIdx < mySquads.Length)
+            ? mySquads[squadIdx]
             : default;
+        string homeBase = snap.PerspectiveIsBlue ? "中1" : "中4";
 
         AppendStatic(up, ur, "\n单队紧急决策目标: ");
-        AppendDynamic(up, ur, $"{sq.Code}({sq.Name}@{sq.GridCode})");
+        AppendDynamic(up, ur, $"S{squadIdx + 1}({sq.Name}@格{sq.GridCode})", "probe_sq", prevDiff, nextDiff);
         AppendStatic(up, ur, "\n可选动作字母映射:\n");
         if (!permuted)
         {
-            AppendStatic(up, ur, "A = 进攻/争夺 A点(北·N2)\nB = 进攻/争夺 B点(中·M3)\nC = 进攻/争夺 C点(南·S2)\nD = 原地固守警戒\nE = 撤回蓝方基地M1补给维修\n");
+            AppendStatic(up, ur, $"A = 进攻/争夺 A点(北·北2)\nB = 进攻/争夺 B点(中·中3)\nC = 进攻/争夺 C点(南·南2)\nD = 原地固守警戒\nE = 撤回我方基地{homeBase}补给维修\n");
         }
         else
         {
-            AppendStatic(up, ur, "A = 进攻/争夺 C点(南·S2)\nB = 撤回蓝方基地M1补给维修\nC = 进攻/争夺 A点(北·N2)\nD = 进攻/争夺 B点(中·M3)\nE = 原地固守警戒\n");
+            AppendStatic(up, ur, $"A = 进攻/争夺 C点(南·南2)\nB = 撤回我方基地{homeBase}补给维修\nC = 进攻/争夺 A点(北·北2)\nD = 进攻/争夺 B点(中·中3)\nE = 原地固守警戒\n");
         }
         AppendStatic(up, ur, "只回复单个大写字母(A/B/C/D/E)，不要解释。");
 
@@ -341,27 +471,36 @@ public static class PromptBuilder
         };
     }
 
-    public static PromptPayload BuildTask2HeadlinesPrompt(in TacticalSnapshot snap, NewsHeadlineStyle style)
+    public static PromptPayload BuildTask2HeadlinesPrompt(
+        in TacticalSnapshot snap,
+        NewsHeadlineStyle style,
+        Dictionary<string, string> prevDiff = null,
+        Dictionary<string, string> nextDiff = null)
     {
-        var up = new StringBuilder(1600);
-        var ur = new StringBuilder(2600);
-        AppendSnapshotBody(in snap, up, ur);
+        var up = new StringBuilder(1700);
+        var ur = new StringBuilder(2800);
+        AppendSnapshotBody(in snap, up, ur, prevDiff, nextDiff);
         if (style == NewsHeadlineStyle.Tabloid)
         {
             AppendStatic(up, ur, "\n生成要求: 风格=");
-            AppendDynamic(up, ur, "毒舌爆款小报");
-            AppendStatic(up, ur, "，请直接输出3条带吐槽、反讽或悬念的标题党战地头条（编号1. 2. 3.，每条14-28字，直戳某方失误、趟M2大湖减速、空弹哑火或反杀高光）。");
+            AppendDynamic(up, ur, "毒舌爆款小报", "news_style", prevDiff, nextDiff);
+            AppendStatic(up, ur, "，请直接输出3条带吐槽、反讽或悬念的标题党战地头条（编号1. 2. 3.，每条14-28字，直戳某方失误、趟中2大湖减速、空弹哑火或反杀高光）。");
         }
         else if (style == NewsHeadlineStyle.SoldierTweets)
         {
+            if (!string.IsNullOrEmpty(snap.BattleHistoryLog))
+            {
+                AppendStatic(up, ur, "\n[近期战况参考]\n");
+                AppendDynamic(up, ur, snap.BattleHistoryLog, "hist_log", prevDiff, nextDiff);
+            }
             AppendStatic(up, ur, "\n生成要求: 风格=");
-            AppendDynamic(up, ur, "士兵推特(前线社交动态)");
-            AppendStatic(up, ur, "，请以场上真实存活兵种的第一人称口吻，直接输出3条鲜活的战地短推文（格式：@蓝军重坦车长: ... #标签，可含1条红军视角；每条35字以内，必须紧扣真实网格位置、M2大湖泥泞、缺油空弹或投弹机空袭等真实战况，严禁编造场外设定）。");
+            AppendDynamic(up, ur, "士兵推特(前线社交动态)", "news_style", prevDiff, nextDiff);
+            AppendStatic(up, ur, "，请以场上【活>0】真实存活兵种的第一人称口吻（严禁以已全灭小队口吻发推），直接输出3条鲜活的战地短推文（格式：@蓝军重坦车长: ... #标签，可含1条红军存活兵种视角；每条35字以内，必须紧扣真实网格位置(如中2大湖泥泞/南2抢点)、缺油空弹或投弹机空袭等真实战况，严禁编造场外设定）。");
         }
         else
         {
             AppendStatic(up, ur, "\n生成要求: 风格=");
-            AppendDynamic(up, ur, "战地突发头条");
+            AppendDynamic(up, ur, "战地突发头条", "news_style", prevDiff, nextDiff);
             AppendStatic(up, ur, "，请直接输出3条不同角度的新闻标题（编号1. 2. 3.，每条14-26字，短促有力有画面感）。");
         }
         return new PromptPayload
@@ -372,18 +511,28 @@ public static class PromptBuilder
         };
     }
 
-    public static PromptPayload BuildTask3ChatPrompt(in TacticalSnapshot snap, string userQuestion)
+    public static PromptPayload BuildTask3ChatPrompt(
+        in TacticalSnapshot snap,
+        string userQuestion,
+        Dictionary<string, string> prevDiff = null,
+        Dictionary<string, string> nextDiff = null)
     {
-        var up = new StringBuilder(1600);
-        var ur = new StringBuilder(2600);
-        AppendSnapshotBody(in snap, up, ur);
+        var up = new StringBuilder(2200);
+        var ur = new StringBuilder(3400);
+        AppendSnapshotBody(in snap, up, ur, prevDiff, nextDiff);
         if (!string.IsNullOrEmpty(snap.ActiveStrategy))
         {
-            AppendStatic(up, ur, "\n当前战略方针: ");
-            AppendDynamic(up, ur, snap.ActiveStrategy);
+            string docPrefix = string.IsNullOrEmpty(snap.ActiveDoctrine) ? "" : $"[{snap.ActiveDoctrine}] ";
+            AppendStatic(up, ur, "\n当前战略参考: ");
+            AppendDynamic(up, ur, docPrefix + snap.ActiveStrategy, "active_strat", prevDiff, nextDiff);
+        }
+        if (!string.IsNullOrEmpty(snap.BattleHistoryLog))
+        {
+            AppendStatic(up, ur, "\n[本局关键战况与红蓝双方决策时间线]\n");
+            AppendDynamic(up, ur, snap.BattleHistoryLog, "hist_log", prevDiff, nextDiff);
         }
         AppendStatic(up, ur, "\n测试者提问: ");
-        AppendDynamic(up, ur, string.IsNullOrWhiteSpace(userQuestion) ? "当前哪边占优？三支小队下一步怎么走位配合作战？" : userQuestion.Trim());
+        AppendDynamic(up, ur, string.IsNullOrWhiteSpace(userQuestion) ? "当前哪边占优？三支小队下一步怎么走位配合作战？" : userQuestion.Trim(), "user_q", prevDiff, nextDiff);
         return new PromptPayload
         {
             SystemPlain = LlamaServerHttpProvider.SystemPromptTask3Chat,
@@ -392,28 +541,50 @@ public static class PromptBuilder
         };
     }
 
-    static void AppendSnapshotBody(in TacticalSnapshot s, StringBuilder p, StringBuilder r)
+    static void AppendSnapshotBody(
+        in TacticalSnapshot s,
+        StringBuilder p,
+        StringBuilder r,
+        Dictionary<string, string> prevDiff,
+        Dictionary<string, string> nextDiff)
     {
+        bool isBlue = s.PerspectiveIsBlue;
+        string myCamp = isBlue ? "蓝军" : "红军";
+        string enCamp = isBlue ? "红军" : "蓝军";
+        string myBase = isBlue ? "中1" : "中4";
+        string enBase = isBlue ? "中4" : "中1";
+        int myTickets = isBlue ? s.BlueTickets : s.RedTickets;
+        int enTickets = isBlue ? s.RedTickets : s.BlueTickets;
+        int myOwned = isBlue ? s.BlueOwned : s.RedOwned;
+        int enOwned = isBlue ? s.RedOwned : s.BlueOwned;
+        int myDepotA = isBlue ? s.BlueDepotAmmo : s.RedDepotAmmo;
+        int myDepotF = isBlue ? s.BlueDepotFuelL : s.RedDepotFuelL;
+        int enDepotA = isBlue ? s.RedDepotAmmo : s.BlueDepotAmmo;
+        int enDepotF = isBlue ? s.RedDepotFuelL : s.BlueDepotFuelL;
+
+        AppendStatic(p, r, $"我方阵营:{myCamp}(S1/S2/S3,基地{myBase}) | 敌方:{enCamp}(敌1/敌2/敌3,基地{enBase})\n");
+        if (!string.IsNullOrEmpty(s.HomeTerrainSummary))
+            AppendStatic(p, r, $"我方基地地利: {s.HomeTerrainSummary}\n");
         AppendStatic(p, r, "时间:");
-        AppendDynamic(p, r, string.Format(CultureInfo.InvariantCulture, "{0:0.0}s", s.SimSeconds));
+        AppendDynamic(p, r, string.Format(CultureInfo.InvariantCulture, "{0:0.0}s", s.SimSeconds), "sim_t", prevDiff, nextDiff);
         AppendStatic(p, r, " 状态:");
-        AppendDynamic(p, r, s.BattlePhase ?? "待命");
-        AppendStatic(p, r, " | 票数 蓝:");
-        AppendDynamic(p, r, s.BlueTickets.ToString(CultureInfo.InvariantCulture));
-        AppendStatic(p, r, " 红:");
-        AppendDynamic(p, r, s.RedTickets.ToString(CultureInfo.InvariantCulture));
-        AppendStatic(p, r, " | 占点 蓝");
-        AppendDynamic(p, r, s.BlueOwned.ToString(CultureInfo.InvariantCulture));
-        AppendStatic(p, r, "/红");
-        AppendDynamic(p, r, s.RedOwned.ToString(CultureInfo.InvariantCulture));
-        AppendStatic(p, r, "\n后勤库存 蓝基地M1(弹");
-        AppendDynamic(p, r, s.BlueDepotAmmo.ToString(CultureInfo.InvariantCulture));
+        AppendDynamic(p, r, s.BattlePhase ?? "待命", "phase", prevDiff, nextDiff);
+        AppendStatic(p, r, " | 票数 我方:");
+        AppendDynamic(p, r, myTickets.ToString(CultureInfo.InvariantCulture), "myt", prevDiff, nextDiff);
+        AppendStatic(p, r, " 敌方:");
+        AppendDynamic(p, r, enTickets.ToString(CultureInfo.InvariantCulture), "ent", prevDiff, nextDiff);
+        AppendStatic(p, r, " | 占点 我");
+        AppendDynamic(p, r, myOwned.ToString(CultureInfo.InvariantCulture), "myo", prevDiff, nextDiff);
+        AppendStatic(p, r, "/敌");
+        AppendDynamic(p, r, enOwned.ToString(CultureInfo.InvariantCulture), "eno", prevDiff, nextDiff);
+        AppendStatic(p, r, $"\n后勤 我方基地{myBase}(弹");
+        AppendDynamic(p, r, myDepotA.ToString(CultureInfo.InvariantCulture), "mya", prevDiff, nextDiff);
         AppendStatic(p, r, "/油");
-        AppendDynamic(p, r, $"{s.BlueDepotFuelL}L");
-        AppendStatic(p, r, ") 红基地M4(弹");
-        AppendDynamic(p, r, s.RedDepotAmmo.ToString(CultureInfo.InvariantCulture));
+        AppendDynamic(p, r, $"{myDepotF}L", "myf", prevDiff, nextDiff);
+        AppendStatic(p, r, $") 敌基地{enBase}(弹");
+        AppendDynamic(p, r, enDepotA.ToString(CultureInfo.InvariantCulture), "ena", prevDiff, nextDiff);
         AppendStatic(p, r, "/油");
-        AppendDynamic(p, r, $"{s.RedDepotFuelL}L");
+        AppendDynamic(p, r, $"{enDepotF}L", "enf", prevDiff, nextDiff);
         AppendStatic(p, r, ")\n");
 
         if (s.Outposts != null)
@@ -422,71 +593,122 @@ public static class PromptBuilder
             for (int i = 0; i < s.Outposts.Length; i++)
             {
                 ref readonly OutpostBrief op = ref s.Outposts[i];
-                string ownerStr = op.Contested ? "争夺中" : (op.Owner == 1 ? "蓝占" : (op.Owner == 2 ? "红占" : "中立"));
-                string gCode = string.IsNullOrEmpty(op.GridCode) ? (op.Label == 'A' ? "N2" : (op.Label == 'B' ? "M3" : "S2")) : op.GridCode;
+                byte myCode = isBlue ? (byte)1 : (byte)2;
+                byte enCode = isBlue ? (byte)2 : (byte)1;
+                string ownerStr = op.Contested ? "争夺中" : (op.Owner == myCode ? "我占" : (op.Owner == enCode ? "敌占" : "中立"));
+                int relCap = isBlue ? op.CapturePct : -op.CapturePct;
+                string mySum = isBlue ? op.BlueSummary : op.RedSummary;
+                string enSum = isBlue ? op.RedSummary : op.BlueSummary;
+                string gCode = string.IsNullOrEmpty(op.GridCode) ? (op.Label == 'A' ? "北2" : (op.Label == 'B' ? "中3" : "南2")) : op.GridCode;
+                string opKey = "op" + op.Label;
                 AppendStatic(p, r, $"{op.Label}({op.Direction}·{gCode}): ");
-                AppendDynamic(p, r, $"{ownerStr}({op.CapturePct:+#;-#;0}%)");
-                AppendStatic(p, r, " 蓝[");
-                AppendDynamic(p, r, string.IsNullOrEmpty(op.BlueSummary) ? "无" : op.BlueSummary);
-                AppendStatic(p, r, "] 红[");
-                AppendDynamic(p, r, string.IsNullOrEmpty(op.RedSummary) ? "无" : op.RedSummary);
+                AppendDynamic(p, r, $"{ownerStr}({relCap:+#;-#;0}%)", opKey + "_st", prevDiff, nextDiff);
+                AppendStatic(p, r, " 我[");
+                AppendDynamic(p, r, string.IsNullOrEmpty(mySum) ? "无" : mySum, opKey + "_my", prevDiff, nextDiff);
+                AppendStatic(p, r, "] 敌[");
+                AppendDynamic(p, r, string.IsNullOrEmpty(enSum) ? "无" : enSum, opKey + "_en", prevDiff, nextDiff);
                 AppendStatic(p, r, "]\n");
             }
         }
 
-        if (s.BlueSquads != null)
+        SquadBrief[] mySquads = isBlue ? s.BlueSquads : s.RedSquads;
+        SquadBrief[] enSquads = isBlue ? s.RedSquads : s.BlueSquads;
+
+        if (mySquads != null)
         {
-            AppendStatic(p, r, "[我方(蓝军)3小队]\n");
-            for (int i = 0; i < s.BlueSquads.Length; i++)
+            AppendStatic(p, r, $"[我方({myCamp})3小队]\n");
+            for (int i = 0; i < mySquads.Length; i++)
             {
-                ref readonly SquadBrief sq = ref s.BlueSquads[i];
+                ref readonly SquadBrief sq = ref mySquads[i];
+                string sk = "S" + (i + 1);
                 if (sq.AliveCount <= 0)
                 {
-                    AppendStatic(p, r, $"{sq.Code} {sq.Name}({sq.Composition}): ");
-                    AppendDynamic(p, r, "活0/" + sq.TotalCount + " 【已全灭-必须填D/空via,严禁操作】");
+                    AppendStatic(p, r, $"{sk} {sq.Name}({sq.Composition}): ");
+                    AppendDynamic(p, r, "活0/" + sq.TotalCount + " 【已全灭-必须填D/空via,严禁操作】", sk + "_st", prevDiff, nextDiff);
                     AppendStatic(p, r, "\n");
                     continue;
                 }
+                float spd = sq.MoveSpeedMps > 0.5f ? sq.MoveSpeedMps : (i == 0 ? 9f : (i == 1 ? 12f : 14f));
+                int etaA = (int)Math.Round(sq.DistToA / spd);
+                int etaB = (int)Math.Round(sq.DistToB / spd);
+                int etaC = (int)Math.Round(sq.DistToC / spd);
+                int etaBase = (int)Math.Round(sq.DistToBase / spd);
+                string holdTxt = sq.OrderHoldSec > 0.1f ? $"[已执行{sq.OrderHoldSec:0.0}s]" : "";
                 string fuelStr = sq.UsesFuel ? $" 油{sq.AvgFuelPct}%" : "";
                 string depotTag = sq.InDepot ? "[补给圈内]" : "";
-                AppendStatic(p, r, $"{sq.Code} {sq.Name}({sq.Composition}): ");
-                AppendDynamic(p, r, $"活{sq.AliveCount}/{sq.TotalCount} 血{sq.AvgHpPct}% 弹{sq.AvgAmmoPct}%{fuelStr}(空弹{sq.ZeroAmmoCount})");
+                bool lowHp = (i < 2 && sq.AvgHpPct < 45) || (i == 2 && sq.AvgHpPct < 55);
+                bool lowSup = sq.AvgAmmoPct < 25 || sq.ZeroAmmoCount > 0 || (sq.UsesFuel && sq.AvgFuelPct < (i == 2 ? 40 : 24));
+                bool readyAtBase = sq.InDepot && sq.AvgHpPct >= 75 && sq.AvgAmmoPct >= 80 && (!sq.UsesFuel || sq.AvgFuelPct >= 80);
+                string statusTag;
+                if (!sq.InDepot && (lowHp || lowSup))
+                {
+                    statusTag = " 【⚠️本队须撤E回补】";
+                }
+                else if (readyAtBase)
+                {
+                    statusTag = " 【✅满编禁E/D→必攻A/B/C】";
+                }
+                else if (sq.InDepot)
+                {
+                    statusTag = " 【补给维修中】";
+                }
+                else
+                {
+                    statusTag = " 【状态健康→禁选E!继续作战/抢点】";
+                    string curOrd = (sq.CurrentOrder ?? "").ToUpperInvariant();
+                    int ordIdx = curOrd == "A" ? 0 : (curOrd == "B" ? 1 : (curOrd == "C" ? 2 : -1));
+                    if (ordIdx >= 0 && s.Outposts != null && ordIdx < s.Outposts.Length)
+                    {
+                        ref readonly OutpostBrief targetOp = ref s.Outposts[ordIdx];
+                        byte ownC = isBlue ? (byte)1 : (byte)2;
+                        float dTarget = ordIdx == 0 ? sq.DistToA : (ordIdx == 1 ? sq.DistToB : sq.DistToC);
+                        if ((targetOp.Owner != ownC || targetOp.Contested) && sq.OrderHoldSec > 0.5f && sq.OrderHoldSec < 16f && dTarget > 22f)
+                            statusTag = $" 【健康夺{curOrd}行军中→保持原令勿折返,禁选E】";
+                        else if (myOwned >= 2 && targetOp.Owner == ownC)
+                            statusTag = $" 【健康稳守已占{curOrd}点→守点协防,禁选E】";
+                    }
+                }
+
+                AppendStatic(p, r, $"{sk} {sq.Name}({sq.Composition}): ");
+                AppendDynamic(p, r, $"活{sq.AliveCount}/{sq.TotalCount} 血{sq.AvgHpPct}% 弹{sq.AvgAmmoPct}%{fuelStr}(空弹{sq.ZeroAmmoCount}){statusTag}", sk + "_st", prevDiff, nextDiff);
                 AppendStatic(p, r, " 位于:");
-                AppendDynamic(p, r, $"格{sq.GridCode}({sq.NearestLandmark}{depotTag})");
-                AppendStatic(p, r, " 距A/B/C/基:");
-                AppendDynamic(p, r, $"{sq.DistToA:0}/{sq.DistToB:0}/{sq.DistToC:0}/{sq.DistToBase:0}m");
+                AppendDynamic(p, r, $"格{sq.GridCode}({sq.NearestLandmark}{depotTag})", sk + "_pos", prevDiff, nextDiff);
+                AppendStatic(p, r, " 距A/B/C/基(行军耗时):");
+                AppendDynamic(p, r, $"{sq.DistToA:0}m({etaA}s)/{sq.DistToB:0}m({etaB}s)/{sq.DistToC:0}m({etaC}s)/{sq.DistToBase:0}m({etaBase}s)", sk + "_dist", prevDiff, nextDiff);
                 AppendStatic(p, r, " 上轮:");
-                AppendDynamic(p, r, FormatOrderAndVia(sq.CurrentOrder, sq.CurrentVia));
+                AppendDynamic(p, r, FormatOrderAndVia(sq.CurrentOrder, sq.CurrentVia) + holdTxt, sk + "_ord", prevDiff, nextDiff);
                 AppendStatic(p, r, "\n");
             }
         }
 
-        if (s.RedSquads != null)
+        if (enSquads != null)
         {
-            AppendStatic(p, r, "[敌方(红军)3小队情报]\n");
-            for (int i = 0; i < s.RedSquads.Length; i++)
+            AppendStatic(p, r, $"[敌方({enCamp})3小队公开情报 · 敌令未知]\n");
+            for (int i = 0; i < enSquads.Length; i++)
             {
-                ref readonly SquadBrief rq = ref s.RedSquads[i];
+                ref readonly SquadBrief rq = ref enSquads[i];
+                string rk = "E" + (i + 1);
+                string dispName = $"敌{i + 1}队·{rq.Name}";
                 if (rq.AliveCount <= 0)
                 {
-                    AppendStatic(p, r, $"{rq.Code} {rq.Name}: ");
-                    AppendDynamic(p, r, $"活0/{rq.TotalCount} 【已全灭】");
+                    AppendStatic(p, r, $"{dispName}: ");
+                    AppendDynamic(p, r, $"活0/{rq.TotalCount} 【已全灭】", rk + "_st", prevDiff, nextDiff);
                     AppendStatic(p, r, "\n");
                     continue;
                 }
                 string fuelStr = rq.UsesFuel ? $" 油{rq.AvgFuelPct}%" : "";
-                AppendStatic(p, r, $"{rq.Code} {rq.Name}: ");
-                AppendDynamic(p, r, $"活{rq.AliveCount}/{rq.TotalCount} 血{rq.AvgHpPct}% 弹{rq.AvgAmmoPct}%{fuelStr}");
+                AppendStatic(p, r, $"{dispName}: ");
+                AppendDynamic(p, r, $"活{rq.AliveCount}/{rq.TotalCount} 血{rq.AvgHpPct}% 弹{rq.AvgAmmoPct}%{fuelStr}", rk + "_st", prevDiff, nextDiff);
                 AppendStatic(p, r, " 位于:");
-                AppendDynamic(p, r, $"格{rq.GridCode}({rq.NearestLandmark ?? "前线"})");
-                AppendStatic(p, r, " 现令:");
-                AppendDynamic(p, r, FormatOrderTag(rq.CurrentOrder));
+                AppendDynamic(p, r, $"格{rq.GridCode}({rq.NearestLandmark ?? "前线"})", rk + "_pos", prevDiff, nextDiff);
+                AppendStatic(p, r, " 动向:");
+                AppendDynamic(p, r, string.IsNullOrEmpty(rq.ObservableStatus) ? "前线机动" : rq.ObservableStatus, rk + "_obs", prevDiff, nextDiff);
                 AppendStatic(p, r, "\n");
             }
         }
 
         AppendStatic(p, r, "战局警报: ");
-        AppendDynamic(p, r, string.IsNullOrEmpty(s.RecentEvents) ? "暂无异常" : s.RecentEvents);
+        AppendDynamic(p, r, string.IsNullOrEmpty(s.RecentEvents) ? "暂无异常" : s.RecentEvents, "events", prevDiff, nextDiff);
     }
 
     public static string FormatOrderTag(string code)
@@ -601,7 +823,8 @@ public static class TraditionalRtsAi
         int probeSquadIdx = 0,
         LlmCallOptions opts = default)
     {
-        DecideOrders(in snap, isBlue: true, out string o1, out string o2, out string o3);
+        bool isBlue = opts.LayerTag != null ? opts.IsBlueTeam : snap.PerspectiveIsBlue;
+        DecideOrders(in snap, isBlue: isBlue, out string o1, out string o2, out string o3);
 
         string summary;
         string plan = $"规则AI兜底: S1->{o1}, S2->{o2}, S3->{o3}（近点与补给阈值贪心）";
@@ -611,7 +834,31 @@ public static class TraditionalRtsAi
         }
         else if (taskType == LlmTaskType.StrategicPlan)
         {
-            summary = "【兜底战略】红军分兵抢点，蓝军稳守1-2个据点并及时回M1基地补给，避免孤军深入。";
+            string dName = opts.ForcedDoctrine != StrategicDoctrine.Auto ? TacticalGridMap.GetDoctrineName(opts.ForcedDoctrine) : "缓步推进";
+            string baseName = isBlue ? "中1" : "中4";
+            summary = $"稳控两翼据点并及时轮换回我方基地{baseName}补给，避免孤军深入。";
+            var fbStrat = new LlmCallResult
+            {
+                TaskType = taskType,
+                Source = sourceReason,
+                Prompt = prompt,
+                ThinkingText = "",
+                RawOutput = string.IsNullOrEmpty(rawPreview) ? summary : rawPreview,
+                DisplaySummary = summary,
+                SelectedDoctrine = dName,
+                DoctrineReason = "连接异常启用兜底战略",
+                WallLatencyMs = wallLatencyMs,
+                ModelName = "TraditionalAI",
+                BackendLabel = backendLabel ?? "fallback",
+                FormatValid = false,
+                UsedThinking = opts.EnableThinking,
+                UsedSeed = opts.Seed,
+                UsedTemp = opts.Temperature,
+                LayerTag = opts.LayerTag ?? "兜底",
+                IsBlueTeam = isBlue,
+                OrderS1 = o1, OrderS2 = o2, OrderS3 = o3, ViaS1 = "", ViaS2 = "", ViaS3 = "", TacticalPlan = plan, ProbeChoice = o1
+            };
+            return fbStrat;
         }
         else if (taskType == LlmTaskType.NewsHeadlines)
         {
@@ -651,6 +898,7 @@ public static class TraditionalRtsAi
             UsedSeed = opts.Seed,
             UsedTemp = opts.Temperature,
             LayerTag = opts.LayerTag ?? "兜底",
+            IsBlueTeam = isBlue,
             OrderS1 = o1,
             OrderS2 = o2,
             OrderS3 = o3,
@@ -687,52 +935,71 @@ public sealed class LlamaServerHttpProvider
     readonly string modelName;
     readonly string backendLabel;
 
-    // Shared factual game-meta & 4x3 terrain rules so KV cache reuses the invariant prefix cleanly
+    // Shared factual game-meta & 4x3 terrain rules (100% faction-neutral so Blue & Red share one KV cache & zero open-book overfitting)
     const string GameMetaRules =
-        "战场规则与真实玩法攻略（非现实常识，务必严格遵守）：\n" +
-        "1. 【全图透明无战争迷雾】：红蓝随时看见全图所有单位位置（不存在“侦察/探路”机制）。\n" +
-        "2. 【4x3战术网格与地形代价】：\n" +
-        "   - 北排: N1(悬崖多)|N2(★A点,开阔84%)|N3(林岩北道)|N4(高地悬崖85%禁入)\n" +
-        "   - 中排: M1(★蓝方补给基地,开阔)|M2(★中心大湖,水81%!坦克涉水降速至70%,步兵禁入)|M3(★B点,46%密林,坦克林地降速至42%)|M4(★红方补给基地)\n" +
-        "   - 南排: S1(开阔90%)|S2(★C点,开阔66%)|S3(开阔83%,南路切B极佳跳板)|S4(红军南路开阔)\n" +
-        "   - 【绕路铁律】：从M1直线去B点会穿过M2大湖严重减速，高优先让地面重坦走南线via:\"S2\"/\"S3\"或北线via:\"N2\"/\"N3\"干地包抄！\n" +
-        "3. 【胜负机制】：占1点每秒扣敌2票；圈内双方都有地面兵则争夺冻结。稳占2个点(2:1)即持续赢票，不必三线硬拼。\n" +
-        "4. 【真实兵种数值与克制（无护甲减伤！）】：\n" +
-        "   - S1/R1 装甲主力(6重坦): 100血/50m射程/25伤/24炮/油续航约43秒，占点权重3；【绝对打不到无人机】！血<50%履带战损降速。\n" +
-        "   - S2/R2 摩托步狙队(8步兵+4狙击,全员骑电动摩托): 12m/s极速且不耗油！无护甲减伤下总DPS高于坦克且能防空！步兵38m/60发，狙击66m/20发【2枪击落无人机、比坦克远16m白嫖】；12人占点极快；最怕敌方无人机炸弹10m AOE瞬秒。\n" +
-        "   - S3/R3 投弹无人机(3架): 14m/s无视湖泊悬崖，每架仅4枚重磅炸弹(10m AOE步兵110伤瞬秒、坦克68伤两颗摧毁，会误伤10m内友军)，【油箱极短仅飞约17秒】，【0占点权重且打不到敌方无人机】，绝不能只派S3占空点；缺油(<25%)或空弹立刻单独选E回基地M1。\n" +
-        "5. 【防幻觉铁律】：状态显示“活0/N【已全灭】”的小队已彻底阵亡无法移动或补给！它必须固定下令D且via填\"\"，战术说明严禁再提及该队！";
+        "战场规则与SimCore物理规律（非现实常识，务必严格遵守）：\n" +
+        "1. 【全图位置公开但敌令未知】：双方可看见彼此单位位置与状态，但看不到敌方隐藏指令（无侦察/探路机制）。\n" +
+        "2. 【4x3战术网格(每格60m×60m)与地形】：\n" +
+        "   - 北排: 北1(悬崖多)|北2(★A点,开阔84%)|北3(林岩北道)|北4(悬崖禁入)\n" +
+        "   - 中排: 中1(★蓝军补给基地,不可占点,+5血/s)|中2(★中心大湖,水81%!坦克涉水70%降速,步兵禁入)|中3(★B点,46%密林,坦克林地42%极慢)|中4(★红军补给基地,不可占点,+5血/s)\n" +
+        "   - 南排: 南1(蓝南快道)|南2(★C点,开阔66%)|南3(开阔83%,南路切B极佳跳板)|南4(红南快道)\n" +
+        "3. 【各兵种移速与绕路防折返】：\n" +
+        "   - S1(6重坦): 开阔9m/s(约7s/格),中2湖6.3m/s(10s/格),中3密林3.8m/s(16s/格)。\n" +
+        "   - S2(8步4狙全摩托): 摩托12m/s(约5s/格,林地9.8m/s),下车交战3m/s；防空与占点最快。\n" +
+        "   - S3(3投弹机,32血): 空中14m/s(4.3s/格,无视湖崖),油箱约17s,装弹12s。\n" +
+        "   - 绕路禁倒走: 去远点跨越中2大湖时，从偏东侧(中4)去A(北2)经\"北3\"、去C(南2)经\"南3\"; 从偏西侧(中1)去B(中3)经\"南2\"或\"南3\"; 已在北线(北1/北2/北3)去A/B时V只能填\"\"或\"北3\"，严禁填\"南2\"绕回南边; 已在目标同格或相邻格填\"\"直扑。合理行军且无警报时保持原令禁折返。\n" +
+        "4. 【保命与休整出击双铁律（阵亡永不复活！）】：\n" +
+        "   - ①撤退条件: 前线小队残血(当前存活单位均血<45%，仅看血%不看减员数！)或低弹油(S3油<40%/其他<25%)才选E回我方基地维修(+5血/s，重坦9s/步狙5s/机3s回满)。\n" +
+        "   - ②满编禁挂机: 只要小队在我方基地补给圈且血>=75%、弹>=80%、油>=80%（含开局0s），【严禁填E或D原地挂机/空转】，必须立刻选A/B/C出击作战！\n" +
+        "   - ③各队独立撤退铁律: 仅自身标【⚠️本队须撤E回补】的那1支小队选E；标【状态健康→禁选E】的小队严禁陪跑选E（严禁因S3低油回基地就把健康S1/S2也撤回E丢点）！\n" +
+        "5. 【SimCore客观战损与开局协同律（无固定必胜套路！）】：\n" +
+        "   - 胜负与双点博弈: 仅A/B/C三点可占，占1点每秒扣敌2票，稳控2点持续赢票！若占点落后(如1:2)且己占点无敌军，严禁双队死蹲空点，须派兵推夺第2点。\n" +
+        "   - 先抢己侧近点+多种交战律: 实测S1重坦1v1必败于满编敌2队步狙(0/6全灭)，但【S1+S2局部2打1】6.4s灭敌坦、14.2s灭敌步狙！无论选用何种战略，开局(0s)务必以快照[己侧近点]为首选目标先站稳脚跟（严禁开局就长途13s孤军冲入敌侧近点送死），站稳后再按战略选择集中合围、分进偷点(避实击虚)、干地伏击或清场推进！\n" +
+        "   - 投弹机S3防全灭铁律: ①开局0s敌2队步狙行向未明，【严禁让S3独自飞往远端无人护航据点送死(66m狙击4.1s全灭且0伤害)】！开局S3必须飞向己方S1+S2共赴的同一[己侧近点]上空协同压制，或待敌1队重坦脱离敌2队防空圈单独现身后再精确空袭；②炸静止/交战/涉水入林敌1队收效极高，炸高速移动坦克几乎0伤害；③投弹后油<45%或遇敌步狙迫近选E回基地，满油弹后立刻再出击，禁续填E或前线悬停D！\n" +
+        "   - 对手未知: 敌方同样具备智能指挥、绕路、保命与协同反制能力，会根据我方动向伏击或偷点，务必结合实时态势灵活应对！\n" +
+        "6. 【全灭禁用】：显示“活0/N【已全灭】”的小队固定填D且via:\"\"，战术说明严禁再提及该队。";
 
     public const string SystemPromptStrategic =
-        "你是现代RTS蓝军高级战略参谋（高层System 2深度规划官），对手红军运行贪心近点脚本（只会盲目分兵抢未占点、不懂绕湖与兵种克制）。\n" +
+        "你是现代RTS战场高级战略参谋（System 2），为当前所属阵营制定宏观作战思路。\n" +
         GameMetaRules + "\n" +
-        "任务：输出下一阶段的蓝军大战略方针（85字以内紧凑中文，禁止JSON/Markdown/分条长篇）。必须明确：①主保哪2个据点；②重坦S1和步狙S2如何利用S1/S2/S3或N2绕开M2大湖；③如何局部2队合击吃掉红军单路与防空/投弹/回补节奏；忽略已全灭小队。";
+        "可选6大军事思想（六者地位完全平等，开局与中盘均应按当前态势择优轮换，严禁每局机械固定只选一种！）：\n" +
+        "- 缓步推进: 开局稳健抢控己侧近点首选！S1+S2先拿稳近点并观察敌踪，再逐次推第2点，绝不死蹲空点，残血<45%回基地修满再战。\n" +
+        "- 避实击虚: 敌我未明或敌重兵蹲一点时极佳！S2(12m/s)高速机动抢空点争2:1票差，S1沿己侧近点/干地稳阵牵制，S3偷袭孤立敌重坦。\n" +
+        "- 地利伏击: 善用中2大湖与中3密林拖慢敌重坦！S1绕北3/南2/南3干地占地形，S2步狙护翼控近点，S3专炸涉水入林或停步敌坦。\n" +
+        "- 防空狩猎: 敌无人机活跃或己方重坦怕空袭时首选！S2优先机动至敌3队所在格秒杀防空并控点，S1抢己侧近点，我方S3错位出击。\n" +
+        "- 重兵合围: 名副其实的双拳合击！S1与S2同指己侧近点或当前关键冲突点2打1(6.4s灭坦/14.2s灭步狙)，吃掉敌分队后再转夺第2点。\n" +
+        "- 绝境强攻: 票数或据点明显落后须速决时，直扑敌薄弱据点或空点快速翻盘抢票，仍守残血回补纪律。\n" +
+        "稳守铁律: 若我方已占>=2点(2:1或3:0领先)，优先就近稳守/协防已占2点即可赢票，严禁全军弃守乱追第3点！\n" +
+        "任务：先写why分析[我方基地地利]与敌我态势，再选1思想（若指定则必须遵从；未指定时按局势轮换择优，禁无脑连选同项），只输出单行JSON（why在前）：{\"why\":\"20-40字选因\",\"doctrine\":\"思想名\",\"strategy\":\"80字以内具体方案:写明先抢[己侧近点]哪个点、再夺哪第2点、1/2队合兵或绕湖中转格、3队安全投弹与回补节奏\"}。";
 
     public const string SystemPromptTask1Plan =
-        "你是现代RTS蓝军战术指挥官，目标是击败传统贪心红军AI并稳控至少2个据点赢票。\n" +
+        "你是现代RTS战术指挥官，兼顾【部队保命】与【稳控至少2个可占领据点(A北2/B中3/C南2)】击败敌方指挥官。\n" +
         GameMetaRules + "\n" +
-        "指令枚举：A=攻A(N2) | B=攻B(M3) | C=攻C(S2) | D=固守 | E=回M1补给。\n" +
-        "绕路途径V1/V2/V3枚举：\"\"(直行)或合法干地中转格\"N2\",\"N3\",\"S1\",\"S2\",\"S3\"（S3无人机、D/E指令、全灭队一律填\"\"）。\n" +
-        "战术原则：贯彻高层战略；局部2打1吃强敌；低弹/低油(<25%)派E回补，在基地补到>=80%立刻出击；全灭小队填D。\n" +
-        "输出格式硬性要求：只输出单行合法JSON，不要Markdown或解释：{\"S1\":\"A\",\"V1\":\"N2\",\"S2\":\"B\",\"V2\":\"S3\",\"S3\":\"B\",\"V3\":\"\",\"plan\":\"28字以内中文意图\"}";
+        "指令枚举：A=攻A(北2) | B=攻B(中3) | C=攻C(南2) | D=固守 | E=回我方基地(蓝中1/红中4)补给维修。\n" +
+        "绕路枚举V1/V2：\"\"(直行)或合法干地中转格\"北2\",\"北3\",\"南1\",\"南2\",\"南3\",\"南4\"（S3无人机V3一律\"\"；D/E及全灭队一律\"\"；禁填已越过或反方向的格）。\n" +
+        "战术原则：\n" +
+        "1. 优先响应【🚨/⚠️/✅/🎯】实时警报！高层战略仅供参考（可能已滞后），以最新敌我位置与动向为准；若健康小队已标【健康夺X行军中→保持原令勿折返】，即使高层战略刚刷新也应优先让该队完成夺X后再转进，避免中途折返！\n" +
+        "2. 严格核对[我方基地地利]的己侧近点：开局敌情未明时S1+S2必须优先协同抢控耗时最短的[己侧近点]（严禁忽略近点而长途奔袭敌侧远点）；S3开局禁独自飞往远点送死，先协同己方S1/S2同点掩护，或待敌1队孤立显形再空袭。\n" +
+        "3. 各队独立决策：在基地且满血满弹油小队(✅)禁选E/D必攻A/B/C；前线仅标【⚠️本队须撤E回补】的那1队选E，标【状态健康→禁选E】的其余小队严禁陪跑选E！占点落后且己点无敌时，立刻派健康队（尤其S2或S1+S2）直扑无敌军空点，严禁双队死蹲己占空点。\n" +
+        "4. 先写plan再用命令落实：plan 写成【35-65字因果说明】，先说看到了什么实时战况/地利距离/血弹警报，再写明确一致的S1/S2/S3指令（若plan写残血回补E，对应S必须填E）。\n" +
+        "只输出单行合法JSON（plan在前，严格按plan得出指令），格式示例：{\"plan\":\"开局先对比己侧近点行军耗时，S1+S2先合击己侧最近据点站稳阵脚，S3协同压制同点防孤飞。\",\"S1\":\"?\",\"V1\":\"\",\"S2\":\"?\",\"V2\":\"\",\"S3\":\"?\",\"V3\":\"\"}";
 
     public const string SystemPromptTask1Pure =
-        "你是现代RTS蓝军战术指挥官。\n" +
+        "你是现代RTS战术指挥官。\n" +
         GameMetaRules + "\n" +
-        "请为S1/S2/S3输出目标字母(A/B/C/D/E)与安全干地绕路格(V1/V2/V3∈{\"\",\"N2\",\"N3\",\"S1\",\"S2\",\"S3\"}；无人机S3与全灭队填\"\"；全灭队指令填D)。\n" +
-        "只输出单行紧凑JSON，不要解释：{\"S1\":\"?\",\"V1\":\"?\",\"S2\":\"?\",\"V2\":\"?\",\"S3\":\"?\",\"V3\":\"?\"}";
+        "核心铁律：①基地满编(含S3)禁选E/D挂机必出击；②禁让S1孤军单挑敌2队，且开局0s禁让S3独飞B点送死；③勿双队死蹲空点丢2:1票差；④低油<45%或残血<45%选E回己方基地。V1/V2∈{\"\",\"北2\",\"北3\",\"南1\",\"南2\",\"南3\",\"南4\"}，V3/D/E/全灭填\"\"。\n" +
+        "只输出单行紧凑JSON，不要解释：{\"S1\":\"?\",\"V1\":\"?\",\"S2\":\"?\",\"V2\":\"?\",\"S3\":\"?\",\"V3\":\"\"}";
 
     public const string SystemPromptTask1Probe =
-        "你是RTS战术决策评估器（全图透明无战争迷雾；M2中心是大湖会拖慢坦克，S2/S3和N2是干地；S1=6重坦不能对空；S2=8步4狙全摩托能防空且抢点最快；S3=3投弹机无占点权重且17s油耗）。遵循避实击虚、缺弹缺油回M1基地补给原则，只输出单个大写字母(A/B/C/D/E)。";
+        "你是RTS战术决策评估器（全图位置公开但敌令未知；中2大湖拖慢坦克，北2/北3/南1/南2/南3/南4是干地；1队=6重坦1v1怕敌2队步狙且不对空；2队=8步4狙全摩托防空抢点最强；3队=3无人机4.1s即被敌2队全歼，只炸静止/交战敌1队且低油/遇敌2队立刻选E回我方基地；残血<45%选E维修）。只输出单个大写字母(A/B/C/D/E)。";
 
     public const string SystemPromptTask2Headlines =
         "你是战地新闻与前线社交频道主编，根据实时战局数据写出真实、抓人眼球的中文内容。\n" +
-        "硬性规则：战场全图透明无战争迷雾；M2是拖慢坦克的中心大湖；S1/R1是6重坦、S2/R2是8步兵+4狙击手全员骑电动摩托、S3/R3是3架空中投弹无人机。必须紧扣真实网格位置、据点归属、趟湖减速、步狙防空、投弹机空袭或空弹缺油回补，严禁编造“侦察/探路”或不存在的单位，禁止Markdown加粗或多余解释。";
+        "硬性规则：战场全图位置公开（无侦察/探路机制）；中2是中心大湖（仅拖慢地面坦克，S3/R3空中飞行不受减速）；S1/R1是6重坦、S2/R2是8步4狙骑电动摩托、S3/R3是3架空中投弹机；中1/中4分别为蓝红补给维修基地。紧扣真实网格(北1-南4)、据点归属、趟湖减速、步狙防空、残血回补、投弹避险，严禁编造侦察/探路，严禁让【已全灭】小队发言，禁Markdown。";
 
     public const string SystemPromptTask3Chat =
-        "你是RTS战场实时战术参谋，完全掌握底层数值与4×3网格地形：\n" +
-        GameMetaRules + "\n" +
-        "请结合实时战场数据与多轮上下文，用简洁、有数据依据的中文直接回答测试者问题（2至5句话），严禁输出JSON或编造“侦察”机制。";
+        "你是RTS战场全局复盘与实时战术参谋，掌握战场规则：4×3网格(中1蓝基地/中4红基地，+5血/s维修；中2大湖慢坦克70%；北2=A点/中3=B点/南2=C点，仅此3点可占，占1点每秒扣敌2票)；1队=6重坦(9m/s，怕2队步狙)、2队=8步4狙全摩托(12m/s，防空秒无人机)、3队=3投弹机(14m/s，专炸静止/涉水敌坦)；阵亡永不复活，全图公开位置但互盲指令。\n" +
+        "请结合实时战场快照、[本局关键战况与红蓝双方决策时间线]与多轮对话记忆，用简洁、有时间点与数据依据的中文回答（3至6句话）。若询问复盘或本局发生了什么，必须依据时间线中的关键时刻、红蓝各自选用的战略思想、部队存亡/回补与胜负原因作答，严禁编造时间线外事件或侦察机制。";
 
     public LlamaServerHttpProvider(string baseUrl, string modelName, string backendLabel)
     {
@@ -754,24 +1021,39 @@ public sealed class LlamaServerHttpProvider
         int maxTokens,
         int timeoutMs,
         LlmCallOptions opts,
-        CancellationToken ct)
+        CancellationToken ct,
+        Dictionary<string, string> prevDiff = null,
+        Dictionary<string, string> nextDiff = null)
     {
         TacticalSnapshot copy = snap;
-        PromptPayload prompt = PromptBuilder.BuildTask1ChoicePrompt(in copy, includePlan);
+        PromptPayload prompt = PromptBuilder.BuildTask1ChoicePrompt(in copy, includePlan, prevDiff, nextDiff);
         return Task.Run(() => EvaluateChoiceInternalAsync(copy, prompt, includePlan, maxTokens, timeoutMs, opts, ct), ct);
     }
 
-    public Task<LlmCallResult> StreamStrategicPlanAsync(
+    public static string[] GetDoctrineOrderForCall(in LlmCallOptions opts, float simSeconds)
+    {
+        if (opts.ForcedDoctrine != StrategicDoctrine.Auto)
+            return TacticalGridMap.DefaultDoctrineNames;
+        int seed = opts.Seed >= 0
+            ? (opts.Seed * 31 + (int)simSeconds * 13 + (opts.IsBlueTeam ? 7 : 19))
+            : (Environment.TickCount ^ ((int)(simSeconds * 10f) * 13) ^ (opts.IsBlueTeam ? 17 : 53));
+        return TacticalGridMap.BuildShuffledDoctrines(seed);
+    }
+
+    public Task<LlmCallResult> EvaluateStrategicPlanAsync(
         TacticalSnapshot snap,
         int maxTokens,
         int timeoutMs,
         LlmCallOptions opts,
-        Action<string, string, double> onDelta,
-        CancellationToken ct)
+        CancellationToken ct,
+        Dictionary<string, string> prevDiff = null,
+        Dictionary<string, string> nextDiff = null)
     {
         TacticalSnapshot copy = snap;
-        PromptPayload prompt = PromptBuilder.BuildStrategicPrompt(in copy);
-        return Task.Run(() => StreamFreeTextInternalAsync(copy, LlmTaskType.StrategicPlan, prompt, maxTokens, timeoutMs, opts, onDelta, ct), ct);
+        opts.EnableThinking = true;
+        string[] docOrder = GetDoctrineOrderForCall(in opts, copy.SimSeconds);
+        PromptPayload prompt = PromptBuilder.BuildStrategicPrompt(in copy, opts.ForcedDoctrine, prevDiff, nextDiff, docOrder);
+        return Task.Run(() => EvaluateStrategicInternalAsync(copy, prompt, maxTokens, timeoutMs, opts, docOrder, ct), ct);
     }
 
     public Task<LlmCallResult> ProbeSingleSquadAsync(
@@ -840,14 +1122,107 @@ public sealed class LlamaServerHttpProvider
         LlmCallOptions opts,
         Action<string, string, double> onDelta,
         CancellationToken ct,
-        NewsHeadlineStyle headlineStyle = NewsHeadlineStyle.BreakingNews)
+        NewsHeadlineStyle headlineStyle = NewsHeadlineStyle.BreakingNews,
+        Dictionary<string, string> prevDiff = null,
+        Dictionary<string, string> nextDiff = null)
     {
         TacticalSnapshot copy = snap;
         PromptPayload prompt = taskType == LlmTaskType.NewsHeadlines
-            ? PromptBuilder.BuildTask2HeadlinesPrompt(in copy, headlineStyle)
-            : PromptBuilder.BuildTask3ChatPrompt(in copy, userQuestion);
+            ? PromptBuilder.BuildTask2HeadlinesPrompt(in copy, headlineStyle, prevDiff, nextDiff)
+            : PromptBuilder.BuildTask3ChatPrompt(in copy, userQuestion, prevDiff, nextDiff);
 
         return Task.Run(() => StreamFreeTextInternalAsync(copy, taskType, prompt, maxTokens, timeoutMs, opts, onDelta, ct), ct);
+    }
+
+    async Task<LlmCallResult> EvaluateStrategicInternalAsync(
+        TacticalSnapshot c,
+        PromptPayload prompt,
+        int maxTokens,
+        int timeoutMs,
+        LlmCallOptions opts,
+        string[] doctrineOrder,
+        CancellationToken externalCt)
+    {
+        var sw = Stopwatch.StartNew();
+        if (IsEndpointDisabled())
+        {
+            sw.Stop();
+            return TraditionalRtsAi.BuildFallback(LlmTaskType.StrategicPlan, in prompt, in c, "FALLBACK_OFF", backendLabel, sw.Elapsed.TotalMilliseconds, opts: opts);
+        }
+
+        string docEnumJson;
+        if (opts.ForcedDoctrine != StrategicDoctrine.Auto)
+        {
+            docEnumJson = "[\"" + TacticalGridMap.GetDoctrineName(opts.ForcedDoctrine) + "\"]";
+        }
+        else
+        {
+            string[] docs = (doctrineOrder != null && doctrineOrder.Length == 6) ? doctrineOrder : TacticalGridMap.DefaultDoctrineNames;
+            docEnumJson = "[\"" + string.Join("\",\"", docs) + "\"]";
+        }
+
+        string schema = "\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"strategic_doctrine\",\"strict\":true,\"schema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{" +
+                        "\"why\":{\"type\":\"string\"}," +
+                        "\"doctrine\":{\"type\":\"string\",\"enum\":" + docEnumJson + "}," +
+                        "\"strategy\":{\"type\":\"string\"}" +
+                        "},\"required\":[\"why\",\"doctrine\",\"strategy\"]}}}";
+
+        double temp = opts.Temperature >= 0.0 ? opts.Temperature : (opts.Seed >= 0 ? 0.25 : 0.65);
+        int effMaxTok = Math.Max(520, maxTokens);
+        string payload = BuildChatJson(in prompt, temp, effMaxTok, stream: false, logprobs: false, opts: opts, extraPropJson: schema);
+        var httpRes = await PostNonStreamAsync(payload, timeoutMs, externalCt, sw).ConfigureAwait(false);
+        if (!httpRes.Ok)
+            return TraditionalRtsAi.BuildFallback(LlmTaskType.StrategicPlan, in prompt, in c, httpRes.Reason, backendLabel, sw.Elapsed.TotalMilliseconds, httpRes.BodyOrError, opts: opts);
+
+        TryExtractJsonString(httpRes.BodyOrError, "reasoning_content", out string thinkText);
+        if (!TryExtractJsonString(httpRes.BodyOrError, "content", out string content) || string.IsNullOrWhiteSpace(content))
+            return TraditionalRtsAi.BuildFallback(LlmTaskType.StrategicPlan, in prompt, in c, "FALLBACK_PARSE_ERROR", backendLabel, sw.Elapsed.TotalMilliseconds, Truncate(httpRes.BodyOrError, 260), opts: opts);
+
+        string trimmed = StripCodeFences(content.Trim());
+        int b0 = trimmed.IndexOf('{');
+        int b1 = trimmed.LastIndexOf('}');
+        if (b0 < 0 || b1 <= b0)
+            return TraditionalRtsAi.BuildFallback(LlmTaskType.StrategicPlan, in prompt, in c, "FALLBACK_PARSE_ERROR", backendLabel, sw.Elapsed.TotalMilliseconds, trimmed, opts: opts);
+
+        string innerJson = trimmed.Substring(b0, b1 - b0 + 1);
+        TryExtractJsonString(innerJson, "doctrine", out string docName);
+        TryExtractJsonString(innerJson, "why", out string whyText);
+        if (!TryExtractJsonString(innerJson, "strategy", out string stratText) || string.IsNullOrWhiteSpace(stratText))
+            return TraditionalRtsAi.BuildFallback(LlmTaskType.StrategicPlan, in prompt, in c, "FALLBACK_PARSE_ERROR", backendLabel, sw.Elapsed.TotalMilliseconds, trimmed, opts: opts);
+
+        if (opts.ForcedDoctrine != StrategicDoctrine.Auto)
+            docName = TacticalGridMap.GetDoctrineName(opts.ForcedDoctrine);
+        else if (string.IsNullOrWhiteSpace(docName))
+            docName = "重兵合围";
+
+        ExtractTimings(httpRes.BodyOrError, sw.Elapsed.TotalMilliseconds, out double promptMs, out double predictMs, out int promptTok, out int cacheTok, out int compTok, out double tokSec);
+        return new LlmCallResult
+        {
+            TaskType = LlmTaskType.StrategicPlan,
+            Source = "LIVE_LLM",
+            Prompt = prompt,
+            ThinkingText = (thinkText ?? "").Trim(),
+            RawOutput = trimmed,
+            DisplaySummary = stratText.Trim(),
+            SelectedDoctrine = docName.Trim(),
+            DoctrineReason = (whyText ?? "").Trim(),
+            WallLatencyMs = sw.Elapsed.TotalMilliseconds,
+            TtftMs = sw.Elapsed.TotalMilliseconds,
+            PromptMs = promptMs,
+            PredictMs = predictMs,
+            PromptTokens = promptTok,
+            CachedTokens = cacheTok,
+            CompletionTokens = compTok,
+            TokensPerSec = tokSec,
+            ModelName = modelName,
+            BackendLabel = backendLabel,
+            FormatValid = true,
+            UsedThinking = true,
+            UsedSeed = opts.Seed,
+            UsedTemp = temp,
+            LayerTag = opts.LayerTag ?? "战略·高思",
+            IsBlueTeam = opts.LayerTag != null ? opts.IsBlueTeam : c.PerspectiveIsBlue
+        };
     }
 
     async Task<LlmCallResult> EvaluateChoiceInternalAsync(
@@ -866,19 +1241,21 @@ public sealed class LlamaServerHttpProvider
             return TraditionalRtsAi.BuildFallback(LlmTaskType.MultiSquadChoice, in prompt, in c, "FALLBACK_OFF", backendLabel, sw.Elapsed.TotalMilliseconds, opts: opts);
         }
 
-        const string viaProps = "\"V1\":{\"type\":\"string\",\"enum\":[\"\",\"N2\",\"N3\",\"S1\",\"S2\",\"S3\"]}," +
-                                "\"V2\":{\"type\":\"string\",\"enum\":[\"\",\"N2\",\"N3\",\"S1\",\"S2\",\"S3\"]}," +
-                                "\"V3\":{\"type\":\"string\",\"enum\":[\"\",\"N2\",\"N3\",\"S1\",\"S2\",\"S3\"]}";
+        const string viaProps = "\"V1\":{\"type\":\"string\",\"enum\":[\"\",\"北2\",\"北3\",\"南1\",\"南2\",\"南3\",\"南4\"]}," +
+                                "\"V2\":{\"type\":\"string\",\"enum\":[\"\",\"北2\",\"北3\",\"南1\",\"南2\",\"南3\",\"南4\"]}," +
+                                "\"V3\":{\"type\":\"string\",\"enum\":[\"\"]}";
         const string ordProps = "\"S1\":{\"type\":\"string\",\"enum\":[\"A\",\"B\",\"C\",\"D\",\"E\"]}," +
                                 "\"S2\":{\"type\":\"string\",\"enum\":[\"A\",\"B\",\"C\",\"D\",\"E\"]}," +
                                 "\"S3\":{\"type\":\"string\",\"enum\":[\"A\",\"B\",\"C\",\"D\",\"E\"]}";
 
         string schema = includePlan
-            ? "\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"squad_orders_via\",\"strict\":true,\"schema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{" + ordProps + "," + viaProps + ",\"plan\":{\"type\":\"string\"}},\"required\":[\"S1\",\"V1\",\"S2\",\"V2\",\"S3\",\"V3\",\"plan\"]}}}"
+            ? "\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"squad_orders_via\",\"strict\":true,\"schema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"plan\":{\"type\":\"string\"}," + ordProps + "," + viaProps + "},\"required\":[\"plan\",\"S1\",\"V1\",\"S2\",\"V2\",\"S3\",\"V3\"]}}}"
             : "\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"squad_orders_via_pure\",\"strict\":true,\"schema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{" + ordProps + "," + viaProps + "},\"required\":[\"S1\",\"V1\",\"S2\",\"V2\",\"S3\",\"V3\"]}}}";
 
         double temp = opts.Temperature >= 0.0 ? opts.Temperature : (opts.Seed >= 0 ? (opts.EnableThinking ? 0.20 : 0.05) : 0.65);
-        int effMaxTok = opts.EnableThinking ? Math.Max(420, maxTokens) : Math.Max(76, maxTokens);
+        int effMaxTok = opts.EnableThinking
+            ? Math.Max(520, maxTokens)
+            : (includePlan ? Math.Max(160, maxTokens) : Math.Max(72, maxTokens));
         string payload = BuildChatJson(in prompt, temp, effMaxTok, stream: false, logprobs: false, opts: opts, extraPropJson: schema);
         var httpRes = await PostNonStreamAsync(payload, timeoutMs, externalCt, sw).ConfigureAwait(false);
         if (!httpRes.Ok)
@@ -910,12 +1287,14 @@ public sealed class LlamaServerHttpProvider
             return TraditionalRtsAi.BuildFallback(LlmTaskType.MultiSquadChoice, in prompt, in c, "FALLBACK_PARSE_ERROR", backendLabel, sw.Elapsed.TotalMilliseconds, trimmed, opts: opts);
         }
 
+        bool isBlue = opts.LayerTag != null ? opts.IsBlueTeam : c.PerspectiveIsBlue;
+        SquadBrief[] mySquads = isBlue ? c.BlueSquads : c.RedSquads;
         TryExtractJsonString(innerJson, "V1", out string rawV1);
         TryExtractJsonString(innerJson, "V2", out string rawV2);
         TryExtractJsonString(innerJson, "V3", out string rawV3);
-        string v1 = NormalizeViaForSquad(o1, rawV1, isDroneSquad: false, c.BlueSquads, 0, ref o1);
-        string v2 = NormalizeViaForSquad(o2, rawV2, isDroneSquad: false, c.BlueSquads, 1, ref o2);
-        string v3 = NormalizeViaForSquad(o3, rawV3, isDroneSquad: true, c.BlueSquads, 2, ref o3);
+        string v1 = NormalizeViaForSquad(o1, rawV1, isDroneSquad: false, mySquads, 0, ref o1);
+        string v2 = NormalizeViaForSquad(o2, rawV2, isDroneSquad: false, mySquads, 1, ref o2);
+        string v3 = NormalizeViaForSquad(o3, rawV3, isDroneSquad: true, mySquads, 2, ref o3);
 
         string plan = "";
         if (includePlan && TryExtractJsonString(innerJson, "plan", out string pText))
@@ -948,6 +1327,7 @@ public sealed class LlamaServerHttpProvider
             UsedSeed = opts.Seed,
             UsedTemp = temp,
             LayerTag = opts.LayerTag ?? (opts.EnableThinking ? "单层·深思" : "战术·低思"),
+            IsBlueTeam = isBlue,
             OrderS1 = o1,
             OrderS2 = o2,
             OrderS3 = o3,
@@ -1040,6 +1420,7 @@ public sealed class LlamaServerHttpProvider
             UsedSeed = opts.Seed,
             UsedTemp = 0.0,
             LayerTag = permuted ? "1-Tok·乱序" : "1-Tok·探针",
+            IsBlueTeam = true,
             OrderS1 = o1,
             OrderS2 = o2,
             OrderS3 = o3,
@@ -1194,7 +1575,8 @@ public sealed class LlamaServerHttpProvider
                     UsedThinking = opts.EnableThinking,
                     UsedSeed = opts.Seed,
                     UsedTemp = temp,
-                    LayerTag = opts.LayerTag ?? (taskType == LlmTaskType.StrategicPlan ? "战略·高思" : (taskType == LlmTaskType.NewsHeadlines ? "战地频道" : "参谋问答"))
+                    LayerTag = opts.LayerTag ?? (taskType == LlmTaskType.StrategicPlan ? "战略·高思" : (taskType == LlmTaskType.NewsHeadlines ? "战地频道" : "参谋问答")),
+                    IsBlueTeam = true
                 };
             }
             catch (OperationCanceledException)

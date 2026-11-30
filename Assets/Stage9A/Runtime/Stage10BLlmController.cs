@@ -23,18 +23,38 @@ public class Stage10BLlmController : MonoBehaviour
         Manual = 2
     }
 
+    public enum RedControlMode
+    {
+        RuleAi = 0,
+        Llm = 1
+    }
+
+    struct PendingLlmReq
+    {
+        public Team Side;
+        public LlmTaskType Task;
+        public bool ApplyOrders;
+        public bool? OverrideIncludePlan;
+        public bool? OverrideThinking;
+        public int? OverrideTimeoutMs;
+        public bool IsOpening;
+    }
+
     sealed class ChatLogEntry
     {
         public int TurnNo;
         public float SimSec;
+        public bool IsBlueTeam;
         public LlmTaskType TaskType;
         public string LayerTag;
         public PromptPayload Prompt;
         public string ThinkingText;
         public string RawOutput;
         public string DisplaySummary;
+        public string FormattedDecision;
         public string Telemetry;
         public bool ExpandPrompt;
+        public bool ExpandThinking = true;
     }
 
     public bool IsArenaActive { get; private set; }
@@ -59,6 +79,17 @@ public class Stage10BLlmController : MonoBehaviour
     readonly string[] blueSquadVia = { "", "", "" };
     readonly bool[] blueViaPending = { false, false, false };
     readonly FixVec2[] blueViaTarget = new FixVec2[3];
+    readonly double[] blueOrderIssuedSimSec = { 0.0, 0.0, 0.0 };
+    readonly string[] blueEffectiveTargetKey = { "", "", "" };
+    int debugBlueOrderFlips;
+    int debugBlueViaBacktracksBlocked;
+    readonly string[] redSquadVia = { "", "", "" };
+    readonly bool[] redViaPending = { false, false, false };
+    readonly FixVec2[] redViaTarget = new FixVec2[3];
+    readonly double[] redOrderIssuedSimSec = { 0.0, 0.0, 0.0 };
+    readonly string[] redEffectiveTargetKey = { "", "", "" };
+    int debugRedOrderFlips;
+    int debugRedViaBacktracksBlocked;
 
     FixVec2 blueDepotPos;
     FixVec2 redDepotPos;
@@ -88,6 +119,7 @@ public class Stage10BLlmController : MonoBehaviour
     // Dual-layer Scheduler & Task 1/2/3 UI state
     LlmTaskType currentTab = LlmTaskType.MultiSquadChoice;
     BlueControlMode blueMode = BlueControlMode.Llm;
+    RedControlMode redMode = RedControlMode.RuleAi;
     ReasoningLayerMode reasoningMode = ReasoningLayerMode.DualHierarchical;
     bool llmEnabled = true;
     bool includePlanInChoice = true;
@@ -102,28 +134,63 @@ public class Stage10BLlmController : MonoBehaviour
     double nextStrategySimSec = 0.0;
     double lastStrategySimSec = -99.0;
     bool pendingStrategyRefresh;
-    bool awaitStrategyBeforeFirstTactical;
+    double redNextTacticalSimSec = 0.2;
+    double redNextStrategySimSec = 14.0;
+    double redLastStrategySimSec = -99.0;
+    bool redPendingStrategyRefresh;
+    int tacticalTurnParity;
+    bool openingLlmPrepPending;
+    int openingPrepDone;
+    int openingPrepTotal;
+    bool bufferedBlueOpeningValid;
+    LlmCallResult bufferedBlueOpening;
+    bool bufferedRedOpeningValid;
+    LlmCallResult bufferedRedOpening;
+    bool forceOpeningSyncInBench;
+    bool matchEvalAutoLoop;
     int prevOwnedMask = -1;
     int prevAliveSquadMask = -1;
 
     bool fixedSeedMode = true;
     int fixedSeedValue = 42;
+    int redFixedSeedOverride = -1;
+    StrategicDoctrine forcedDoctrine = StrategicDoctrine.Auto;
+    StrategicDoctrine redForcedDoctrine = StrategicDoctrine.Auto;
     bool freeTaskThinkingEnabled = false;
     NewsHeadlineStyle headlineStyle = NewsHeadlineStyle.BreakingNews;
     int headlineMaxTokens = 160;
     int timeoutMsPref = 24000;
     bool showInspector = true;
     bool showSystemInInspector = false;
+    int chatFactionFilter = 0; // 0=All(4AI), 1=Blue, 2=Red
+    bool defaultExpandPrompt = false;
+    bool defaultExpandThinking = false;
+    bool expandStandbyPreview = false;
     bool showGridOverlay = true;
     bool showPerUnitNumbers = true;
     int selectedProbeSquadIdx = 0;
     float userScaleMul = 1.0f;
-    string chatInputText = "当前哪边占优？重坦和步狙下一步怎么走位绕湖配合？";
+    float matchEvalSimSpeed = 1.0f;
+    string chatInputText = "复盘总结本局经过与胜负原因";
+    string activeDoctrineName = "";
     string activeStrategyText = "";
+    float activeStrategySimSec = -1f;
+    string redActiveDoctrineName = "";
+    string redActiveStrategyText = "";
+    float redActiveStrategySimSec = -1f;
     string lastBluePlanText = "";
+    string lastRedPlanText = "";
     string lastSentUserQuestion = "";
+    readonly List<string> battleChronicle = new List<string>(160);
+    bool matchEndRecorded;
+    string lastSavedMatchLogPath = "";
+    Dictionary<string, string> lastPromptFieldSnapshot;
+    Dictionary<string, string> lastRedPromptFieldSnapshot;
 
-    // In-flight & cached LLM results + Multi-turn Chat History
+    // In-flight, Serialized Mirror Queue & Multi-turn Chat History
+    readonly Queue<PendingLlmReq> llmQueue = new Queue<PendingLlmReq>(16);
+    Team activeRequestSide = Team.Blue;
+    bool activeRequestIsOpening;
     Task<LlmCallResult> inFlightTask;
     Task<PermutationTestResult> inFlightPermTask;
     CancellationTokenSource inFlightCts;
@@ -136,7 +203,7 @@ public class Stage10BLlmController : MonoBehaviour
     string liveStreamingText = "";
     double liveStreamingTtftMs = -1.0;
 
-    readonly List<ChatLogEntry> chatLog = new List<ChatLogEntry>(64);
+    readonly List<ChatLogEntry> chatLog = new List<ChatLogEntry>(96);
     readonly List<KeyValuePair<string, string>> chatHistoryPairs = new List<KeyValuePair<string, string>>(12);
     int chatTurnCounter;
     Vector2 chatLogScrollPos;
@@ -146,6 +213,7 @@ public class Stage10BLlmController : MonoBehaviour
 
     LlmCallResult lastResult;
     LlmCallResult lastChoiceResult;
+    LlmCallResult lastRedChoiceResult;
     LlmCallResult lastHeadlineResult;
     LlmCallResult lastChatResult;
     PermutationTestResult lastPermResult;
@@ -194,9 +262,9 @@ public class Stage10BLlmController : MonoBehaviour
     static readonly string[] QuickChatQuestions =
     {
         "谁占优？下一步怎么破局？",
-        "哪支小队最该回M1补给？",
+        "哪支小队最该回中1补给？",
         "红军阵型与航路弱点在哪？",
-        "简评刚下的指令和绕路是否合理"
+        "复盘总结本局经过与胜负原因"
     };
 
     [DllImport("user32.dll")]
@@ -362,13 +430,25 @@ public class Stage10BLlmController : MonoBehaviour
     {
         lastResult = null;
         lastChoiceResult = null;
+        lastRedChoiceResult = null;
         lastHeadlineResult = null;
         lastChatResult = null;
         lastPermResult = null;
+        activeDoctrineName = "";
         activeStrategyText = "";
+        activeStrategySimSec = -1f;
+        redActiveDoctrineName = "";
+        redActiveStrategyText = "";
+        redActiveStrategySimSec = -1f;
         lastBluePlanText = "";
+        lastRedPlanText = "";
+        lastPromptFieldSnapshot = null;
+        lastRedPromptFieldSnapshot = null;
         chatLog.Clear();
         chatHistoryPairs.Clear();
+        battleChronicle.Clear();
+        matchEndRecorded = false;
+        lastSavedMatchLogPath = "";
         chatTurnCounter = 0;
     }
 
@@ -386,32 +466,54 @@ public class Stage10BLlmController : MonoBehaviour
     {
         if (!IsArenaActive) return;
         if (isPaused) isPaused = false;
-        if (battleStarted) return;
+        if (battleStarted || openingLlmPrepPending) return;
+
+        double s0 = (bootstrap?.World?.CurrentTick ?? 0) / 20.0;
+        bool blueUsesLlm = blueMode == BlueControlMode.Llm;
+        bool redUsesLlm = redMode == RedControlMode.Llm;
+        if ((!benchActive || forceOpeningSyncInBench) &&
+            (blueUsesLlm || redUsesLlm) &&
+            currentTab == LlmTaskType.MultiSquadChoice &&
+            llmEnabled &&
+            !isRequestBusy)
+        {
+            openingLlmPrepPending = true;
+            openingPrepDone = 0;
+            bufferedBlueOpeningValid = false;
+            bufferedRedOpeningValid = false;
+            llmQueue.Clear();
+
+            if (blueUsesLlm && reasoningMode == ReasoningLayerMode.DualHierarchical)
+                llmQueue.Enqueue(new PendingLlmReq { Side = Team.Blue, Task = LlmTaskType.StrategicPlan, IsOpening = true });
+            if (redUsesLlm && reasoningMode == ReasoningLayerMode.DualHierarchical)
+                llmQueue.Enqueue(new PendingLlmReq { Side = Team.Red, Task = LlmTaskType.StrategicPlan, IsOpening = true });
+            if (blueUsesLlm)
+                llmQueue.Enqueue(new PendingLlmReq { Side = Team.Blue, Task = LlmTaskType.MultiSquadChoice, ApplyOrders = true, IsOpening = true });
+            if (redUsesLlm)
+                llmQueue.Enqueue(new PendingLlmReq { Side = Team.Red, Task = LlmTaskType.MultiSquadChoice, ApplyOrders = true, IsOpening = true });
+
+            openingPrepTotal = llmQueue.Count;
+            PumpLlmQueue();
+            SetActionBanner($"开局布阵 [0/{openingPrepTotal}]：等待参谋与战术AI完成首次思考后红蓝同步开战...");
+            return;
+        }
 
         battleStarted = true;
-        double s0 = (bootstrap?.World?.CurrentTick ?? 0) / 20.0;
         redAiNextSimSec = s0 + 0.2;
         blueRuleNextSimSec = s0 + 0.2;
         nextTacticalSimSec = s0 + tacticalIntervalSec;
         nextStrategySimSec = s0 + strategyIntervalSec;
         lastStrategySimSec = s0;
         pendingStrategyRefresh = false;
-        awaitStrategyBeforeFirstTactical = false;
+        redNextTacticalSimSec = s0 + tacticalIntervalSec;
+        redNextStrategySimSec = s0 + 14.0;
+        redLastStrategySimSec = s0;
+        redPendingStrategyRefresh = false;
+        openingLlmPrepPending = false;
+        openingPrepDone = 0;
+        openingPrepTotal = 0;
         UpdateBattleEventMasks(bootstrap?.World, out prevOwnedMask, out prevAliveSquadMask);
-
-        if (blueMode == BlueControlMode.Llm && currentTab == LlmTaskType.MultiSquadChoice && !isRequestBusy)
-        {
-            if (reasoningMode == ReasoningLayerMode.DualHierarchical)
-            {
-                awaitStrategyBeforeFirstTactical = true;
-                TriggerStrategicPlanNow();
-            }
-            else
-            {
-                TriggerCurrentTaskNow(applyOrders: true);
-            }
-        }
-        SetActionBanner("推演开始：红军运行 6.5s 贪心AI，蓝军自动同频决策！");
+        SetActionBanner("推演开始：双方已进入对抗节奏！");
     }
 
     public void TogglePause()
@@ -462,7 +564,17 @@ public class Stage10BLlmController : MonoBehaviour
             redSquadOrders[s] = "IDLE";
             blueSquadVia[s] = "";
             blueViaPending[s] = false;
+            blueOrderIssuedSimSec[s] = 0.0;
+            blueEffectiveTargetKey[s] = "";
+            redSquadVia[s] = "";
+            redViaPending[s] = false;
+            redOrderIssuedSimSec[s] = 0.0;
+            redEffectiveTargetKey[s] = "";
         }
+        debugBlueOrderFlips = 0;
+        debugBlueViaBacktracksBlocked = 0;
+        debugRedOrderFlips = 0;
+        debugRedViaBacktracksBlocked = 0;
 
         bootstrap.InitializeLockstepWorld(grid, cfg, seed, maxTanks: 128, maxProjectiles: 1024, w =>
         {
@@ -474,7 +586,7 @@ public class Stage10BLlmController : MonoBehaviour
 
         BuildArena3DMarkers(bootstrap.World);
         if (bootstrap.cameraController != null)
-            bootstrap.cameraController.FocusPoint(new Vector3(22f, 0f, -4f), 255f, 0f);
+            bootstrap.cameraController.FocusPoint(new Vector3(22f, 0f, -8f), 366f, 0f);
 
         battleStarted = startEngaged;
         isPaused = false;
@@ -486,7 +598,17 @@ public class Stage10BLlmController : MonoBehaviour
         nextStrategySimSec = strategyIntervalSec;
         lastStrategySimSec = -99.0;
         pendingStrategyRefresh = false;
-        awaitStrategyBeforeFirstTactical = false;
+        redNextTacticalSimSec = tacticalIntervalSec;
+        redNextStrategySimSec = 14.0;
+        redLastStrategySimSec = -99.0;
+        redPendingStrategyRefresh = false;
+        tacticalTurnParity = 0;
+        openingLlmPrepPending = false;
+        openingPrepDone = 0;
+        openingPrepTotal = 0;
+        bufferedBlueOpeningValid = false;
+        bufferedRedOpeningValid = false;
+        matchEndRecorded = false;
         UpdateBattleEventMasks(bootstrap.World, out prevOwnedMask, out prevAliveSquadMask);
     }
 
@@ -868,13 +990,16 @@ public class Stage10BLlmController : MonoBehaviour
             }
             catch (Exception ex)
             {
-                TacticalSnapshot s = BuildTacticalSnapshot();
+                TacticalSnapshot s = BuildTacticalSnapshot(activeRequestSide);
                 PromptPayload p = BuildPromptForCurrentTab(in s);
                 res = TraditionalRtsAi.BuildFallback(currentTab, in p, in s, "FALLBACK_UNREACHABLE", BackendLabel, reqWallSw.Elapsed.TotalMilliseconds, ex.Message);
             }
             sw.Stop();
             OnLlmTaskCompleted(res, sw.Elapsed.TotalMilliseconds);
         }
+
+        if (!isRequestBusy && llmQueue.Count > 0)
+            PumpLlmQueue();
 
         if (inFlightPermTask != null && inFlightPermTask.IsCompleted)
         {
@@ -921,9 +1046,11 @@ public class Stage10BLlmController : MonoBehaviour
         SimWorld w = bootstrap.World;
         if (!isPaused)
         {
-            simAccum += Mathf.Min(dt, 0.25f);
+            float spdMul = (matchEvalAutoLoop && !isRequestBusy && llmQueue.Count == 0 && matchEvalSimSpeed > 1.0f) ? matchEvalSimSpeed : 1.0f;
+            int maxSteps = spdMul > 1.5f ? 24 : 5;
+            simAccum += Mathf.Min(dt, 0.25f) * spdMul;
             int steps = 0;
-            while (simAccum >= FixedSimDt && steps < 5)
+            while (simAccum >= FixedSimDt && steps < maxSteps)
             {
                 if (battleStarted)
                 {
@@ -937,6 +1064,13 @@ public class Stage10BLlmController : MonoBehaviour
                         StepSymmetricDepotResupply(w);
                     }
                     StepArenaCommanders(w);
+                    if (w.WinnerTeam != 0 && !matchEndRecorded)
+                    {
+                        matchEndRecorded = true;
+                        float endSec = w.CurrentTick / 20f;
+                        AppendBattleChronicle($"[{endSec:0.0}s 终局] {(w.WinnerTeam == 1 ? "蓝军" : "红军")}获胜! 票数 蓝{w.BlueTickets}:红{w.RedTickets}");
+                        SaveMatchDecisionLogToDisk(autoSaved: true);
+                    }
                 }
                 else
                 {
@@ -1010,32 +1144,14 @@ public class Stage10BLlmController : MonoBehaviour
         if (!battleStarted || w.WinnerTeam != 0) return;
         double simSec = w.CurrentTick / 20.0;
 
-        // Advance two-stage detour waypoints for Blue squads
-        for (int s = 0; s < 3; s++)
-        {
-            if (!blueViaPending[s]) continue;
-            if (!TryGetSquadCentroid(w, blueSquadIds[s], out Vector2 cur))
-            {
-                blueViaPending[s] = false;
-                blueSquadVia[s] = "";
-                continue;
-            }
-            float wx = Stage9ARtsBootstrap.ToFloat(blueViaTarget[s].X);
-            float wz = Stage9ARtsBootstrap.ToFloat(blueViaTarget[s].Z);
-            if ((cur - new Vector2(wx, wz)).sqrMagnitude <= 18f * 18f)
-            {
-                blueViaPending[s] = false;
-                blueSquadVia[s] = "";
-                ExecuteSquadOrder(w, Team.Blue, blueSquadIds[s], blueSquadOrders[s]);
-                SetActionBanner($"S{s + 1} 已完成绕路途经点，直扑目标 {blueSquadOrders[s]} 点！");
-            }
-        }
+        // Advance two-stage detour waypoints symmetrically for Blue & Red
+        AdvanceSideWaypoints(w, Team.Blue, blueSquadIds, blueSquadOrders, blueSquadVia, blueViaPending, blueViaTarget, blueEffectiveTargetKey);
+        AdvanceSideWaypoints(w, Team.Red,  redSquadIds,  redSquadOrders,  redSquadVia,  redViaPending,  redViaTarget,  redEffectiveTargetKey);
 
-        // Red traditional AI @ 6.5s
-        if (simSec >= redAiNextSimSec)
+        if (redMode == RedControlMode.RuleAi && simSec >= redAiNextSimSec)
         {
             redAiNextSimSec = simSec + 6.5;
-            TacticalSnapshot snap = BuildTacticalSnapshot();
+            TacticalSnapshot snap = BuildTacticalSnapshot(Team.Red);
             TraditionalRtsAi.DecideOrders(in snap, isBlue: false, out string r1, out string r2, out string r3);
             ApplyTeamOrders(w, Team.Red, r1, r2, r3);
         }
@@ -1043,41 +1159,109 @@ public class Stage10BLlmController : MonoBehaviour
         if (blueMode == BlueControlMode.RuleAi && simSec >= blueRuleNextSimSec)
         {
             blueRuleNextSimSec = simSec + 6.5;
-            TacticalSnapshot snap = BuildTacticalSnapshot();
+            TacticalSnapshot snap = BuildTacticalSnapshot(Team.Blue);
             TraditionalRtsAi.DecideOrders(in snap, isBlue: true, out string b1, out string b2, out string b3);
             ApplyTeamOrders(w, Team.Blue, b1, b2, b3);
         }
 
-        // Dual-layer / single-layer sim-time automatic LLM loop (freezes when paused!)
-        if (!benchActive && !selfCheckRunning && !isPaused && autoLoopEnabled &&
-            blueMode == BlueControlMode.Llm && currentTab == LlmTaskType.MultiSquadChoice)
+        UpdateBattleEventMasks(w, out int curOwned, out int curAlive);
+        if (curOwned != prevOwnedMask || curAlive != prevAliveSquadMask)
         {
-            UpdateBattleEventMasks(w, out int curOwned, out int curAlive);
-            if (curOwned != prevOwnedMask || curAlive != prevAliveSquadMask)
+            bool squadWipedEvent = curAlive != prevAliveSquadMask;
+            prevOwnedMask = curOwned;
+            prevAliveSquadMask = curAlive;
+            if (squadWipedEvent && reasoningMode == ReasoningLayerMode.DualHierarchical)
             {
-                prevOwnedMask = curOwned;
-                prevAliveSquadMask = curAlive;
-                if (reasoningMode == ReasoningLayerMode.DualHierarchical && simSec - lastStrategySimSec >= 10.0)
+                if (blueMode == BlueControlMode.Llm && simSec - lastStrategySimSec >= 18.0)
                     pendingStrategyRefresh = true;
+                if (redMode == RedControlMode.Llm && simSec - redLastStrategySimSec >= 18.0)
+                    redPendingStrategyRefresh = true;
+            }
+            RecordBattleTransitionChronicle(w, simSec);
+        }
+
+        // Fair Mirror Dual-LLM / Single-LLM Scheduler (freezes when paused!)
+        if ((!benchActive || matchEvalAutoLoop) && !selfCheckRunning && !isPaused && autoLoopEnabled &&
+            (blueMode == BlueControlMode.Llm || redMode == RedControlMode.Llm) &&
+            currentTab == LlmTaskType.MultiSquadChoice)
+        {
+            bool bStratDue = blueMode == BlueControlMode.Llm && reasoningMode == ReasoningLayerMode.DualHierarchical &&
+                             (pendingStrategyRefresh || simSec >= nextStrategySimSec);
+            bool rStratDue = redMode == RedControlMode.Llm && reasoningMode == ReasoningLayerMode.DualHierarchical &&
+                             (redPendingStrategyRefresh || simSec >= redNextStrategySimSec);
+            if (bStratDue)
+            {
+                pendingStrategyRefresh = false;
+                nextStrategySimSec = simSec + strategyIntervalSec;
+                lastStrategySimSec = simSec;
+                EnqueueLlmReq(new PendingLlmReq { Side = Team.Blue, Task = LlmTaskType.StrategicPlan });
+            }
+            if (rStratDue)
+            {
+                redPendingStrategyRefresh = false;
+                redNextStrategySimSec = simSec + strategyIntervalSec;
+                redLastStrategySimSec = simSec;
+                EnqueueLlmReq(new PendingLlmReq { Side = Team.Red, Task = LlmTaskType.StrategicPlan });
             }
 
-            if (!isRequestBusy)
+            bool bTactDue = blueMode == BlueControlMode.Llm && simSec >= nextTacticalSimSec;
+            bool rTactDue = redMode == RedControlMode.Llm && simSec >= redNextTacticalSimSec;
+            if (bTactDue || rTactDue)
             {
-                if (reasoningMode == ReasoningLayerMode.DualHierarchical &&
-                    (pendingStrategyRefresh || simSec >= nextStrategySimSec))
+                bool blueFirst = (tacticalTurnParity++ % 2) == 0;
+                if (blueFirst)
                 {
-                    pendingStrategyRefresh = false;
-                    nextStrategySimSec = simSec + strategyIntervalSec;
-                    lastStrategySimSec = simSec;
-                    TriggerStrategicPlanNow();
+                    if (bTactDue) { nextTacticalSimSec = simSec + tacticalIntervalSec; EnqueueLlmReq(new PendingLlmReq { Side = Team.Blue, Task = LlmTaskType.MultiSquadChoice, ApplyOrders = true }); }
+                    if (rTactDue) { redNextTacticalSimSec = simSec + tacticalIntervalSec; EnqueueLlmReq(new PendingLlmReq { Side = Team.Red, Task = LlmTaskType.MultiSquadChoice, ApplyOrders = true }); }
                 }
-                else if (simSec >= nextTacticalSimSec)
+                else
                 {
-                    nextTacticalSimSec = simSec + tacticalIntervalSec;
-                    TriggerCurrentTaskNow(applyOrders: true);
+                    if (rTactDue) { redNextTacticalSimSec = simSec + tacticalIntervalSec; EnqueueLlmReq(new PendingLlmReq { Side = Team.Red, Task = LlmTaskType.MultiSquadChoice, ApplyOrders = true }); }
+                    if (bTactDue) { nextTacticalSimSec = simSec + tacticalIntervalSec; EnqueueLlmReq(new PendingLlmReq { Side = Team.Blue, Task = LlmTaskType.MultiSquadChoice, ApplyOrders = true }); }
                 }
             }
+            PumpLlmQueue();
         }
+    }
+
+    void AdvanceSideWaypoints(SimWorld w, Team team, List<int>[] squads, string[] orders, string[] vias, bool[] viaPending, FixVec2[] viaTargets, string[] effKeys)
+    {
+        for (int s = 0; s < 3; s++)
+        {
+            if (!viaPending[s]) continue;
+            if (!TryGetSquadCentroid(w, squads[s], out Vector2 cur))
+            {
+                viaPending[s] = false;
+                vias[s] = "";
+                effKeys[s] = "";
+                continue;
+            }
+            float wx = Stage9ARtsBootstrap.ToFloat(viaTargets[s].X);
+            float wz = Stage9ARtsBootstrap.ToFloat(viaTargets[s].Z);
+            if ((cur - new Vector2(wx, wz)).sqrMagnitude <= 18f * 18f)
+            {
+                viaPending[s] = false;
+                vias[s] = "";
+                effKeys[s] = $"{orders[s]}|";
+                ExecuteSquadOrder(w, team, squads[s], orders[s]);
+                string tag = team == Team.Blue ? $"S{s + 1}" : $"R{s + 1}";
+                SetActionBanner($"{tag} 已完成绕路途经点，直扑目标 {orders[s]} 点！");
+            }
+        }
+    }
+
+    void RecordBattleTransitionChronicle(SimWorld w, double simSec)
+    {
+        if (w == null || w.OutpostCount < 3) return;
+        string[] opTxt = new string[3];
+        for (int o = 0; o < 3; o++)
+        {
+            ref readonly OutpostState op = ref w.Outposts[o];
+            opTxt[o] = op.Contested != 0 ? "争" : (op.Owner == 1 ? "蓝" : (op.Owner == 2 ? "红" : "中"));
+        }
+        int s1 = CountSquadAlive(w, blueSquadIds[0]), s2 = CountSquadAlive(w, blueSquadIds[1]), s3 = CountSquadAlive(w, blueSquadIds[2]);
+        int r1 = CountSquadAlive(w, redSquadIds[0]), r2 = CountSquadAlive(w, redSquadIds[1]), r3 = CountSquadAlive(w, redSquadIds[2]);
+        AppendBattleChronicle($"[{simSec:0.0}s 战况] 票{w.BlueTickets}:{w.RedTickets} 据点A:{opTxt[0]}/B:{opTxt[1]}/C:{opTxt[2]} | 存活 蓝({s1}/{s2}/{s3}) 红({r1}/{r2}/{r3})");
     }
 
     void UpdateBattleEventMasks(SimWorld w, out int ownedMask, out int aliveMask)
@@ -1107,37 +1291,131 @@ public class Stage10BLlmController : MonoBehaviour
         return c;
     }
 
+    static bool SegmentIntersectsM2Lake(Vector2 a, Vector2 b)
+    {
+        for (int i = 0; i <= 8; i++)
+        {
+            float t = i / 8f;
+            float x = Mathf.Lerp(a.x, b.x, t);
+            float z = Mathf.Lerp(a.y, b.y, t);
+            if (x >= -38f && x <= 22f && z >= -30f && z <= 30f)
+                return true;
+        }
+        return false;
+    }
+
+    bool TryResolveOrderWorldPos(SimWorld w, Team team, string ord, out Vector2 pos)
+    {
+        if (ord == "E")
+        {
+            FixVec2 dp = team == Team.Blue ? blueDepotPos : redDepotPos;
+            pos = new Vector2(Stage9ARtsBootstrap.ToFloat(dp.X), Stage9ARtsBootstrap.ToFloat(dp.Z));
+            return true;
+        }
+        if (ord == "A" || ord == "B" || ord == "C")
+        {
+            int opIdx = ord == "A" ? 0 : (ord == "C" ? 2 : 1);
+            if (w != null && opIdx < w.OutpostCount)
+            {
+                pos = new Vector2(Stage9ARtsBootstrap.ToFloat(w.Outposts[opIdx].Pos.X), Stage9ARtsBootstrap.ToFloat(w.Outposts[opIdx].Pos.Z));
+                return true;
+            }
+        }
+        pos = Vector2.zero;
+        return false;
+    }
+
+    static bool IsSquadAllIdle(SimWorld w, List<int> ids)
+    {
+        for (int i = 0; i < ids.Count; i++)
+        {
+            int id = ids[i];
+            if (id < 0 || id >= w.TankCount || w.Tanks[id].Alive == 0) continue;
+            ref readonly TankState u = ref w.Tanks[id];
+            if (u.OrderType != OrderType.None || u.Vel.X.Raw != 0 || u.Vel.Z.Raw != 0 || u.IsFiring != 0)
+                return false;
+        }
+        return true;
+    }
+
     void ApplyTeamOrders(SimWorld w, Team team, string o1, string o2, string o3, string v1 = "", string v2 = "", string v3 = "")
     {
+        bool isBlue = team == Team.Blue;
         string[] orders = { o1, o2, o3 };
         string[] vias = { v1, v2, v3 };
-        string[] store = team == Team.Blue ? blueSquadOrders : redSquadOrders;
-        List<int>[] squads = team == Team.Blue ? blueSquadIds : redSquadIds;
+        string[] store = isBlue ? blueSquadOrders : redSquadOrders;
+        List<int>[] squads = isBlue ? blueSquadIds : redSquadIds;
+        string[] squadVia = isBlue ? blueSquadVia : redSquadVia;
+        bool[] viaPending = isBlue ? blueViaPending : redViaPending;
+        FixVec2[] viaTargets = isBlue ? blueViaTarget : redViaTarget;
+        double[] issuedSec = isBlue ? blueOrderIssuedSimSec : redOrderIssuedSimSec;
+        string[] effKeys = isBlue ? blueEffectiveTargetKey : redEffectiveTargetKey;
+        double simSec = w != null ? w.CurrentTick / 20.0 : 0.0;
 
         for (int s = 0; s < 3; s++)
         {
             if (CountSquadAlive(w, squads[s]) <= 0)
             {
                 store[s] = "D";
-                if (team == Team.Blue)
-                {
-                    blueSquadVia[s] = "";
-                    blueViaPending[s] = false;
-                }
+                squadVia[s] = "";
+                viaPending[s] = false;
+                effKeys[s] = "D|";
                 continue;
             }
 
+            string prevOrd = store[s] ?? "IDLE";
             string ord = string.IsNullOrEmpty(orders[s]) ? "D" : orders[s].ToUpperInvariant();
             store[s] = ord;
 
-            if (team == Team.Blue)
+            if (ord != prevOrd)
+            {
+                issuedSec[s] = simSec;
+                if (!string.Equals(prevOrd, "IDLE", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (isBlue) debugBlueOrderFlips++; else debugRedOrderFlips++;
+                }
+            }
+
+            bool applySmartVia = isBlue || redMode == RedControlMode.Llm;
+            if (applySmartVia)
             {
                 string via = (s < 2 && (ord == "A" || ord == "B" || ord == "C")) ? TacticalGridMap.NormalizeViaCode(vias[s]) : "";
                 if (!string.IsNullOrEmpty(via) && TacticalGridMap.TryGetSafeWaypoint(via, out float wx, out float wz))
                 {
-                    if (TryGetSquadCentroid(w, squads[s], out Vector2 cur) && (cur - new Vector2(wx, wz)).sqrMagnitude <= 18f * 18f)
+                    Vector2 wp = new Vector2(wx, wz);
+                    bool nearTarget = TryResolveOrderWorldPos(w, team, ord, out Vector2 targetPos);
+                    bool redundantTargetVia = (ord == "A" && via == "北2") || (ord == "C" && via == "南2");
+                    if (redundantTargetVia)
                     {
-                        via = ""; // already near waypoint, head directly to target
+                        via = "";
+                    }
+                    else if (TryGetSquadCentroid(w, squads[s], out Vector2 cur))
+                    {
+                        float dWaypoint = Vector2.Distance(cur, wp);
+                        float dTarget = nearTarget ? Vector2.Distance(cur, targetPos) : 999f;
+                        float dWayToTarget = nearTarget ? Vector2.Distance(wp, targetPos) : 0f;
+                        string curGrid = TacticalGridMap.WorldToGridCode(cur.x, cur.y);
+                        bool wrongNorthToSouth = cur.y > 18f && nearTarget && targetPos.y >= -15f && wp.y < -25f;
+                        bool wrongSouthToNorth = cur.y < -18f && nearTarget && targetPos.y <= 15f && wp.y > 25f;
+                        if (dWaypoint <= 22f || string.Equals(curGrid, via, StringComparison.Ordinal) || (nearTarget && dTarget <= 46f))
+                        {
+                            via = "";
+                        }
+                        else if (wrongNorthToSouth || wrongSouthToNorth)
+                        {
+                            via = "";
+                            if (isBlue) debugBlueViaBacktracksBlocked++; else debugRedViaBacktracksBlocked++;
+                        }
+                        else if (nearTarget && dTarget <= dWayToTarget + 12f)
+                        {
+                            via = "";
+                            if (isBlue) debugBlueViaBacktracksBlocked++; else debugRedViaBacktracksBlocked++;
+                        }
+                        else if (nearTarget && !SegmentIntersectsM2Lake(cur, targetPos) && (dWaypoint + dWayToTarget > dTarget * 1.65f))
+                        {
+                            via = "";
+                            if (isBlue) debugBlueViaBacktracksBlocked++; else debugRedViaBacktracksBlocked++;
+                        }
                     }
                 }
                 else
@@ -1145,16 +1423,27 @@ public class Stage10BLlmController : MonoBehaviour
                     via = "";
                 }
 
+                string effKey = ord + "|" + via;
+                bool sameEff = string.Equals(effKey, effKeys[s], StringComparison.Ordinal);
+                bool farFromGoal = TryResolveOrderWorldPos(w, team, ord, out Vector2 destPos)
+                                && TryGetSquadCentroid(w, squads[s], out Vector2 curPos)
+                                && Vector2.Distance(curPos, destPos) > 30f;
+                if (sameEff && ord != "D" && !(farFromGoal && IsSquadAllIdle(w, squads[s])))
+                {
+                    continue; // Avoid re-issuing identical route mid-march
+                }
+
+                effKeys[s] = effKey;
                 if (!string.IsNullOrEmpty(via) && TacticalGridMap.TryGetSafeWaypoint(via, out float tx, out float tz))
                 {
-                    blueSquadVia[s] = via;
-                    blueViaPending[s] = true;
-                    blueViaTarget[s] = new FixVec2(Fix32.FromMilli((int)(tx * 1000f)), Fix32.FromMilli((int)(tz * 1000f)));
-                    EnqueueAttackMoveToPos(w, team, squads[s], blueViaTarget[s]);
+                    squadVia[s] = via;
+                    viaPending[s] = true;
+                    viaTargets[s] = new FixVec2(Fix32.FromMilli((int)(tx * 1000f)), Fix32.FromMilli((int)(tz * 1000f)));
+                    EnqueueAttackMoveToPos(w, team, squads[s], viaTargets[s]);
                     continue;
                 }
-                blueSquadVia[s] = "";
-                blueViaPending[s] = false;
+                squadVia[s] = "";
+                viaPending[s] = false;
             }
 
             ExecuteSquadOrder(w, team, squads[s], ord);
@@ -1228,7 +1517,7 @@ public class Stage10BLlmController : MonoBehaviour
     // -------------------------------------------------------------------------
     // LLM Dispatch & Snapshot Builder
     // -------------------------------------------------------------------------
-    LlmCallOptions BuildCallOptions(LlmTaskType task, string layerTag, bool? overrideThinking = null)
+    LlmCallOptions BuildCallOptions(LlmTaskType task, string layerTag, bool? overrideThinking = null, Team side = Team.Blue)
     {
         bool think;
         if (overrideThinking.HasValue)
@@ -1240,12 +1529,15 @@ public class Stage10BLlmController : MonoBehaviour
         else
             think = freeTaskThinkingEnabled;
 
-        int seed = fixedSeedMode ? fixedSeedValue : -1;
+        bool isBlue = side == Team.Blue;
+        int seed = fixedSeedMode ? (isBlue ? fixedSeedValue : (redFixedSeedOverride >= 0 ? redFixedSeedOverride : fixedSeedValue + 101)) : -1;
         double temp;
         if (fixedSeedMode)
             temp = think ? 0.20 : 0.05;
         else
-            temp = (task == LlmTaskType.NewsHeadlines || task == LlmTaskType.FreeChat) ? 0.72 : 0.65;
+            temp = task == LlmTaskType.StrategicPlan
+                ? 0.80
+                : ((task == LlmTaskType.NewsHeadlines || task == LlmTaskType.FreeChat) ? 0.72 : 0.65);
 
         return new LlmCallOptions
         {
@@ -1253,18 +1545,73 @@ public class Stage10BLlmController : MonoBehaviour
             Seed = seed,
             Temperature = temp,
             ChatHistory = task == LlmTaskType.FreeChat ? new List<KeyValuePair<string, string>>(chatHistoryPairs) : null,
-            LayerTag = layerTag
+            LayerTag = layerTag,
+            ForcedDoctrine = isBlue ? forcedDoctrine : redForcedDoctrine,
+            IsBlueTeam = isBlue
         };
+    }
+
+    void EnqueueLlmReq(PendingLlmReq req)
+    {
+        foreach (var existing in llmQueue)
+        {
+            if (existing.Side == req.Side && existing.Task == req.Task)
+                return;
+        }
+        if (isRequestBusy && activeRequestSide == req.Side &&
+            pendingInFlightLayerTag.Contains(req.Task == LlmTaskType.StrategicPlan ? "战略" : "战术") &&
+            !req.IsOpening)
+        {
+            return;
+        }
+        llmQueue.Enqueue(req);
+    }
+
+    void PumpLlmQueue()
+    {
+        if (isRequestBusy || llmQueue.Count == 0) return;
+        PendingLlmReq next = llmQueue.Dequeue();
+        DispatchPendingReq(next);
+    }
+
+    void DispatchPendingReq(PendingLlmReq req)
+    {
+        if (isRequestBusy) return;
+        if (req.Task == LlmTaskType.StrategicPlan)
+        {
+            TriggerStrategicPlanForSide(req.Side, req.OverrideThinking, req.OverrideTimeoutMs, req.IsOpening);
+            return;
+        }
+        TriggerTaskForSide(req.Side, req.Task, req.ApplyOrders, req.OverrideTimeoutMs, req.OverrideIncludePlan, req.OverrideThinking, req.IsOpening);
     }
 
     public void TriggerStrategicPlanNow(bool? overrideThinking = null, int? overrideTimeoutMs = null)
     {
         if (isRequestBusy) return;
+        TriggerStrategicPlanForSide(Team.Blue, overrideThinking, overrideTimeoutMs, isOpening: false);
+    }
+
+    void TriggerStrategicPlanForSide(Team side, bool? overrideThinking, int? overrideTimeoutMs, bool isOpening)
+    {
+        if (isRequestBusy) return;
         var sw = Stopwatch.StartNew();
-        TacticalSnapshot snap = BuildTacticalSnapshot();
-        PromptPayload prompt = PromptBuilder.BuildStrategicPrompt(in snap);
-        currentInspectPrompt = prompt;
-        LlmCallOptions opts = BuildCallOptions(LlmTaskType.StrategicPlan, "战略·高思", overrideThinking);
+        bool isBlue = side == Team.Blue;
+        activeRequestSide = side;
+        activeRequestIsOpening = isOpening;
+
+        TacticalSnapshot snap = BuildTacticalSnapshot(side);
+        Dictionary<string, string> lastDiff = isBlue ? lastPromptFieldSnapshot : lastRedPromptFieldSnapshot;
+        var prevDiffCopy = lastDiff != null ? new Dictionary<string, string>(lastDiff) : null;
+        var nextDiff = new Dictionary<string, string>(48);
+        StrategicDoctrine doc = isBlue ? forcedDoctrine : redForcedDoctrine;
+        string lTag = (isBlue ? "蓝" : "红") + "·战略·高思";
+        LlmCallOptions opts = BuildCallOptions(LlmTaskType.StrategicPlan, lTag, overrideThinking, side);
+        opts.EnableThinking = true;
+        string[] docOrder = LlamaServerHttpProvider.GetDoctrineOrderForCall(in opts, snap.SimSeconds);
+        PromptPayload prompt = PromptBuilder.BuildStrategicPrompt(in snap, doc, prevDiffCopy, nextDiff, docOrder);
+        if (isBlue) lastPromptFieldSnapshot = nextDiff; else lastRedPromptFieldSnapshot = nextDiff;
+        if (isBlue || currentInspectPrompt.UserPlain == null) currentInspectPrompt = prompt;
+
         pendingInFlightLayerTag = opts.LayerTag;
 
         if (!llmEnabled || string.IsNullOrEmpty(LlmBaseUrl) || string.Equals(LlmBaseUrl, "none", StringComparison.OrdinalIgnoreCase))
@@ -1282,10 +1629,7 @@ public class Stage10BLlmController : MonoBehaviour
         var provider = new LlamaServerHttpProvider(LlmBaseUrl, ModelName, BackendLabel);
         pendingApplyOrders = false;
         reqWallSw.Restart();
-        inFlightTask = provider.StreamStrategicPlanAsync(snap, 400, overrideTimeoutMs ?? timeoutMsPref, opts, (tk, ct, ttft) =>
-        {
-            lock (streamLock) { liveStreamingThinking = tk; liveStreamingText = ct; liveStreamingTtftMs = ttft; }
-        }, inFlightCts.Token);
+        inFlightTask = provider.EvaluateStrategicPlanAsync(snap, 520, overrideTimeoutMs ?? timeoutMsPref, opts, inFlightCts.Token, prevDiffCopy, null);
         isRequestBusy = true;
         sw.Stop();
         pendingDispatchMs = sw.Elapsed.TotalMilliseconds;
@@ -1303,39 +1647,65 @@ public class Stage10BLlmController : MonoBehaviour
         LlmTaskType task = overrideTask ?? currentTab;
         if (task == LlmTaskType.StrategicPlan)
         {
-            TriggerStrategicPlanNow(overrideThinking, overrideTimeoutMs);
+            TriggerStrategicPlanForSide(Team.Blue, overrideThinking, overrideTimeoutMs, isOpening: false);
             return;
         }
+        TriggerTaskForSide(Team.Blue, task, applyOrders, overrideTimeoutMs, overrideIncludePlan, overrideThinking, isOpening: false);
+    }
+
+    void TriggerTaskForSide(
+        Team side,
+        LlmTaskType task,
+        bool? applyOrders,
+        int? overrideTimeoutMs,
+        bool? overrideIncludePlan,
+        bool? overrideThinking,
+        bool isOpening)
+    {
+        if (isRequestBusy) return;
+        bool isBlue = side == Team.Blue;
+        activeRequestSide = side;
+        activeRequestIsOpening = isOpening;
 
         bool incPlan = overrideIncludePlan ?? includePlanInChoice;
         bool doApply = applyOrders ?? (task == LlmTaskType.MultiSquadChoice && autoExecuteChoiceOrders);
         if (!benchActive && doApply && task == LlmTaskType.MultiSquadChoice && isPaused)
-        {
-            isPaused = false; // Auto-resume on explicit command execution
-        }
+            isPaused = false;
 
         var sw = Stopwatch.StartNew();
-        TacticalSnapshot snap = BuildTacticalSnapshot();
+        TacticalSnapshot snap = BuildTacticalSnapshot(side);
+        Dictionary<string, string> lastDiff = isBlue ? lastPromptFieldSnapshot : lastRedPromptFieldSnapshot;
+        var prevDiffCopy = lastDiff != null ? new Dictionary<string, string>(lastDiff) : null;
+        var nextDiff = new Dictionary<string, string>(48);
         PromptPayload prompt = task == LlmTaskType.MultiSquadChoice
-            ? PromptBuilder.BuildTask1ChoicePrompt(in snap, incPlan)
+            ? PromptBuilder.BuildTask1ChoicePrompt(in snap, incPlan, prevDiffCopy, nextDiff)
             : (task == LlmTaskType.NewsHeadlines
-                ? PromptBuilder.BuildTask2HeadlinesPrompt(in snap, headlineStyle)
-                : PromptBuilder.BuildTask3ChatPrompt(in snap, chatInputText));
-        currentInspectPrompt = prompt;
+                ? PromptBuilder.BuildTask2HeadlinesPrompt(in snap, headlineStyle, prevDiffCopy, nextDiff)
+                : PromptBuilder.BuildTask3ChatPrompt(in snap, chatInputText, prevDiffCopy, nextDiff));
+        if (isBlue || task != LlmTaskType.MultiSquadChoice)
+        {
+            lastPromptFieldSnapshot = nextDiff;
+            currentInspectPrompt = prompt;
+        }
+        else
+        {
+            lastRedPromptFieldSnapshot = nextDiff;
+        }
 
         if (task == LlmTaskType.FreeChat)
-            lastSentUserQuestion = string.IsNullOrWhiteSpace(chatInputText) ? "当前哪边占优？三支小队下一步怎么走位配合作战？" : chatInputText.Trim();
+            lastSentUserQuestion = string.IsNullOrWhiteSpace(chatInputText) ? "当前哪边占优？双方下一步怎么破局？" : chatInputText.Trim();
 
+        string pfx = isBlue ? "蓝" : "红";
         string layerTag = task == LlmTaskType.MultiSquadChoice
-            ? (reasoningMode == ReasoningLayerMode.DualHierarchical ? "战术·双层低思" : (reasoningMode == ReasoningLayerMode.SingleDeep ? "战术·单层深思" : "战术·单层快思"))
+            ? (reasoningMode == ReasoningLayerMode.DualHierarchical ? $"{pfx}·战术·低思" : (reasoningMode == ReasoningLayerMode.SingleDeep ? $"{pfx}·战术·深思" : $"{pfx}·战术·快思"))
             : (task == LlmTaskType.NewsHeadlines ? FormatHeadlineStyle(headlineStyle) : "参谋问答");
-        LlmCallOptions opts = BuildCallOptions(task, layerTag, overrideThinking);
+        LlmCallOptions opts = BuildCallOptions(task, layerTag, overrideThinking, side);
         pendingInFlightLayerTag = opts.LayerTag;
 
         int timeoutMs = overrideTimeoutMs ?? timeoutMsPref;
         int maxTok = task == LlmTaskType.MultiSquadChoice
-            ? (incPlan ? 160 : 76)
-            : (task == LlmTaskType.NewsHeadlines ? headlineMaxTokens : 220);
+            ? (incPlan ? 220 : 76)
+            : (task == LlmTaskType.NewsHeadlines ? headlineMaxTokens : 380);
 
         if (!llmEnabled || string.IsNullOrEmpty(LlmBaseUrl) || string.Equals(LlmBaseUrl, "none", StringComparison.OrdinalIgnoreCase))
         {
@@ -1355,14 +1725,14 @@ public class Stage10BLlmController : MonoBehaviour
 
         if (task == LlmTaskType.MultiSquadChoice)
         {
-            inFlightTask = provider.EvaluateChoiceAsync(snap, incPlan, maxTok, timeoutMs, opts, inFlightCts.Token);
+            inFlightTask = provider.EvaluateChoiceAsync(snap, incPlan, maxTok, timeoutMs, opts, inFlightCts.Token, prevDiffCopy, null);
         }
         else
         {
             inFlightTask = provider.StreamFreeTextAsync(snap, task, chatInputText, maxTok, timeoutMs, opts, (tk, ct, ttft) =>
             {
                 lock (streamLock) { liveStreamingThinking = tk; liveStreamingText = ct; liveStreamingTtftMs = ttft; }
-            }, inFlightCts.Token, headlineStyle);
+            }, inFlightCts.Token, headlineStyle, prevDiffCopy, null);
         }
 
         isRequestBusy = true;
@@ -1428,10 +1798,18 @@ public class Stage10BLlmController : MonoBehaviour
     void OnLlmTaskCompleted(LlmCallResult res, double handleMs)
     {
         lastResult = res;
-        currentInspectPrompt = res.Prompt;
+        if (res.IsBlueTeam || (res.TaskType != LlmTaskType.MultiSquadChoice && res.TaskType != LlmTaskType.StrategicPlan))
+            currentInspectPrompt = res.Prompt;
         inFlightTask = null;
         isRequestBusy = false;
         if (inFlightCts != null) { inFlightCts.Dispose(); inFlightCts = null; }
+
+        bool wasOpening = activeRequestIsOpening;
+        activeRequestIsOpening = false;
+        bool isBlue = (res.TaskType == LlmTaskType.MultiSquadChoice || res.TaskType == LlmTaskType.StrategicPlan)
+            ? res.IsBlueTeam
+            : true;
+        string campPfx = isBlue ? "蓝" : "红";
 
         if (res.Source == "LIVE_LLM" || res.Source == "FALLBACK_PARSE_ERROR")
         {
@@ -1439,22 +1817,74 @@ public class Stage10BLlmController : MonoBehaviour
             if (res.FormatValid) validFormatCalls++;
         }
 
+        SimWorld curW = externalWorldOverride ?? bootstrap?.World;
+        double curSimSec = curW != null ? curW.CurrentTick / 20.0 : 0.0;
+
         if (res.TaskType == LlmTaskType.StrategicPlan)
         {
-            if (res.Source == "LIVE_LLM" || string.IsNullOrEmpty(activeStrategyText))
-                activeStrategyText = res.DisplaySummary;
-            SetActionBanner($"战略方针已更新: {TruncateStr(res.DisplaySummary, 38)}");
+            if (res.Source == "LIVE_LLM" || (isBlue ? string.IsNullOrEmpty(activeStrategyText) : string.IsNullOrEmpty(redActiveStrategyText)))
+            {
+                if (isBlue)
+                {
+                    activeDoctrineName = res.SelectedDoctrine ?? "";
+                    activeStrategyText = res.DisplaySummary;
+                    activeStrategySimSec = (float)curSimSec;
+                }
+                else
+                {
+                    redActiveDoctrineName = res.SelectedDoctrine ?? "";
+                    redActiveStrategyText = res.DisplaySummary;
+                    redActiveStrategySimSec = (float)curSimSec;
+                }
+            }
+            string docTag = string.IsNullOrEmpty(res.SelectedDoctrine) ? "" : $"[{res.SelectedDoctrine}] ";
+            AppendBattleChronicle($"[{curSimSec:0.0}s {campPfx}·战略] {docTag}{TruncateStr(res.DisplaySummary, 60)}");
+            SetActionBanner($"{campPfx}方战略({res.SelectedDoctrine}): {TruncateStr(res.DisplaySummary, 30)}");
         }
         else if (res.TaskType == LlmTaskType.MultiSquadChoice)
         {
-            lastChoiceResult = res;
-            if (res.Source == "LIVE_LLM") lastBluePlanText = res.DisplaySummary;
-            if (pendingApplyOrders && IsArenaActive && bootstrap?.World != null)
+            if (isBlue)
             {
-                if (isPaused && !benchActive) isPaused = false;
-                if (!battleStarted) StartBattle();
-                ApplyTeamOrders(bootstrap.World, Team.Blue, res.OrderS1, res.OrderS2, res.OrderS3, res.ViaS1, res.ViaS2, res.ViaS3);
-                SetActionBanner($"已下达指令: S1->{PromptBuilder.FormatOrderAndVia(res.OrderS1, res.ViaS1)} | S2->{PromptBuilder.FormatOrderAndVia(res.OrderS2, res.ViaS2)} | S3->{res.OrderS3}");
+                lastChoiceResult = res;
+                if (res.Source == "LIVE_LLM") lastBluePlanText = res.DisplaySummary;
+            }
+            else
+            {
+                lastRedChoiceResult = res;
+                if (res.Source == "LIVE_LLM") lastRedPlanText = res.DisplaySummary;
+            }
+
+            if (openingLlmPrepPending && wasOpening)
+            {
+                if (isBlue) { bufferedBlueOpening = res; bufferedBlueOpeningValid = true; }
+                else { bufferedRedOpening = res; bufferedRedOpeningValid = true; }
+            }
+            else
+            {
+                if (pendingApplyOrders && IsArenaActive && curW != null)
+                {
+                    if (isPaused && (!benchActive || matchEvalAutoLoop)) isPaused = false;
+                    if (!battleStarted && !openingLlmPrepPending) StartBattle();
+                    ApplyTeamOrders(curW, isBlue ? Team.Blue : Team.Red, res.OrderS1, res.OrderS2, res.OrderS3, res.ViaS1, res.ViaS2, res.ViaS3);
+                    string pfxU = isBlue ? "S" : "R";
+                    string ordTxt = $"{pfxU}1->{PromptBuilder.FormatOrderAndVia(res.OrderS1, res.ViaS1)} | {pfxU}2->{PromptBuilder.FormatOrderAndVia(res.OrderS2, res.ViaS2)} | {pfxU}3->{res.OrderS3}";
+                    SetActionBanner($"{campPfx}方指令: {ordTxt}");
+                }
+            }
+
+            if (!res.IsSingleProbe && curW != null)
+            {
+                int bo = 0, ro = 0;
+                for (int o = 0; o < 3 && o < curW.OutpostCount; o++)
+                {
+                    if (curW.Outposts[o].Contested == 0)
+                    {
+                        if (curW.Outposts[o].Owner == 1) bo++;
+                        else if (curW.Outposts[o].Owner == 2) ro++;
+                    }
+                }
+                string pfxU = isBlue ? "S" : "R";
+                AppendBattleChronicle($"[{curSimSec:0.0}s {campPfx}·决策] 票{curW.BlueTickets}:{curW.RedTickets} 占{bo}:{ro} | {pfxU}1→{PromptBuilder.FormatOrderAndVia(res.OrderS1, res.ViaS1)} {pfxU}2→{PromptBuilder.FormatOrderAndVia(res.OrderS2, res.ViaS2)} {pfxU}3→{res.OrderS3} | {TruncateStr(res.DisplaySummary, 52)}");
             }
         }
         else if (res.TaskType == LlmTaskType.NewsHeadlines)
@@ -1477,38 +1907,109 @@ public class Stage10BLlmController : MonoBehaviour
         if (benchActive && mainCost > benchMaxMainThreadMs) benchMaxMainThreadMs = mainCost;
         if (benchActive) benchResults.Add(res);
 
-        if (res.TaskType == LlmTaskType.StrategicPlan && awaitStrategyBeforeFirstTactical && !benchActive)
+        // Opening Barrier: launch BOTH Blue & Red simultaneously at exact curSimSec == 0 once ALL opening AIs finish!
+        if (openingLlmPrepPending && wasOpening)
         {
-            awaitStrategyBeforeFirstTactical = false;
-            TriggerCurrentTaskNow(applyOrders: true);
+            openingPrepDone++;
+            if (llmQueue.Count > 0)
+            {
+                SetActionBanner($"开局布阵 [{openingPrepDone}/{openingPrepTotal}]：思考同步中（红蓝冻结）...");
+                PumpLlmQueue();
+                return;
+            }
+
+            openingLlmPrepPending = false;
+            battleStarted = true;
+            if (isPaused && (!benchActive || matchEvalAutoLoop)) isPaused = false;
+            nextTacticalSimSec = curSimSec + tacticalIntervalSec;
+            redNextTacticalSimSec = curSimSec + tacticalIntervalSec;
+            nextStrategySimSec = curSimSec + strategyIntervalSec;
+            redNextStrategySimSec = curSimSec + 14.0;
+            lastStrategySimSec = curSimSec;
+            redLastStrategySimSec = curSimSec;
+            pendingStrategyRefresh = false;
+            redPendingStrategyRefresh = false;
+            redAiNextSimSec = curSimSec + 6.5;
+            blueRuleNextSimSec = curSimSec + 6.5;
+            UpdateBattleEventMasks(curW, out prevOwnedMask, out prevAliveSquadMask);
+
+            if (curW != null)
+            {
+                if (blueMode == BlueControlMode.Llm && bufferedBlueOpeningValid && bufferedBlueOpening != null)
+                {
+                    ApplyTeamOrders(curW, Team.Blue, bufferedBlueOpening.OrderS1, bufferedBlueOpening.OrderS2, bufferedBlueOpening.OrderS3,
+                        bufferedBlueOpening.ViaS1, bufferedBlueOpening.ViaS2, bufferedBlueOpening.ViaS3);
+                }
+                else if (blueMode == BlueControlMode.RuleAi)
+                {
+                    TacticalSnapshot bs = BuildTacticalSnapshot(Team.Blue);
+                    TraditionalRtsAi.DecideOrders(in bs, isBlue: true, out string bo1, out string bo2, out string bo3);
+                    ApplyTeamOrders(curW, Team.Blue, bo1, bo2, bo3);
+                }
+
+                if (redMode == RedControlMode.Llm && bufferedRedOpeningValid && bufferedRedOpening != null)
+                {
+                    ApplyTeamOrders(curW, Team.Red, bufferedRedOpening.OrderS1, bufferedRedOpening.OrderS2, bufferedRedOpening.OrderS3,
+                        bufferedRedOpening.ViaS1, bufferedRedOpening.ViaS2, bufferedRedOpening.ViaS3);
+                }
+                else
+                {
+                    TacticalSnapshot rs = BuildTacticalSnapshot(Team.Red);
+                    TraditionalRtsAi.DecideOrders(in rs, isBlue: false, out string ro1, out string ro2, out string ro3);
+                    ApplyTeamOrders(curW, Team.Red, ro1, ro2, ro3);
+                }
+            }
+            bufferedBlueOpeningValid = false;
+            bufferedRedOpeningValid = false;
+            SetActionBanner("双方AI首次输出全部就绪！红蓝同帧开战！");
+        }
+        else if (llmQueue.Count > 0)
+        {
+            PumpLlmQueue();
         }
     }
 
     void AppendToChatLog(LlmCallResult res)
     {
-        for (int i = 0; i < chatLog.Count; i++)
-            chatLog[i].ExpandPrompt = false;
-
         chatTurnCounter++;
         SimWorld w = externalWorldOverride ?? bootstrap?.World;
         float simSec = w != null ? w.CurrentTick / 20f : 0f;
         string seedStr = res.UsedSeed >= 0 ? $"Seed:{res.UsedSeed}" : "Seed:随机";
         string telem = $"{res.Source} | TTFT:{res.TtftMs:0}ms 总:{res.WallLatencyMs:0}ms | {res.PromptTokens}p(缓{res.CachedTokens})->{res.CompletionTokens}t ({res.TokensPerSec:0.0}t/s) | {seedStr}";
+        bool isBlue = (res.TaskType == LlmTaskType.MultiSquadChoice || res.TaskType == LlmTaskType.StrategicPlan)
+            ? res.IsBlueTeam
+            : true;
+        string pfxU = isBlue ? "S" : "R";
+
+        string decision = "";
+        if (res.TaskType == LlmTaskType.StrategicPlan)
+        {
+            string dName = string.IsNullOrEmpty(res.SelectedDoctrine) ? "自主策略" : res.SelectedDoctrine;
+            string whyPart = string.IsNullOrEmpty(res.DoctrineReason) ? "" : $"\n选因: {res.DoctrineReason}";
+            decision = $"【{(isBlue ? "蓝军" : "红军")}作战思想: {dName}】{whyPart}\n细化方案: {res.DisplaySummary}";
+        }
+        else if (res.TaskType == LlmTaskType.MultiSquadChoice && !res.IsSingleProbe)
+        {
+            decision = $"指令: {pfxU}1→{PromptBuilder.FormatOrderAndVia(res.OrderS1, res.ViaS1)} | {pfxU}2→{PromptBuilder.FormatOrderAndVia(res.OrderS2, res.ViaS2)} | {pfxU}3→{res.OrderS3}\n理由: {res.DisplaySummary}";
+        }
 
         chatLog.Add(new ChatLogEntry
         {
             TurnNo = chatTurnCounter,
             SimSec = simSec,
+            IsBlueTeam = isBlue,
             TaskType = res.TaskType,
             LayerTag = string.IsNullOrEmpty(res.LayerTag) ? res.TaskType.ToString() : res.LayerTag,
             Prompt = res.Prompt,
             ThinkingText = res.ThinkingText ?? "",
             RawOutput = res.RawOutput ?? "",
             DisplaySummary = res.DisplaySummary ?? "",
+            FormattedDecision = decision,
             Telemetry = telem,
-            ExpandPrompt = true
+            ExpandPrompt = defaultExpandPrompt,
+            ExpandThinking = defaultExpandThinking
         });
-        if (chatLog.Count > 40) chatLog.RemoveAt(0);
+        if (chatLog.Count > 80) chatLog.RemoveAt(0);
         chatAutoScrollPending = true;
     }
 
@@ -1520,22 +2021,105 @@ public class Stage10BLlmController : MonoBehaviour
             inFlightCts.Dispose();
             inFlightCts = null;
         }
+        llmQueue.Clear();
         inFlightTask = null;
         inFlightPermTask = null;
         isRequestBusy = false;
-        awaitStrategyBeforeFirstTactical = false;
+        activeRequestIsOpening = false;
+        bufferedBlueOpeningValid = false;
+        bufferedRedOpeningValid = false;
+        openingLlmPrepPending = false;
+        openingPrepDone = 0;
+        openingPrepTotal = 0;
     }
 
-    TacticalSnapshot BuildTacticalSnapshot()
+    void AppendBattleChronicle(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return;
+        battleChronicle.Add(line);
+        if (battleChronicle.Count > 140) battleChronicle.RemoveAt(0);
+    }
+
+    string BuildCompactChronicleSummary(int maxLines = 18)
+    {
+        if (battleChronicle.Count == 0) return "";
+        if (battleChronicle.Count <= maxLines)
+        {
+            var sbAll = new StringBuilder(1200);
+            for (int i = 0; i < battleChronicle.Count; i++)
+            {
+                if (i > 0) sbAll.Append('\n');
+                sbAll.Append(TruncateStr(battleChronicle[i], 68));
+            }
+            return sbAll.ToString();
+        }
+
+        const int headKeep = 3;
+        int tailStart = Math.Max(headKeep, battleChronicle.Count - (maxLines - headKeep));
+        var sb = new StringBuilder(1200);
+        for (int i = 0; i < headKeep; i++)
+        {
+            if (i > 0) sb.Append('\n');
+            sb.Append(TruncateStr(battleChronicle[i], 68));
+        }
+        sb.Append("\n... [中盘快进] ...");
+        for (int i = tailStart; i < battleChronicle.Count; i++)
+            sb.Append('\n').Append(TruncateStr(battleChronicle[i], 68));
+        return sb.ToString();
+    }
+
+    string SaveMatchDecisionLogToDisk(bool autoSaved)
+    {
+        try
+        {
+            string logDir = Path.Combine(Environment.CurrentDirectory, "out_10b_logs");
+            Directory.CreateDirectory(logDir);
+            string path = Path.Combine(logDir, $"match_log_{DateTime.Now:yyyyMMdd_HHmmss}.txt");
+            var sb = new StringBuilder(4096);
+            SimWorld w = externalWorldOverride ?? bootstrap?.World;
+            float sec = w != null ? w.CurrentTick / 20f : 0f;
+            sb.AppendLine($"Stage 10B v4 Battle & Decision Log | {DateTime.Now:yyyy-MM-dd HH:mm:ss} | SimSec={sec:0.0}s");
+            if (w != null)
+                sb.AppendLine($"Tickets Blue={w.BlueTickets} Red={w.RedTickets} WinnerTeam={w.WinnerTeam} | BlueFlips={debugBlueOrderFlips} RedFlips={debugRedOrderFlips} BacktracksBlocked={debugBlueViaBacktracksBlocked + debugRedViaBacktracksBlocked}");
+            sb.AppendLine("\n=== BATTLE CHRONICLE ===");
+            for (int i = 0; i < battleChronicle.Count; i++)
+                sb.AppendLine(battleChronicle[i]);
+            sb.AppendLine("\n=== FULL LLM TURNS ===");
+            for (int i = 0; i < chatLog.Count; i++)
+            {
+                var e = chatLog[i];
+                sb.AppendLine($"--- #{e.TurnNo} [{e.SimSec:0.0}s] {e.LayerTag} ---");
+                if (!string.IsNullOrEmpty(e.FormattedDecision)) sb.AppendLine(e.FormattedDecision);
+                if (!string.IsNullOrEmpty(e.ThinkingText)) sb.AppendLine("[THINKING] " + e.ThinkingText);
+                sb.AppendLine("[RAW] " + e.RawOutput);
+                sb.AppendLine(e.Telemetry);
+            }
+            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+            lastSavedMatchLogPath = path;
+            if (!autoSaved)
+                SetActionBanner($"战报与决策记录已存盘: {Path.GetFileName(path)}");
+            return path;
+        }
+        catch (Exception ex)
+        {
+            if (!autoSaved) SetActionBanner($"存盘失败: {TruncateStr(ex.Message, 28)}");
+            return "";
+        }
+    }
+
+    TacticalSnapshot BuildTacticalSnapshot() => BuildTacticalSnapshot(Team.Blue);
+
+    TacticalSnapshot BuildTacticalSnapshot(Team perspectiveTeam)
     {
         SimWorld w = externalWorldOverride ?? bootstrap?.World;
+        bool isBluePersp = perspectiveTeam == Team.Blue;
         var outposts = new OutpostBrief[3];
         int blueOwned = 0, redOwned = 0;
 
         if (w != null && w.OutpostCount >= 3)
         {
             string[] dirs = { "北", "中", "南" };
-            string[] gCodes = { "N2", "M3", "S2" };
+            string[] gCodes = { "北2", "中3", "南2" };
             for (int o = 0; o < 3; o++)
             {
                 ref readonly OutpostState op = ref w.Outposts[o];
@@ -1583,9 +2167,9 @@ public class Stage10BLlmController : MonoBehaviour
         }
         else
         {
-            outposts[0] = new OutpostBrief { Label = 'A', Direction = "北", GridCode = "N2", BlueSummary = "6坦", RedSummary = "2坦" };
-            outposts[1] = new OutpostBrief { Label = 'B', Direction = "中", GridCode = "M3", Contested = true, BlueSummary = "12步狙", RedSummary = "6坦" };
-            outposts[2] = new OutpostBrief { Label = 'C', Direction = "南", GridCode = "S2", BlueSummary = "3机", RedSummary = "12步狙" };
+            outposts[0] = new OutpostBrief { Label = 'A', Direction = "北", GridCode = "北2", BlueSummary = "6坦", RedSummary = "2坦" };
+            outposts[1] = new OutpostBrief { Label = 'B', Direction = "中", GridCode = "中3", Contested = true, BlueSummary = "12步狙", RedSummary = "6坦" };
+            outposts[2] = new OutpostBrief { Label = 'C', Direction = "南", GridCode = "南2", BlueSummary = "3机", RedSummary = "12步狙" };
         }
 
         var blueSquads = new SquadBrief[3];
@@ -1596,8 +2180,8 @@ public class Stage10BLlmController : MonoBehaviour
             string[] comps = { "6重坦", "8步4狙全摩托", "3投弹无人机" };
             for (int s = 0; s < 3; s++)
             {
-                blueSquads[s] = SummarizeSquad(w, $"S{s + 1}", names[s], comps[s], blueSquadIds[s], blueSquadOrders[s], blueSquadVia[s], Team.Blue);
-                redSquads[s] = SummarizeSquad(w, $"R{s + 1}", names[s], comps[s], redSquadIds[s], redSquadOrders[s], "", Team.Red);
+                blueSquads[s] = SummarizeSquad(w, $"S{s + 1}", names[s], comps[s], blueSquadIds[s], blueSquadOrders[s], blueSquadVia[s], Team.Blue, s);
+                redSquads[s] = SummarizeSquad(w, $"R{s + 1}", names[s], comps[s], redSquadIds[s], redSquadOrders[s], redSquadVia[s], Team.Red, s);
             }
         }
         else
@@ -1605,14 +2189,21 @@ public class Stage10BLlmController : MonoBehaviour
             BuildSyntheticSquadsFromWorld(w, blueSquads, redSquads);
         }
 
-        string events = BuildRecentEvents(w, blueSquads, redSquads);
+        string events = BuildRecentEvents(w, perspectiveTeam, outposts, blueOwned, redOwned, blueSquads, redSquads);
         string phase = (w != null && w.WinnerTeam != 0)
             ? (w.WinnerTeam == 1 ? "蓝军胜" : "红军胜")
-            : (battleStarted || externalWorldOverride != null ? "交战中" : "待命未开战");
+            : (openingLlmPrepPending ? "开局思考冻结" : (battleStarted || externalWorldOverride != null ? "交战中" : "待命未开战"));
+        float simSec = w != null ? w.CurrentTick / 20f : 0f;
+
+        string sideStrategy = isBluePersp ? activeStrategyText : redActiveStrategyText;
+        string sideDoctrine = isBluePersp ? activeDoctrineName : redActiveDoctrineName;
+        float sideStratSec = isBluePersp ? activeStrategySimSec : redActiveStrategySimSec;
+        string homeTerrain = ComputeHomeTerrainSummary(w, perspectiveTeam);
 
         return new TacticalSnapshot
         {
-            SimSeconds = w != null ? w.CurrentTick / 20f : 0f,
+            SimSeconds = simSec,
+            PerspectiveIsBlue = isBluePersp,
             BlueTickets = w != null ? w.BlueTickets : 500,
             RedTickets = w != null ? w.RedTickets : 500,
             BlueOwned = blueOwned,
@@ -1626,9 +2217,55 @@ public class Stage10BLlmController : MonoBehaviour
             RedSquads = redSquads,
             RecentEvents = events,
             BattlePhase = phase,
-            ActiveStrategy = activeStrategyText,
-            LastBluePlan = lastBluePlanText
+            ActiveStrategy = sideStrategy,
+            ActiveDoctrine = sideDoctrine,
+            StrategySimSec = sideStratSec,
+            StrategyAgeSec = sideStratSec >= 0f ? Mathf.Max(0f, simSec - sideStratSec) : 0f,
+            LastBluePlan = isBluePersp ? lastBluePlanText : lastRedPlanText,
+            BattleHistoryLog = BuildCompactChronicleSummary(18),
+            HomeTerrainSummary = homeTerrain
         };
+    }
+
+    string ComputeHomeTerrainSummary(SimWorld w, Team perspectiveTeam)
+    {
+        bool isBlue = perspectiveTeam == Team.Blue;
+        Vector2 depot = isBlue
+            ? (w != null ? new Vector2(Stage9ARtsBootstrap.ToFloat(blueDepotPos.X), Stage9ARtsBootstrap.ToFloat(blueDepotPos.Z)) : new Vector2(-82f, -10f))
+            : (w != null ? new Vector2(Stage9ARtsBootstrap.ToFloat(redDepotPos.X), Stage9ARtsBootstrap.ToFloat(redDepotPos.Z)) : new Vector2(126f, -10f));
+        Vector2[] opPos = new Vector2[3];
+        if (w != null && w.OutpostCount >= 3)
+        {
+            for (int o = 0; o < 3; o++)
+                opPos[o] = new Vector2(Stage9ARtsBootstrap.ToFloat(w.Outposts[o].Pos.X), Stage9ARtsBootstrap.ToFloat(w.Outposts[o].Pos.Z));
+        }
+        else
+        {
+            opPos[0] = new Vector2(10f, 62f);
+            opPos[1] = new Vector2(58f, -10f);
+            opPos[2] = new Vector2(6f, -66f);
+        }
+
+        double[] d = new double[3];
+        double minD = double.MaxValue;
+        for (int o = 0; o < 3; o++)
+        {
+            d[o] = Math.Round(Vector2.Distance(depot, opPos[o]));
+            if (d[o] < minD) minD = d[o];
+        }
+        string[] gridLbl = { "北2", "中3", "南2" };
+        string[] detourHint = isBlue
+            ? new[] { "", ",经南2/南3绕湖", "" }
+            : new[] { ",经北3绕湖", "", ",经南3绕" };
+        var nearPts = new List<string>(2);
+        var farPts = new List<string>(2);
+        for (int o = 0; o < 3; o++)
+        {
+            char c = (char)('A' + o);
+            if (d[o] <= minD + 22.0) nearPts.Add($"{c}({gridLbl[o]},{d[o]:0}m)");
+            else farPts.Add($"{c}({gridLbl[o]},{d[o]:0}m{detourHint[o]})");
+        }
+        return $"己侧近点={string.Join("/", nearPts)} | 远点={string.Join("/", farPts)}";
     }
 
     static string FormatForceSummary(int t, int inf, int dr)
@@ -1641,12 +2278,13 @@ public class Stage10BLlmController : MonoBehaviour
         return sb.ToString();
     }
 
-    SquadBrief SummarizeSquad(SimWorld w, string code, string name, string comp, List<int> ids, string currentOrder, string currentVia, Team team)
+    SquadBrief SummarizeSquad(SimWorld w, string code, string name, string comp, List<int> ids, string currentOrder, string currentVia, Team team, int squadSlot)
     {
         int alive = 0;
         double hpSum = 0, ammoSum = 0, fuelSum = 0;
         int fuelUnits = 0, zeroAmmo = 0;
-        float cx = 0f, cz = 0f;
+        float cx = 0f, cz = 0f, vxSum = 0f, vzSum = 0f;
+        int firingCnt = 0;
 
         for (int i = 0; i < ids.Count; i++)
         {
@@ -1657,6 +2295,9 @@ public class Stage10BLlmController : MonoBehaviour
             alive++;
             cx += Stage9ARtsBootstrap.ToFloat(u.Pos.X);
             cz += Stage9ARtsBootstrap.ToFloat(u.Pos.Z);
+            vxSum += Stage9ARtsBootstrap.ToFloat(u.Vel.X);
+            vzSum += Stage9ARtsBootstrap.ToFloat(u.Vel.Z);
+            if (u.IsFiring != 0) firingCnt++;
             hpSum += (u.Hp * 100.0) / Math.Max(1, u.MaxHp);
             ammoSum += (u.Ammo * 100.0) / Math.Max(1, u.MaxAmmo);
             if (u.Ammo <= 0) zeroAmmo++;
@@ -1678,6 +2319,7 @@ public class Stage10BLlmController : MonoBehaviour
                 TotalCount = ids.Count,
                 GridCode = "-",
                 NearestLandmark = "全灭",
+                ObservableStatus = "全灭",
                 CurrentOrder = "D",
                 CurrentVia = ""
             };
@@ -1685,6 +2327,9 @@ public class Stage10BLlmController : MonoBehaviour
 
         cx /= alive;
         cz /= alive;
+        float avx = vxSum / alive;
+        float avz = vzSum / alive;
+        float avgSpd = Mathf.Sqrt(avx * avx + avz * avz);
         string gridCode = TacticalGridMap.WorldToGridCode(cx, cz);
         Vector2 c2 = new Vector2(cx, cz);
         float dA = w.OutpostCount > 0 ? Vector2.Distance(c2, new Vector2(Stage9ARtsBootstrap.ToFloat(w.Outposts[0].Pos.X), Stage9ARtsBootstrap.ToFloat(w.Outposts[0].Pos.Z))) : 90f;
@@ -1693,7 +2338,25 @@ public class Stage10BLlmController : MonoBehaviour
         FixVec2 basePos = team == Team.Blue ? blueDepotPos : redDepotPos;
         float dBase = Vector2.Distance(c2, new Vector2(Stage9ARtsBootstrap.ToFloat(basePos.X), Stage9ARtsBootstrap.ToFloat(basePos.Z)));
 
-        string landmark = gridCode == "M2" ? "M2大湖涉水区!" : "前线行军";
+        bool isDroneSquad = squadSlot == 2;
+        float spdMps = squadSlot == 0 ? 9f : (squadSlot == 1 ? 12f : 14f);
+        double simSec = w != null ? w.CurrentTick / 20.0 : 0.0;
+        double issuedAt = team == Team.Blue ? blueOrderIssuedSimSec[squadSlot] : redOrderIssuedSimSec[squadSlot];
+        float holdSec = battleStarted ? (float)Math.Max(0.0, simSec - issuedAt) : 0f;
+
+        string obsStatus;
+        if (firingCnt > 0) obsStatus = "交战中";
+        else if (avgSpd > 1.2f)
+        {
+            string hDir = Mathf.Abs(avx) > Mathf.Abs(avz)
+                ? (avx > 0 ? "东进" : "西进")
+                : (avz > 0 ? "北进" : "南进");
+            obsStatus = $"行军中({hDir})";
+        }
+        else if (dBase <= 36f) obsStatus = "基地休整";
+        else obsStatus = "静止驻守";
+
+        string landmark = gridCode == "中2" ? (isDroneSquad ? "中2大湖上空" : "中2大湖涉水区!") : (isDroneSquad ? "空中巡航" : "前线行军");
         float minD = dBase;
         if (dBase <= 36f) landmark = team == Team.Blue ? "蓝基地补给圈" : "红基地补给圈";
         if (dA < minD && dA <= 36f) { minD = dA; landmark = "A点附近"; }
@@ -1720,7 +2383,10 @@ public class Stage10BLlmController : MonoBehaviour
             DistToBase = dBase,
             CurrentOrder = currentOrder,
             CurrentVia = currentVia,
-            InDepot = dBase <= 36f
+            ObservableStatus = obsStatus,
+            InDepot = dBase <= 36f,
+            OrderHoldSec = holdSec,
+            MoveSpeedMps = spdMps
         };
     }
 
@@ -1735,37 +2401,230 @@ public class Stage10BLlmController : MonoBehaviour
                 if (w.Tanks[i].Team == Team.Blue) bt++; else rt++;
             }
         }
-        blue[0] = new SquadBrief { Code = "S1", Name = "装甲主力", Composition = "6重坦", AliveCount = Math.Max(1, bt / 2), TotalCount = Math.Max(1, bt / 2), AvgHpPct = 82, AvgAmmoPct = 68, AvgFuelPct = 74, UsesFuel = true, GridCode = "S2", NearestLandmark = "C点绕湖行军", DistToA = 65, DistToB = 48, DistToC = 18, DistToBase = 95, CurrentOrder = "B", CurrentVia = "S3" };
-        blue[1] = new SquadBrief { Code = "S2", Name = "摩托步狙", Composition = "8步4狙全摩托", AliveCount = Math.Max(1, bt / 3), TotalCount = Math.Max(1, bt / 3), AvgHpPct = 75, AvgAmmoPct = 54, AvgFuelPct = 100, GridCode = "N2", NearestLandmark = "A点附近", DistToA = 18, DistToB = 60, DistToC = 115, DistToBase = 95, CurrentOrder = "A" };
-        blue[2] = new SquadBrief { Code = "S3", Name = "投弹机队", Composition = "3投弹无人机", AliveCount = 3, TotalCount = 3, AvgHpPct = 64, AvgAmmoPct = 25, AvgFuelPct = 35, UsesFuel = true, ZeroAmmoCount = 1, GridCode = "M2", NearestLandmark = "大湖上空", DistToA = 60, DistToB = 45, DistToC = 50, DistToBase = 65, CurrentOrder = "B" };
+        blue[0] = new SquadBrief { Code = "S1", Name = "装甲主力", Composition = "6重坦", AliveCount = Math.Max(1, bt / 2), TotalCount = Math.Max(1, bt / 2), AvgHpPct = 82, AvgAmmoPct = 68, AvgFuelPct = 74, UsesFuel = true, GridCode = "南2", NearestLandmark = "C点绕湖行军", DistToA = 65, DistToB = 48, DistToC = 18, DistToBase = 95, CurrentOrder = "B", CurrentVia = "南3" };
+        blue[1] = new SquadBrief { Code = "S2", Name = "摩托步狙", Composition = "8步4狙全摩托", AliveCount = Math.Max(1, bt / 3), TotalCount = Math.Max(1, bt / 3), AvgHpPct = 75, AvgAmmoPct = 54, AvgFuelPct = 100, GridCode = "北2", NearestLandmark = "A点附近", DistToA = 18, DistToB = 60, DistToC = 115, DistToBase = 95, CurrentOrder = "A" };
+        blue[2] = new SquadBrief { Code = "S3", Name = "投弹机队", Composition = "3投弹无人机", AliveCount = 3, TotalCount = 3, AvgHpPct = 64, AvgAmmoPct = 25, AvgFuelPct = 35, UsesFuel = true, ZeroAmmoCount = 1, GridCode = "中2", NearestLandmark = "大湖上空", DistToA = 60, DistToB = 45, DistToC = 50, DistToBase = 65, CurrentOrder = "B" };
 
-        red[0] = new SquadBrief { Code = "R1", Name = "装甲主力", Composition = "6重坦", AliveCount = Math.Max(1, rt / 2), TotalCount = Math.Max(1, rt / 2), AvgHpPct = 78, AvgAmmoPct = 60, AvgFuelPct = 70, UsesFuel = true, GridCode = "M3", NearestLandmark = "B点附近", CurrentOrder = "B" };
-        red[1] = new SquadBrief { Code = "R2", Name = "摩托步狙", Composition = "8步4狙全摩托", AliveCount = Math.Max(1, rt / 3), TotalCount = Math.Max(1, rt / 3), AvgHpPct = 70, AvgAmmoPct = 62, GridCode = "S3", NearestLandmark = "南路行军", CurrentOrder = "C" };
-        red[2] = new SquadBrief { Code = "R3", Name = "投弹机队", Composition = "3投弹无人机", AliveCount = 3, TotalCount = 3, AvgHpPct = 65, AvgAmmoPct = 50, AvgFuelPct = 55, UsesFuel = true, GridCode = "M3", NearestLandmark = "B点上空", CurrentOrder = "B" };
+        red[0] = new SquadBrief { Code = "R1", Name = "装甲主力", Composition = "6重坦", AliveCount = Math.Max(1, rt / 2), TotalCount = Math.Max(1, rt / 2), AvgHpPct = 78, AvgAmmoPct = 60, AvgFuelPct = 70, UsesFuel = true, GridCode = "中3", NearestLandmark = "B点附近", CurrentOrder = "B" };
+        red[1] = new SquadBrief { Code = "R2", Name = "摩托步狙", Composition = "8步4狙全摩托", AliveCount = Math.Max(1, rt / 3), TotalCount = Math.Max(1, rt / 3), AvgHpPct = 70, AvgAmmoPct = 62, GridCode = "南3", NearestLandmark = "南路行军", CurrentOrder = "C" };
+        red[2] = new SquadBrief { Code = "R3", Name = "投弹机队", Composition = "3投弹无人机", AliveCount = 3, TotalCount = 3, AvgHpPct = 65, AvgAmmoPct = 50, AvgFuelPct = 55, UsesFuel = true, GridCode = "中3", NearestLandmark = "B点上空", CurrentOrder = "B" };
     }
 
-    static string BuildRecentEvents(SimWorld w, SquadBrief[] blue, SquadBrief[] red)
+    string BuildRecentEvents(SimWorld w, Team perspectiveTeam, OutpostBrief[] outposts, int blueOwned, int redOwned, SquadBrief[] blue, SquadBrief[] red)
     {
-        var sb = new StringBuilder(120);
-        for (int s = 0; s < blue.Length; s++)
+        bool isBlue = perspectiveTeam == Team.Blue;
+        SquadBrief[] my = isBlue ? blue : red;
+        SquadBrief[] en = isBlue ? red : blue;
+        List<int>[] myIds = isBlue ? blueSquadIds : redSquadIds;
+        List<int>[] enIds = isBlue ? redSquadIds : blueSquadIds;
+        int myOwned = isBlue ? blueOwned : redOwned;
+        int enOwned = isBlue ? redOwned : blueOwned;
+        byte myOwnerCode = isBlue ? (byte)1 : (byte)2;
+        string myBase = isBlue ? "中1" : "中4";
+        var sb = new StringBuilder(256);
+
+        // 1. Strictly observable enemy locations (ZERO access to enemy CurrentOrder!)
+        string en1Loc = (en.Length > 0 && en[0].AliveCount > 0) ? (en[0].NearestLandmark ?? en[0].GridCode) : "";
+        bool en2Alive = en.Length > 1 && en[1].AliveCount > 0;
+        char en1Op = '\0';
+        char en2Op = '\0';
+        if (outposts != null)
         {
-            if (blue[s].AliveCount <= 0)
+            for (int o = 0; o < outposts.Length; o++)
             {
-                sb.Append($"{blue[s].Code}已全灭(填D忽略); ");
+                int enT = isBlue ? outposts[o].RedTanks : outposts[o].BlueTanks;
+                int enI = isBlue ? outposts[o].RedInf : outposts[o].BlueInf;
+                if (enT > 0) en1Op = outposts[o].Label;
+                if (enI > 0) en2Op = outposts[o].Label;
+            }
+        }
+        if (en1Op == '\0' && en.Length > 0 && en[0].AliveCount > 0)
+        {
+            if (en[0].DistToA <= 42f) en1Op = 'A';
+            else if (en[0].DistToB <= 42f) en1Op = 'B';
+            else if (en[0].DistToC <= 42f) en1Op = 'C';
+        }
+        if (en2Op == '\0' && en.Length > 1 && en[1].AliveCount > 0)
+        {
+            if (en[1].DistToA <= 42f) en2Op = 'A';
+            else if (en[1].DistToB <= 42f) en2Op = 'B';
+            else if (en[1].DistToC <= 42f) en2Op = 'C';
+        }
+
+        // Precompute observable empty targets once for both depot-sortie and deficit cues
+        string emptyMyOwned = "";
+        string emptyTargets = "";
+        char bestEmpty = '\0';
+        float bestEmptyDist = float.MaxValue;
+        SquadBrief mover = my[1].AliveCount > 0 ? my[1] : my[0];
+        if (outposts != null)
+        {
+            for (int o = 0; o < outposts.Length; o++)
+            {
+                int enNear = isBlue ? (outposts[o].RedTanks + outposts[o].RedInf) : (outposts[o].BlueTanks + outposts[o].BlueInf);
+                if (outposts[o].Owner == myOwnerCode && !outposts[o].Contested && enNear == 0)
+                    emptyMyOwned += outposts[o].Label;
+                else if (outposts[o].Owner != myOwnerCode && enNear == 0)
+                {
+                    emptyTargets += outposts[o].Label;
+                    float dEmpty = o == 0 ? mover.DistToA : (o == 1 ? mover.DistToB : mover.DistToC);
+                    if (dEmpty < bestEmptyDist)
+                    {
+                        bestEmptyDist = dEmpty;
+                        bestEmpty = outposts[o].Label;
+                    }
+                }
+            }
+        }
+
+        // 2. Per-squad survival, ready-to-sortie, and symmetric tactical matchup cues
+        for (int s = 0; s < my.Length; s++)
+        {
+            string sLabel = "S" + (s + 1);
+            if (my[s].AliveCount <= 0)
+            {
+                sb.Append($"{sLabel}已全灭(固定填D); ");
                 continue;
             }
-            if (blue[s].GridCode == "M2" && s == 0)
-                sb.Append("S1重坦正位于M2大湖涉水减速!; ");
-            if (blue[s].AvgAmmoPct < 25 || blue[s].ZeroAmmoCount > 0 || (blue[s].UsesFuel && blue[s].AvgFuelPct < 24))
-                sb.Append($"{blue[s].Code}急需回M1补给(弹{blue[s].AvgAmmoPct}%/空{blue[s].ZeroAmmoCount}); ");
-            if (blue[s].InDepot && blue[s].AvgAmmoPct >= 80 && (!blue[s].UsesFuel || blue[s].AvgFuelPct >= 80))
-                sb.Append($"{blue[s].Code}已在基地补满可出击; ");
+            if (my[s].GridCode == "中2" && s == 0)
+                sb.Append($"⚠️{sLabel}重坦正位于中2大湖涉水减速!; ");
+
+            bool lowHp = (s < 2 && my[s].AvgHpPct < 45)
+                      || (s == 2 && my[s].AvgHpPct < 55);
+            if (!my[s].InDepot && lowHp)
+                sb.Append($"⚠️仅{sLabel}残血(活{my[s].AliveCount}/{my[s].TotalCount},血{my[s].AvgHpPct}%)阵亡不可复活,仅{sLabel}撤E回{myBase}维修(健康队友严禁陪撤E!); ");
+
+            if (s == 2 && !my[s].InDepot)
+            {
+                if (en2Alive && w != null &&
+                    TryGetSquadCentroid(w, myIds[2], out Vector2 s3Pos) &&
+                    TryGetSquadCentroid(w, enIds[1], out Vector2 e2Pos))
+                {
+                    float dE2 = Vector2.Distance(s3Pos, e2Pos);
+                    if (dE2 <= 78f || string.Equals(my[2].GridCode, en[1].GridCode, StringComparison.Ordinal))
+                        sb.Append($"⚠️仅S3处敌2队防空圈({dE2:0}m,4.1s即被击落!),仅S3撤E或转攻无防空目标(健康S1/S2严禁陪撤E!); ");
+                }
+                if (string.Equals(my[2].CurrentOrder, "D", StringComparison.OrdinalIgnoreCase))
+                    sb.Append($"⚠️仅S3前线悬停极易被击落,无目标仅S3选E回{myBase}; ");
+                if (my[2].AvgAmmoPct < 100 && my[2].AvgFuelPct < 55 && my[2].AvgFuelPct >= 40)
+                    sb.Append($"⚠️仅S3投弹后油{my[2].AvgFuelPct}%/弹{my[2].AvgAmmoPct}%,仅S3选E回{myBase}(健康S1/S2严禁陪撤E!); ");
+            }
+
+            bool lowSup = my[s].AvgAmmoPct < 25 || my[s].ZeroAmmoCount > 0 || (my[s].UsesFuel && my[s].AvgFuelPct < (s == 2 ? 40 : 24));
+            if (lowSup)
+                sb.Append($"⚠️仅{sLabel}低弹/油(弹{my[s].AvgAmmoPct}%,油{my[s].AvgFuelPct}%)须选E回{myBase}(健康队友严禁陪撤E!); ");
+            else if (my[s].InDepot && my[s].AvgHpPct >= 75 && my[s].AvgAmmoPct >= 80 && (!my[s].UsesFuel || my[s].AvgFuelPct >= 80))
+            {
+                if (s == 2)
+                {
+                    string safeEn1Hint = (en1Op != '\0' && en1Op != en2Op)
+                        ? $"敌1队重坦在{en1Op}点无敌步狙防空,S3速飞{en1Op}空袭!"
+                        : (en2Op == '\0' && (w == null || w.CurrentTick < 20 * 14)
+                            ? "开局敌2队行向未明,S3禁独飞远点送死,宜协同己方S1/S2共赴之己侧近点或待敌坦显形再炸!"
+                            : (en1Op != '\0' ? $"敌1队在{en1Op}附近({en1Loc}),S3可出击支援!" : "S3可立即出击支援前线或突袭空点!"));
+                    string stayWarn = (string.Equals(my[s].CurrentOrder, "E", StringComparison.OrdinalIgnoreCase) ||
+                                       string.Equals(my[s].CurrentOrder, "D", StringComparison.OrdinalIgnoreCase))
+                        ? "【⚠️上轮在基地选E/D,现已满载禁继续挂机!】"
+                        : "(禁选E/D挂机!)";
+                    sb.Append($"✅S3已在{myBase}满油弹待命{stayWarn},{safeEn1Hint}; ");
+                }
+                else
+                {
+                    if (s == 1 && myOwned < 2 && bestEmpty != '\0' && (w == null || w.CurrentTick >= 20 * 14))
+                        sb.Append($"✅S2已在{myBase}满血弹待命(禁选E/D挂机!),速出击直扑无敌军空点{bestEmpty}!; ");
+                    else
+                        sb.Append($"✅{sLabel}已在{myBase}满血弹待命(禁选E/D挂机!),速选A/B/C出击!; ");
+                }
+            }
         }
-        if (w != null && w.OutpostCount >= 3)
+
+        // 3. Anti-1v1 warning & Point-deficit expansion cues (reads ONLY own CurrentOrder + observable enemy pos)
+        if (my[0].AliveCount > 0 && my[1].AliveCount > 0 &&
+            (my[0].CurrentOrder == "A" || my[0].CurrentOrder == "B" || my[0].CurrentOrder == "C") &&
+            !string.Equals(my[0].CurrentOrder, my[1].CurrentOrder, StringComparison.Ordinal) &&
+            en2Op != '\0' && my[0].CurrentOrder[0] == en2Op)
         {
+            sb.Append($"⚠️S1重坦正单独在{en2Op}点对阵敌2队步狙(1v1必败!),急需S2支援或转线!; ");
+        }
+
+        bool earlyNeutralOpen = (w == null || w.CurrentTick < 20 * 14) && myOwned == 0 && enOwned == 0;
+        if (earlyNeutralOpen)
+        {
+            Vector2 depot = isBlue
+                ? (w != null ? new Vector2(Stage9ARtsBootstrap.ToFloat(blueDepotPos.X), Stage9ARtsBootstrap.ToFloat(blueDepotPos.Z)) : new Vector2(-82f, -10f))
+                : (w != null ? new Vector2(Stage9ARtsBootstrap.ToFloat(redDepotPos.X), Stage9ARtsBootstrap.ToFloat(redDepotPos.Z)) : new Vector2(126f, -10f));
+            double[] d = new double[3];
+            double minD = double.MaxValue;
             for (int o = 0; o < 3; o++)
-                if (w.Outposts[o].Contested != 0)
-                    sb.Append($"{(char)('A' + o)}点争夺中; ");
+            {
+                Vector2 opP = (w != null && o < w.OutpostCount)
+                    ? new Vector2(Stage9ARtsBootstrap.ToFloat(w.Outposts[o].Pos.X), Stage9ARtsBootstrap.ToFloat(w.Outposts[o].Pos.Z))
+                    : (o == 0 ? new Vector2(10f, 62f) : (o == 1 ? new Vector2(58f, -10f) : new Vector2(6f, -66f)));
+                d[o] = Vector2.Distance(depot, opP);
+                if (d[o] < minD) minD = d[o];
+            }
+            string[] gNames = { "北2", "中3", "南2" };
+            var nearNames = new List<string>(2);
+            for (int o = 0; o < 3; o++)
+                if (d[o] <= minD + 22.0) nearNames.Add($"{(char)('A' + o)}({gNames[o]})");
+            string nearestOpen = string.Join("/", nearNames);
+            sb.Append($"📌开局三点均中立（距我方基地最近点={nearestOpen}）：优先先控己侧近点站稳阵脚，忌0s孤军长途送死!; ");
+        }
+        else if (myOwned >= 2)
+        {
+            sb.Append($"✅占点{myOwned}:{enOwned}领先(持续扣敌票中)! 稳守已占2点即可赢局,严禁全军弃守乱追第3点(残血/低弹队仍优先单独撤E,健康队分守/协防受袭点)!; ");
+        }
+        else if (myOwned < enOwned || (myOwned < 2 && myOwned <= enOwned))
+        {
+            bool s1Healthy = my[0].AliveCount > 0 && my[0].AvgHpPct >= 45 && my[0].AvgAmmoPct >= 25 && my[0].ZeroAmmoCount == 0 && (!my[0].UsesFuel || my[0].AvgFuelPct >= 24);
+            bool s2Healthy = my[1].AliveCount > 0 && my[1].AvgHpPct >= 45 && my[1].AvgAmmoPct >= 25 && my[1].ZeroAmmoCount == 0;
+            bool someoneAlreadyPushingUnowned = false;
+            if (outposts != null)
+            {
+                for (int g = 0; g < 2; g++)
+                {
+                    if ((g == 0 && !s1Healthy) || (g == 1 && !s2Healthy)) continue;
+                    string gOrd = (my[g].CurrentOrder ?? "").ToUpperInvariant();
+                    int gIdx = gOrd == "A" ? 0 : (gOrd == "B" ? 1 : (gOrd == "C" ? 2 : -1));
+                    if (gIdx >= 0 && gIdx < outposts.Length && (outposts[gIdx].Owner != myOwnerCode || outposts[gIdx].Contested))
+                    {
+                        someoneAlreadyPushingUnowned = true;
+                        break;
+                    }
+                }
+            }
+
+            if (someoneAlreadyPushingUnowned)
+            {
+                sb.Append($"📌占点{myOwned}:{enOwned}追分中,已在夺取未占点的健康小队保持原令勿中途折返(残血/低弹队优先单独选E回补)!; ");
+            }
+            else if (bestEmpty != '\0' && !string.IsNullOrEmpty(emptyMyOwned))
+            {
+                if (s2Healthy)
+                    sb.Append($"🚨占点{myOwned}:{enOwned}掉票! 己占{emptyMyOwned}已无敌军,留S1守/牵制,仅派健康S2(12m/s)单队速抢【无敌军空点{bestEmpty}】(严禁双队一起弃守{emptyMyOwned},残血队仍优先单撤E)!; ");
+                else if (s1Healthy)
+                    sb.Append($"🚨占点{myOwned}:{enOwned}掉票! {bestEmpty}点无敌军驻守,健康S1可稳推夺取{bestEmpty}(残血队友优先单撤E)!; ");
+                else
+                    sb.Append($"🚨占点{myOwned}:{enOwned}落后,伤残小队先单撤E修满再出击夺第2点!; ");
+            }
+            else if (bestEmpty != '\0')
+            {
+                sb.Append($"🚨占点{myOwned}:{enOwned}掉票! {bestEmpty}点(备选{emptyTargets})当前【无敌军驻守】可速抢,派健康队夺取{bestEmpty}(残血队优先单撤E)!; ");
+            }
+            else
+            {
+                sb.Append($"🚨占点{myOwned}:{enOwned}落后,须协同稳控2点(残血队仍优先单独撤E)!; ");
+            }
+        }
+
+        if (en1Op != '\0' && en1Op != en2Op && my[2].AliveCount > 0 && !my[2].InDepot && my[2].AvgFuelPct >= 50)
+            sb.Append($"🎯敌1队重坦在{en1Op}点无防空,适合S3空袭!; ");
+
+        if (outposts != null)
+        {
+            for (int o = 0; o < outposts.Length; o++)
+                if (outposts[o].Contested)
+                    sb.Append($"{outposts[o].Label}点争夺中; ");
         }
         return sb.Length > 0 ? sb.ToString().Trim() : "阵线对峙中";
     }
@@ -1773,10 +2632,10 @@ public class Stage10BLlmController : MonoBehaviour
     PromptPayload BuildPromptForCurrentTab(in TacticalSnapshot snap)
     {
         if (currentTab == LlmTaskType.MultiSquadChoice)
-            return PromptBuilder.BuildTask1ChoicePrompt(in snap, includePlanInChoice);
+            return PromptBuilder.BuildTask1ChoicePrompt(in snap, includePlanInChoice, lastPromptFieldSnapshot, null);
         if (currentTab == LlmTaskType.NewsHeadlines)
-            return PromptBuilder.BuildTask2HeadlinesPrompt(in snap, headlineStyle);
-        return PromptBuilder.BuildTask3ChatPrompt(in snap, chatInputText);
+            return PromptBuilder.BuildTask2HeadlinesPrompt(in snap, headlineStyle, lastPromptFieldSnapshot, null);
+        return PromptBuilder.BuildTask3ChatPrompt(in snap, chatInputText, lastPromptFieldSnapshot, null);
     }
 
     void SetActionBanner(string msg)
@@ -1866,7 +2725,7 @@ public class Stage10BLlmController : MonoBehaviour
         Camera cam = bootstrap.cameraController != null ? bootstrap.cameraController.cam : Camera.main;
         if (cam == null) return;
 
-        // 0) 4x3 Grid Cell Labels
+        // 0) 4x3 Grid Cell Labels (all 12 cells prominently labeled with 北1~南4)
         if (showGridOverlay)
         {
             for (int i = 0; i < TacticalGridMap.Cells.Length; i++)
@@ -1874,18 +2733,21 @@ public class Stage10BLlmController : MonoBehaviour
                 ref readonly TacticalGridMap.GridCellInfo c = ref TacticalGridMap.Cells[i];
                 float lx = c.CenterX;
                 float lz = c.CenterZ;
-                if (c.Code == "N2") lz -= 14f;
-                else if (c.Code == "M3") lz -= 16f;
-                else if (c.Code == "S2") lz += 16f;
+                if (c.Code == "北2") lz -= 14f;
+                else if (c.Code == "中3") lz -= 16f;
+                else if (c.Code == "南2") lz += 16f;
                 float wy = Stage9ARtsBootstrap.SampleBaseTerrainY(lx, lz) + 1.0f;
                 Vector3 sp = cam.WorldToScreenPoint(new Vector3(lx, wy, lz));
-                if (sp.z <= 0f || sp.z > 360f) continue;
+                if (sp.z <= 0f || sp.z > 420f) continue;
                 float gx = sp.x, gy = Screen.height - sp.y;
-                if (gx < 40f || gx > Screen.width - 40f || gy < 40f || gy > Screen.height - 40f) continue;
-                string txt = c.IsHazard ? $"<color=#FFB74D>{c.ShortLabel}</color>" : $"<color=#E0E7EF>{c.ShortLabel}</color>";
-                float pw = Mathf.Max(68f, gridLabelStyle.CalcSize(new GUIContent(txt)).x + 10f);
-                Rect pr = new Rect(gx - pw * 0.5f, gy - 9f, pw, 18f);
-                GUI.color = new Color(0.02f, 0.04f, 0.08f, 0.55f);
+                if (gx < 20f || gx > Screen.width - 20f || gy < 20f || gy > Screen.height - 20f) continue;
+                string bodyPart = c.ShortLabel.Length > c.Code.Length ? c.ShortLabel.Substring(c.Code.Length).Trim() : "";
+                string txt = c.IsHazard
+                    ? $"<color=#FFB74D><b>[{c.Code}]</b> {bodyPart}</color>"
+                    : $"<color=#8BE9FD><b>[{c.Code}]</b></color> <color=#E2ECF5>{bodyPart}</color>";
+                float pw = Mathf.Max(78f, gridLabelStyle.CalcSize(new GUIContent(txt)).x + 12f);
+                Rect pr = new Rect(gx - pw * 0.5f, gy - 10f, pw, 20f);
+                GUI.color = new Color(0.02f, 0.04f, 0.08f, 0.68f);
                 GUI.DrawTexture(pr, whiteTex);
                 GUI.color = Color.white;
                 GUI.Label(pr, txt, gridLabelStyle);
@@ -1950,7 +2812,7 @@ public class Stage10BLlmController : MonoBehaviour
         }
 
         // 2) Outpost A/B/C Floating Labels
-        string[] dirs = { "北·N2", "中·M3", "南·S2" };
+        string[] dirs = { "北·北2", "中·中3", "南·南2" };
         for (int o = 0; o < w.OutpostCount; o++)
         {
             ref readonly OutpostState op = ref w.Outposts[o];
@@ -1966,12 +2828,12 @@ public class Stage10BLlmController : MonoBehaviour
         }
 
         // 3) Depots
-        DrawDepotBadge(cam, blueDepotPos, $"<color=#64E3FF>蓝基地(M1)</color> 弹{blueDepotAmmo} 油{blueDepotFuelMilli / 1000}L");
-        DrawDepotBadge(cam, redDepotPos, $"<color=#FF7E75>红基地(M4)</color> 弹{redDepotAmmo} 油{redDepotFuelMilli / 1000}L");
+        DrawDepotBadge(cam, blueDepotPos, $"<color=#64E3FF>蓝基地(中1)</color> 弹{blueDepotAmmo} 油{blueDepotFuelMilli / 1000}L");
+        DrawDepotBadge(cam, redDepotPos, $"<color=#FF7E75>红基地(中4)</color> 弹{redDepotAmmo} 油{redDepotFuelMilli / 1000}L");
 
         // 4) Squad Centroid Floating Badges
         DrawSquadBadgesForTeam(cam, w, blueSquadIds, blueSquadOrders, blueSquadVia, isBlue: true);
-        DrawSquadBadgesForTeam(cam, w, redSquadIds, redSquadOrders, null, isBlue: false);
+        DrawSquadBadgesForTeam(cam, w, redSquadIds, redSquadOrders, redMode == RedControlMode.Llm ? redSquadVia : null, isBlue: false);
     }
 
     void DrawDepotBadge(Camera cam, FixVec2 pos, string text)
@@ -2030,7 +2892,7 @@ public class Stage10BLlmController : MonoBehaviour
             int hpP = Mathf.RoundToInt((float)(hp / alive));
             int amP = Mathf.RoundToInt((float)(ammo / alive));
             string fuPart = fuelCnt > 0 ? $" 油{Mathf.RoundToInt((float)(fuel / fuelCnt))}%" : "";
-            string viaTag = (isBlue && vias != null && !string.IsNullOrEmpty(vias[s]) && blueViaPending[s]) ? $"(经{vias[s]})" : "";
+            string viaTag = (vias != null && !string.IsNullOrEmpty(vias[s]) && (isBlue ? blueViaPending[s] : redViaPending[s])) ? $"(经{vias[s]})" : "";
             DrawFloatingPill(sx, sy, 224f,
                 $"<color={colorHex}><b>[{gCode}] {prefix}{s + 1} {names[s]}</b></color>({alive}/{ids.Count}) 血{hpP}% 弹{amP}%{fuPart} → <b>{orders[s]}{viaTag}</b>");
         }
@@ -2069,13 +2931,14 @@ public class Stage10BLlmController : MonoBehaviour
         }
         string modeStr = blueMode == BlueControlMode.Llm ? "<color=#7CFF9B>蓝:LLM</color>"
             : (blueMode == BlueControlMode.RuleAi ? "<color=#FFE074>蓝:规则AI</color>" : "<color=#9BE7FF>蓝:手动</color>");
+        string redStr = redMode == RedControlMode.Llm ? "<color=#FF9E94>红:LLM</color>" : "<color=#FF887B>红:6.5sAI</color>";
         string phase = (w != null && w.WinnerTeam != 0)
             ? (w.WinnerTeam == 1 ? "<color=#5CE1FF><b>蓝军胜利!</b></color>" : "<color=#FF6B6B><b>红军胜利!</b></color>")
-            : (isPaused ? "<color=#FFD166>暂停</color>" : (battleStarted ? "<color=#FF887B>交战中</color>" : "<color=#7CFF9B>待命</color>"));
+            : (openingLlmPrepPending ? $"<color=#C7A6FF><b>开局思考{openingPrepDone}/{Math.Max(1, openingPrepTotal)}</b></color>" : (isPaused ? "<color=#FFD166>暂停</color>" : (battleStarted ? "<color=#FF887B>交战中</color>" : "<color=#7CFF9B>待命</color>")));
 
         float dispFps = benchActive && benchLastFps > 0f ? benchLastFps : liveFps;
         GUI.Label(new Rect(r.x + 10f, r.y + 8f, r.width - 20f, 24f),
-            $"<color=#5CE1FF><b>蓝票 {bt}</b></color> vs <color=#FF6B6B><b>红票 {rt}</b></color> |{opStr} | {sec:0.0}s [{phase}] | {modeStr} vs <color=#FF887B>红:6.5sAI</color> | 补给 蓝{blueResupplyTicksCount}:红{redResupplyTicksCount} | <b>{dispFps:0.0} FPS</b>",
+            $"<color=#5CE1FF><b>蓝票 {bt}</b></color> vs <color=#FF6B6B><b>红票 {rt}</b></color> |{opStr} | {sec:0.0}s [{phase}] | {modeStr} vs {redStr} | 补给 蓝{blueResupplyTicksCount}:红{redResupplyTicksCount} | <b>{dispFps:0.0} FPS</b>",
             bodyStyle);
     }
 
@@ -2100,22 +2963,55 @@ public class Stage10BLlmController : MonoBehaviour
         float y = lr.y + 8f;
         float w = lr.width - 20f;
 
-        GUI.Label(new Rect(x, y, w - 216f, 22f), $"<color=#8BE9FD>多轮对话与思考 ({chatLog.Count}轮)</color>", titleStyle);
-        if (GUI.Button(new Rect(x + w - 212f, y, 56f, 22f), showSystemInInspector ? "Sys▼" : "Sys▶", btnStyle))
-            showSystemInInspector = !showSystemInInspector;
-        if (GUI.Button(new Rect(x + w - 152f, y, 60f, 22f), "复制全部", btnStyle))
-        {
-            CopyAllChatLogToClipboard();
-        }
+        bool anyPromptOpen = showSystemInInspector || defaultExpandPrompt || expandStandbyPreview || chatLog.Exists(e => e.ExpandPrompt);
+        bool anyThinkOpen = defaultExpandThinking || chatLog.Exists(e => !string.IsNullOrEmpty(e.ThinkingText) && e.ExpandThinking);
+
+        // Header Row 1: 4-AI Group Chat Title + Clear + Collapse Panel
+        GUI.Label(new Rect(x, y, w - 94f, 22f), $"<color=#8BE9FD>4-AI 群聊与思考 ({chatLog.Count}轮)</color>", titleStyle);
         if (GUI.Button(new Rect(x + w - 88f, y, 42f, 22f), "清空", btnStyle))
         {
-            chatLog.Clear();
-            chatHistoryPairs.Clear();
-            chatTurnCounter = 0;
+            ClearConversationState();
         }
         if (GUI.Button(new Rect(x + w - 42f, y, 42f, 22f), "收起", btnStyle))
             showInspector = false;
-        y += 28f;
+        y += 24f;
+
+        // Header Row 2: Sys + One-Click Collapse All Prompts + One-Click Collapse All Thinking + Copy + Save Log
+        if (GUI.Button(new Rect(x, y, 48f, 22f), showSystemInInspector ? "Sys▼" : "Sys▶", btnStyle))
+            showSystemInInspector = !showSystemInInspector;
+        DrawColoredButton(new Rect(x + 52f, y, 96f, 22f),
+            anyPromptOpen ? "一键全折P" : "一键全展P",
+            anyPromptOpen ? new Color(0.46f, 0.24f, 0.20f) : new Color(0.18f, 0.28f, 0.40f),
+            () =>
+            {
+                bool target = !anyPromptOpen;
+                defaultExpandPrompt = target;
+                expandStandbyPreview = target;
+                if (!target) showSystemInInspector = false;
+                for (int i = 0; i < chatLog.Count; i++) chatLog[i].ExpandPrompt = target;
+            });
+        DrawColoredButton(new Rect(x + 152f, y, 96f, 22f),
+            anyThinkOpen ? "一键全折思" : "一键全展思",
+            anyThinkOpen ? new Color(0.36f, 0.22f, 0.50f) : new Color(0.20f, 0.18f, 0.30f),
+            () =>
+            {
+                bool target = !anyThinkOpen;
+                defaultExpandThinking = target;
+                for (int i = 0; i < chatLog.Count; i++) chatLog[i].ExpandThinking = target;
+            });
+        if (GUI.Button(new Rect(x + 252f, y, 54f, 22f), "复制", btnStyle))
+            CopyAllChatLogToClipboard();
+        if (GUI.Button(new Rect(x + 310f, y, w - 310f, 22f), "保存战报", btnStyle))
+            SaveMatchDecisionLogToDisk(autoSaved: false);
+        y += 24f;
+
+        // Header Row 3: Faction Filter (全部4AI / 仅看蓝军 / 仅看红军)
+        DrawSegmentedBar(new Rect(x, y, w, 20f),
+            new[] { "全部4AI(互盲)", "仅看蓝军(2AI)", "仅看红军(2AI)" },
+            chatFactionFilter,
+            idx => chatFactionFilter = idx,
+            new Color(0.22f, 0.34f, 0.52f, 0.96f));
+        y += 23f;
 
         if (showSystemInInspector)
         {
@@ -2153,36 +3049,60 @@ public class Stage10BLlmController : MonoBehaviour
 
         if (chatLog.Count == 0 && !isRequestBusy)
         {
-            string emptyMsg = "<color=#B0BEC5>尚未开始对话。点 [开始推演 F7] / [立即下令 J] / [生成内容] 即可在此查看完整 Prompt(金色=实时数据)、Thinking 思考过程与模型回复。</color>\n\n" +
-                              "<color=#FFD54F><b>[实时待发快照预览]</b></color>\n" + (currentInspectPrompt.UserRich ?? "");
-            float eh = smallRichStyle.CalcHeight(new GUIContent(emptyMsg), innerW - 10f) + 12f;
-            GUI.Label(new Rect(6f, cy, innerW - 10f, eh), emptyMsg, smallRichStyle);
+            string tip = "<color=#B0BEC5>尚未开始对话。点 [开始推演 F7] / [立即下令 J] / [生成内容] 后，此处将清晰显示每一步战略思想与战术决策因果（Prompt 与思考过程默认折叠，上方可一键全展/全折）。</color>";
+            float tipH = smallRichStyle.CalcHeight(new GUIContent(tip), innerW - 10f) + 8f;
+            GUI.Label(new Rect(6f, cy, innerW - 10f, tipH), tip, smallRichStyle);
+            cy += tipH + 4f;
+
+            if (GUI.Button(new Rect(6f, cy, 176f, 22f), expandStandbyPreview ? "收起待发Prompt预览 ▲" : "展开待发Prompt预览 ▼", btnStyle))
+                expandStandbyPreview = !expandStandbyPreview;
+            cy += 26f;
+
+            if (expandStandbyPreview)
+            {
+                string preview = "<color=#FFD54F><b>[实时待发快照预览]</b></color>\n" + (currentInspectPrompt.UserRich ?? "");
+                float eh = smallRichStyle.CalcHeight(new GUIContent(preview), innerW - 10f) + 12f;
+                GUI.Label(new Rect(6f, cy, innerW - 10f, eh), preview, smallRichStyle);
+            }
         }
         else
         {
             for (int i = 0; i < chatLog.Count; i++)
             {
                 ChatLogEntry e = chatLog[i];
-                // Turn Header Strip
+                if (chatFactionFilter == 1 && !e.IsBlueTeam) continue;
+                if (chatFactionFilter == 2 && e.IsBlueTeam) continue;
+                // Turn Header Strip (Faction + Strategic/Tactical color coded)
                 Rect hdr = new Rect(4f, cy, innerW - 8f, 22f);
-                GUI.color = e.TaskType == LlmTaskType.StrategicPlan ? new Color(0.24f, 0.16f, 0.36f, 0.95f) : new Color(0.11f, 0.18f, 0.28f, 0.95f);
+                if (e.IsBlueTeam)
+                    GUI.color = e.TaskType == LlmTaskType.StrategicPlan ? new Color(0.19f, 0.17f, 0.40f, 0.95f) : new Color(0.10f, 0.20f, 0.30f, 0.95f);
+                else
+                    GUI.color = e.TaskType == LlmTaskType.StrategicPlan ? new Color(0.38f, 0.14f, 0.28f, 0.95f) : new Color(0.30f, 0.14f, 0.14f, 0.95f);
                 GUI.DrawTexture(hdr, whiteTex);
                 GUI.color = Color.white;
-                GUI.Label(new Rect(8f, cy + 2f, innerW - 110f, 20f),
-                    $"<color=#8BE9FD><b>#{e.TurnNo} [{e.SimSec:0.0}s] {e.LayerTag}</b></color>", bodyStyle);
-                if (GUI.Button(new Rect(innerW - 92f, cy + 1f, 84f, 20f), e.ExpandPrompt ? "收起Prompt" : "展开Prompt", btnStyle))
+                bool hasThink = !string.IsNullOrEmpty(e.ThinkingText);
+                string hdrColor = e.IsBlueTeam ? "#8BE9FD" : "#FF9E94";
+                GUI.Label(new Rect(8f, cy + 2f, innerW - (hasThink ? 186f : 96f), 20f),
+                    $"<color={hdrColor}><b>#{e.TurnNo} [{e.SimSec:0.0}s] {e.LayerTag}</b></color>", bodyStyle);
+                if (hasThink)
+                {
+                    string thBtnLbl = e.ExpandThinking ? "思考▼" : $"思考▶({e.ThinkingText.Length})";
+                    if (GUI.Button(new Rect(innerW - 178f, cy + 1f, 90f, 20f), thBtnLbl, btnStyle))
+                        e.ExpandThinking = !e.ExpandThinking;
+                }
+                if (GUI.Button(new Rect(innerW - 84f, cy + 1f, 76f, 20f), e.ExpandPrompt ? "收起P" : "展开P", btnStyle))
                     e.ExpandPrompt = !e.ExpandPrompt;
                 cy += 25f;
 
                 if (e.ExpandPrompt)
                 {
-                    string pRich = "<color=#FFD54F><b>[输入 Prompt]</b></color>\n" + (e.Prompt.UserRich ?? "");
+                    string pRich = "<color=#B0BEC5>[输入 Prompt · </color><color=#FF6B6B><b>红=变化</b></color><color=#B0BEC5> | </color><color=#FFD54F><b>金=实时</b></color><color=#B0BEC5>]</color>\n" + (e.Prompt.UserRich ?? "");
                     float ph = smallRichStyle.CalcHeight(new GUIContent(pRich), innerW - 14f) + 6f;
                     GUI.Label(new Rect(8f, cy, innerW - 14f, ph), pRich, smallRichStyle);
                     cy += ph + 4f;
                 }
 
-                if (!string.IsNullOrEmpty(e.ThinkingText))
+                if (hasThink && e.ExpandThinking)
                 {
                     string tRich = "<color=#C7A6FF><b>[Thinking 思考过程]</b>\n" + PromptBuilder.EscapeRich(e.ThinkingText) + "</color>";
                     float th = smallRichStyle.CalcHeight(new GUIContent(tRich), innerW - 18f) + 8f;
@@ -2193,14 +3113,16 @@ public class Stage10BLlmController : MonoBehaviour
                     cy += th + 4f;
                 }
 
-                string outTxt = "<color=#7CFF9B><b>[回复]</b></color> " + PromptBuilder.EscapeRich(e.RawOutput) +
-                                $"\n<color=#90CAF9>{e.Telemetry}</color>";
+                string outTxt = FormatTurnOutputRich(e);
                 float oh = smallRichStyle.CalcHeight(new GUIContent(outTxt), innerW - 14f) + 8f;
-                GUI.color = new Color(0.06f, 0.11f, 0.14f, 0.90f);
+                if (e.IsBlueTeam)
+                    GUI.color = e.TaskType == LlmTaskType.StrategicPlan ? new Color(0.09f, 0.08f, 0.19f, 0.92f) : new Color(0.06f, 0.11f, 0.15f, 0.90f);
+                else
+                    GUI.color = e.TaskType == LlmTaskType.StrategicPlan ? new Color(0.18f, 0.07f, 0.14f, 0.92f) : new Color(0.16f, 0.08f, 0.08f, 0.90f);
                 GUI.DrawTexture(new Rect(6f, cy, innerW - 12f, oh), whiteTex);
                 GUI.color = Color.white;
                 GUI.Label(new Rect(10f, cy + 4f, innerW - 18f, oh - 4f), outTxt, smallRichStyle);
-                cy += oh + 10f;
+                cy += oh + 8f;
             }
 
             // Live streaming card at bottom
@@ -2214,22 +3136,33 @@ public class Stage10BLlmController : MonoBehaviour
                 GUI.color = new Color(0.32f, 0.24f, 0.08f, 0.95f);
                 GUI.DrawTexture(lHdr, whiteTex);
                 GUI.color = Color.white;
-                string ttftTag = ttft >= 0 ? $"TTFT {ttft:0}ms" : $"{reqWallSw.ElapsedMilliseconds}ms 等待首字...";
+                string ttftTag = ttft >= 0 ? $"TTFT {ttft:0}ms" : $"{reqWallSw.ElapsedMilliseconds}ms 思考/推理中...";
                 GUI.Label(new Rect(8f, cy + 2f, innerW - 16f, 20f),
-                    $"<color=#FFD166><b>#{chatTurnCounter + 1} [{pendingInFlightLayerTag}] 流式生成中 ({ttftTag})</b></color>", bodyStyle);
+                    $"<color=#FFD166><b>#{chatTurnCounter + 1} [{pendingInFlightLayerTag}] 生成中 ({ttftTag})</b></color>", bodyStyle);
                 cy += 25f;
 
-                string curPr = "<color=#FFD54F><b>[本次输入]</b></color>\n" + (currentInspectPrompt.UserRich ?? "");
-                float cph = smallRichStyle.CalcHeight(new GUIContent(curPr), innerW - 14f) + 4f;
-                GUI.Label(new Rect(8f, cy, innerW - 14f, cph), curPr, smallRichStyle);
-                cy += cph + 4f;
+                if (defaultExpandPrompt)
+                {
+                    string curPr = "<color=#FFD54F><b>[本次输入]</b></color>\n" + (currentInspectPrompt.UserRich ?? "");
+                    float cph = smallRichStyle.CalcHeight(new GUIContent(curPr), innerW - 14f) + 4f;
+                    GUI.Label(new Rect(8f, cy, innerW - 14f, cph), curPr, smallRichStyle);
+                    cy += cph + 4f;
+                }
 
                 if (!string.IsNullOrEmpty(tkCopy))
                 {
-                    string ltk = "<color=#C7A6FF><b>[Thinking 实时思考中...]</b>\n" + PromptBuilder.EscapeRich(tkCopy) + "</color>";
-                    float lth = smallRichStyle.CalcHeight(new GUIContent(ltk), innerW - 18f) + 6f;
-                    GUI.Label(new Rect(10f, cy, innerW - 18f, lth), ltk, smallRichStyle);
-                    cy += lth + 4f;
+                    if (defaultExpandThinking)
+                    {
+                        string ltk = "<color=#C7A6FF><b>[Thinking 实时思考中...]</b>\n" + PromptBuilder.EscapeRich(tkCopy) + "</color>";
+                        float lth = smallRichStyle.CalcHeight(new GUIContent(ltk), innerW - 18f) + 6f;
+                        GUI.Label(new Rect(10f, cy, innerW - 18f, lth), ltk, smallRichStyle);
+                        cy += lth + 4f;
+                    }
+                    else
+                    {
+                        GUI.Label(new Rect(10f, cy, innerW - 18f, 18f), $"<color=#C7A6FF>[Thinking 思考中... 已生成 {tkCopy.Length} 字（已折叠）]</color>", smallRichStyle);
+                        cy += 20f;
+                    }
                 }
                 if (!string.IsNullOrEmpty(txtCopy))
                 {
@@ -2242,27 +3175,55 @@ public class Stage10BLlmController : MonoBehaviour
         GUI.EndScrollView();
     }
 
+    static string FormatTurnOutputRich(ChatLogEntry e)
+    {
+        if (!string.IsNullOrEmpty(e.FormattedDecision))
+        {
+            string headCol = e.IsBlueTeam
+                ? (e.TaskType == LlmTaskType.StrategicPlan ? "#D7B4FF" : "#7CFF9B")
+                : (e.TaskType == LlmTaskType.StrategicPlan ? "#FF9EC4" : "#FFAB91");
+            return $"<color={headCol}><b>{PromptBuilder.EscapeRich(e.FormattedDecision)}</b></color>" +
+                   $"\n<color=#8FA4B8>{PromptBuilder.EscapeRich(e.RawOutput)}</color>" +
+                   $"\n<color=#90CAF9>{e.Telemetry}</color>";
+        }
+        return "<color=#7CFF9B><b>[回复]</b></color> " + PromptBuilder.EscapeRich(e.RawOutput) +
+               $"\n<color=#90CAF9>{e.Telemetry}</color>";
+    }
+
     float CalculateChatLogContentHeight(float innerW)
     {
         float h = 16f;
+        if (chatLog.Count == 0 && !isRequestBusy)
+        {
+            h += 120f;
+            if (expandStandbyPreview)
+            {
+                string preview = "<color=#FFD54F><b>[实时待发快照预览]</b></color>\n" + (currentInspectPrompt.UserRich ?? "");
+                h += smallRichStyle.CalcHeight(new GUIContent(preview), innerW - 10f) + 20f;
+            }
+            return h;
+        }
+
         for (int i = 0; i < chatLog.Count; i++)
         {
             var e = chatLog[i];
+            if (chatFactionFilter == 1 && !e.IsBlueTeam) continue;
+            if (chatFactionFilter == 2 && e.IsBlueTeam) continue;
             h += 25f;
             if (e.ExpandPrompt)
             {
-                string pRich = "<color=#FFD54F><b>[输入 Prompt]</b></color>\n" + (e.Prompt.UserRich ?? "");
+                string pRich = "<color=#B0BEC5>[输入 Prompt · </color><color=#FF6B6B><b>红=变化</b></color><color=#B0BEC5> | </color><color=#FFD54F><b>金=实时</b></color><color=#B0BEC5>]</color>\n" + (e.Prompt.UserRich ?? "");
                 h += smallRichStyle.CalcHeight(new GUIContent(pRich), innerW - 14f) + 10f;
             }
-            if (!string.IsNullOrEmpty(e.ThinkingText))
+            if (!string.IsNullOrEmpty(e.ThinkingText) && e.ExpandThinking)
             {
                 string tRich = "<color=#C7A6FF><b>[Thinking 思考过程]</b>\n" + PromptBuilder.EscapeRich(e.ThinkingText) + "</color>";
                 h += smallRichStyle.CalcHeight(new GUIContent(tRich), innerW - 18f) + 12f;
             }
-            string outTxt = "<color=#7CFF9B><b>[回复]</b></color> " + PromptBuilder.EscapeRich(e.RawOutput) + $"\n<color=#90CAF9>{e.Telemetry}</color>";
-            h += smallRichStyle.CalcHeight(new GUIContent(outTxt), innerW - 14f) + 18f;
+            string outTxt = FormatTurnOutputRich(e);
+            h += smallRichStyle.CalcHeight(new GUIContent(outTxt), innerW - 14f) + 16f;
         }
-        if (isRequestBusy) h += 320f;
+        if (isRequestBusy) h += (defaultExpandPrompt ? 340f : 140f);
         return h;
     }
 
@@ -2302,7 +3263,7 @@ public class Stage10BLlmController : MonoBehaviour
             : (isRequestBusy ? "<color=#FFD166>[推理中...]</color>"
             : (lastResult != null && lastResult.Source == "LIVE_LLM" ? "<color=#7CFF9B>[LIVE]</color>" : "<color=#FFAB6B>[READY]</color>"));
 
-        GUI.Label(new Rect(x, y, w - 172f, 24f), $"<color=#8BE9FD>10B v3 战术与性能测试</color> {statusTag}", titleStyle);
+        GUI.Label(new Rect(x, y, w - 172f, 24f), $"<color=#8BE9FD>10B v4 战术与性能测试</color> {statusTag}", titleStyle);
         {
             DrawColoredButton(new Rect(x + w - 168f, y, 44f, 22f), "网格",
                 showGridOverlay ? new Color(0.18f, 0.44f, 0.52f) : new Color(0.18f, 0.20f, 0.26f),
@@ -2320,31 +3281,40 @@ public class Stage10BLlmController : MonoBehaviour
         if (IsArenaActive)
         {
             float bw3 = (w - 10f) / 3f;
-            DrawColoredButton(new Rect(x, y, bw3, 26f), battleStarted ? "已开战(F7)" : "开始推演 [F7]",
-                battleStarted ? new Color(0.22f, 0.36f, 0.24f) : new Color(0.62f, 0.24f, 0.18f), StartBattle);
+            string startBtnTxt = openingLlmPrepPending ? $"开局思考({openingPrepDone}/{Math.Max(1, openingPrepTotal)})" : (battleStarted ? "已开战(F7)" : "开始推演 [F7]");
+            Color startBtnCol = openingLlmPrepPending ? new Color(0.42f, 0.24f, 0.54f) : (battleStarted ? new Color(0.22f, 0.36f, 0.24f) : new Color(0.62f, 0.24f, 0.18f));
+            DrawColoredButton(new Rect(x, y, bw3, 26f), startBtnTxt, startBtnCol, StartBattle);
             DrawColoredButton(new Rect(x + (bw3 + 5f), y, bw3, 26f), isPaused ? "继续推演 [P]" : "暂停推演 [P]",
                 isPaused ? new Color(0.56f, 0.38f, 0.14f) : new Color(0.24f, 0.27f, 0.34f), TogglePause);
             DrawColoredButton(new Rect(x + (bw3 + 5f) * 2f, y, bw3, 26f), "重置开局 [R]",
                 new Color(0.24f, 0.28f, 0.38f), ResetTacticalArena);
-            y += 30f;
+            y += 29f;
 
             // Blue Control Segmented Bar
-            DrawSegmentedBar(new Rect(x, y, w, 24f), new[] { "蓝军: LLM指挥", "蓝军: 规则AI", "蓝军: 手动控制" }, (int)blueMode, idx =>
+            DrawSegmentedBar(new Rect(x, y, w, 22f), new[] { "蓝军: LLM指挥", "蓝军: 规则AI", "蓝军: 手动控制" }, (int)blueMode, idx =>
             {
                 blueMode = (BlueControlMode)idx;
                 if (blueMode == BlueControlMode.Llm) autoLoopEnabled = true;
             }, new Color(0.16f, 0.46f, 0.38f, 0.98f));
-            y += 28f;
+            y += 25f;
+
+            // Red Control Segmented Bar (Symmetric Mirror LLM Switch!)
+            DrawSegmentedBar(new Rect(x, y, w, 22f), new[] { "红军: 规则AI(6.5s)", "红军: LLM指挥(镜像)" }, (int)redMode, idx =>
+            {
+                redMode = (RedControlMode)idx;
+                if (redMode == RedControlMode.Llm) autoLoopEnabled = true;
+            }, new Color(0.54f, 0.18f, 0.22f, 0.98f));
+            y += 25f;
         }
 
         // Task Tab Segmented Bar
-        DrawSegmentedBar(new Rect(x, y, w, 28f), new[] { "1.多小队决策", "2.新闻/推特(流)", "3.自由问答(流)" }, (int)currentTab, idx =>
+        DrawSegmentedBar(new Rect(x, y, w, 26f), new[] { "1.多小队决策", "2.新闻/推特(流)", "3.自由问答(流)" }, (int)currentTab, idx =>
         {
             currentTab = (LlmTaskType)idx;
             TacticalSnapshot s = BuildTacticalSnapshot();
             currentInspectPrompt = BuildPromptForCurrentTab(in s);
         });
-        y += 34f;
+        y += 30f;
 
         float tabBodyH = pr.yMax - y - 122f;
         if (currentTab == LlmTaskType.MultiSquadChoice) DrawTab1MultiSquad(x, y, w, tabBodyH);
@@ -2369,7 +3339,7 @@ public class Stage10BLlmController : MonoBehaviour
         GUI.Label(new Rect(x + 8f, y + 4f, w - 16f, 22f),
             $"模型:{ModelName} ({BackendLabel}) | 合法:{fmtRate} | <b>{dispFps:0.0} FPS</b> (峰{liveMaxFrameMs:0}ms)", bodyStyle);
         GUI.Label(new Rect(x + 8f, y + 26f, w - 16f, 22f),
-            $"TTFT: <b>{ttft:0}ms</b> | 总延迟: <b>{lat:0}ms</b> ({tps:0.0}t/s) | Token: {pt}p(缓{ct})->{ot}o", bodyStyle);
+            $"TTFT: <b>{ttft:0}ms</b> | 总:{lat:0}ms({tps:0.0}t/s) | {pt}p(缓{ct})->{ot}t", bodyStyle);
         y += 58f;
 
         if (!string.IsNullOrEmpty(actionBanner) && Time.realtimeSinceStartup <= actionBannerUntil)
@@ -2418,22 +3388,58 @@ public class Stage10BLlmController : MonoBehaviour
         TacticalSnapshot snap = BuildTacticalSnapshot();
         var r = lastChoiceResult;
 
-        // High-Level Strategy Box (when DualHierarchical)
+        // High-Level Strategy Boxes + 6-Doctrine Selectors (when DualHierarchical)
         if (reasoningMode == ReasoningLayerMode.DualHierarchical)
         {
             GUI.color = new Color(0.12f, 0.09f, 0.21f, 0.94f);
-            GUI.DrawTexture(new Rect(x, y, w, 64f), whiteTex);
+            GUI.DrawTexture(new Rect(x, y, w, 56f), whiteTex);
             GUI.color = Color.white;
+            string docTag = string.IsNullOrEmpty(activeDoctrineName) ? "" : $" · {activeDoctrineName}";
+            string ageTag = activeStrategySimSec >= 0f && bootstrap?.World != null
+                ? $" · {Mathf.Max(0f, bootstrap.World.CurrentTick / 20f - activeStrategySimSec):0}s前"
+                : "";
             string st = string.IsNullOrEmpty(activeStrategyText)
-                ? "<color=#C7A6FF><b>[高层战略方针]</b></color> 开战自动运行高思考战略规划，或点右侧手动重算 →"
-                : $"<color=#C7A6FF><b>[高层战略]</b></color> {PromptBuilder.EscapeRich(TruncateStr(activeStrategyText, 64))}";
-            GUI.Label(new Rect(x + 8f, y + 4f, w - 88f, 56f), st, smallRichStyle);
-            DrawColoredButton(new Rect(x + w - 76f, y + 15f, 68f, 34f), "重算战略", new Color(0.32f, 0.20f, 0.48f), () => TriggerStrategicPlanNow());
-            y += 68f;
+                ? "<color=#C7A6FF><b>[蓝方战略参考]</b></color> 开战同步完成后下达首轮指令 →"
+                : $"<color=#C7A6FF><b>[蓝战略{ageTag}{docTag}]</b></color> {PromptBuilder.EscapeRich(TruncateStr(activeStrategyText, 44))}";
+            GUI.Label(new Rect(x + 8f, y + 3f, w - 88f, 50f), st, smallRichStyle);
+            DrawColoredButton(new Rect(x + w - 76f, y + 13f, 68f, 30f), "重算蓝略", new Color(0.32f, 0.20f, 0.48f), () => TriggerStrategicPlanNow());
+            y += 59f;
+
+            DrawSegmentedBar(new Rect(x, y, w, 20f),
+                new[] { "AI自选", "合围", "避实", "防空", "缓推", "伏击", "绝境" },
+                (int)forcedDoctrine,
+                idx => forcedDoctrine = (StrategicDoctrine)idx,
+                new Color(0.42f, 0.24f, 0.56f, 0.98f));
+            y += 23f;
+
+            if (redMode == RedControlMode.Llm)
+            {
+                GUI.color = new Color(0.20f, 0.08f, 0.14f, 0.94f);
+                GUI.DrawTexture(new Rect(x, y, w, 50f), whiteTex);
+                GUI.color = Color.white;
+                string rDocTag = string.IsNullOrEmpty(redActiveDoctrineName) ? "" : $" · {redActiveDoctrineName}";
+                string rAgeTag = redActiveStrategySimSec >= 0f && bootstrap?.World != null
+                    ? $" · {Mathf.Max(0f, bootstrap.World.CurrentTick / 20f - redActiveStrategySimSec):0}s前"
+                    : "";
+                string rst = string.IsNullOrEmpty(redActiveStrategyText)
+                    ? "<color=#FF9EC4><b>[红方镜像战略]</b></color> 与蓝方共享同模板，互盲对抗中..."
+                    : $"<color=#FF9EC4><b>[红战略{rAgeTag}{rDocTag}]</b></color> {PromptBuilder.EscapeRich(TruncateStr(redActiveStrategyText, 44))}";
+                GUI.Label(new Rect(x + 8f, y + 3f, w - 88f, 44f), rst, smallRichStyle);
+                DrawColoredButton(new Rect(x + w - 76f, y + 11f, 68f, 28f), "重算红略", new Color(0.48f, 0.18f, 0.26f),
+                    () => EnqueueLlmReq(new PendingLlmReq { Side = Team.Red, Task = LlmTaskType.StrategicPlan }));
+                y += 53f;
+
+                DrawSegmentedBar(new Rect(x, y, w, 20f),
+                    new[] { "红自选", "合围", "避实", "防空", "缓推", "伏击", "绝境" },
+                    (int)redForcedDoctrine,
+                    idx => redForcedDoctrine = (StrategicDoctrine)idx,
+                    new Color(0.56f, 0.20f, 0.30f, 0.98f));
+                y += 23f;
+            }
         }
 
-        // 3 Squad Status Cards
-        float cardH = 34f;
+        // 3 Squad Status Cards (compact when Red LLM active)
+        float cardH = (redMode == RedControlMode.Llm && reasoningMode == ReasoningLayerMode.DualHierarchical) ? 26f : 33f;
         for (int s = 0; s < 3; s++)
         {
             ref readonly SquadBrief sq = ref snap.BlueSquads[s];
@@ -2446,19 +3452,20 @@ public class Stage10BLlmController : MonoBehaviour
             string statusLine = sq.AliveCount <= 0
                 ? $"<color=#90A4AE><b>{sq.Code} {sq.Name}</b> 【已全灭】</color>"
                 : $"<color=#6BE4FF><b>[{sq.GridCode}] {sq.Code} {sq.Name}</b></color> {sq.AliveCount}/{sq.TotalCount} 血{sq.AvgHpPct}% 弹{sq.AvgAmmoPct}%{fuelTxt} → <color=#FFE074><b>{PromptBuilder.FormatOrderAndVia(ord, via)}</b></color>";
-            GUI.Label(new Rect(x + 8f, y + 7f, w - 16f, 22f), statusLine, bodyStyle);
-            y += cardH + 4f;
+            GUI.Label(new Rect(x + 8f, y + (cardH < 30f ? 4f : 7f), w - 16f, 22f), statusLine, bodyStyle);
+            y += cardH + 3f;
         }
 
         // Current Plan & Permutation Box
+        float planBoxH = (redMode == RedControlMode.Llm && reasoningMode == ReasoningLayerMode.DualHierarchical) ? 38f : 48f;
         GUI.color = new Color(0.08f, 0.11f, 0.17f, 0.95f);
-        GUI.DrawTexture(new Rect(x, y, w, 52f), whiteTex);
+        GUI.DrawTexture(new Rect(x, y, w, planBoxH), whiteTex);
         GUI.color = Color.white;
-        string planStr = r != null ? PromptBuilder.EscapeRich(r.DisplaySummary) : "等待指令... 点 [开始推演] 或 [立即下令 J]，左侧实时显示完整多轮对话与思考链。";
+        string planStr = r != null ? PromptBuilder.EscapeRich(r.DisplaySummary) : "等待指令... 点 [开始推演 F7]，左侧4-AI群聊实时显示红蓝双方思考与决策。";
         if (lastPermResult != null && !string.IsNullOrEmpty(lastPermResult.DetailSummary))
             planStr += $"\n<color=#FFE074>{lastPermResult.DetailSummary}</color>";
-        GUI.Label(new Rect(x + 8f, y + 4f, w - 16f, 44f), planStr, smallRichStyle);
-        y += 56f;
+        GUI.Label(new Rect(x + 8f, y + 3f, w - 16f, planBoxH - 6f), planStr, smallRichStyle);
+        y += planBoxH + 4f;
 
         // Reasoning Mode Segmented Bar
         DrawSegmentedBar(new Rect(x, y, w, 24f), new[] { "双层分层(25s+6.5s)", "单层快思(无思考)", "单层深思(含思考)" }, (int)reasoningMode,
@@ -2733,7 +3740,7 @@ public class Stage10BLlmController : MonoBehaviour
     IEnumerator RunBench10BCoroutine(string[] args)
     {
         if (bootstrap == null) bootstrap = GetComponent<Stage9ARtsBootstrap>();
-        string outDir = GetArg(args, "--out", Path.Combine(Environment.CurrentDirectory, "out_10b_v3"));
+        string outDir = GetArg(args, "--out", Path.Combine(Environment.CurrentDirectory, "out_10b_v4"));
         string scene = GetArg(args, "--scene", "arena").ToLowerInvariant();
         string mode = GetArg(args, "--mode", "all").ToLowerInvariant();
         string llmUrl = GetArg(args, "--llm-url", "http://127.0.0.1:18080");
@@ -2745,6 +3752,32 @@ public class Stage10BLlmController : MonoBehaviour
         string mdlArg = GetArg(args, "--llm-model", null);
         if (!string.IsNullOrEmpty(mdlArg)) ModelName = mdlArg;
 
+        string rModeArg = GetArg(args, "--reasoning-mode", "dual").ToLowerInvariant();
+        if (rModeArg == "fast" || rModeArg == "single_fast") reasoningMode = ReasoningLayerMode.SingleFast;
+        else if (rModeArg == "deep" || rModeArg == "single_deep") reasoningMode = ReasoningLayerMode.SingleDeep;
+        else reasoningMode = ReasoningLayerMode.DualHierarchical;
+
+        string bModeArg = GetArg(args, "--blue-mode", "llm").ToLowerInvariant();
+        blueMode = bModeArg == "rule" ? BlueControlMode.RuleAi : (bModeArg == "manual" ? BlueControlMode.Manual : BlueControlMode.Llm);
+        string rSideArg = GetArg(args, "--red-mode", "rule").ToLowerInvariant();
+        redMode = rSideArg == "llm" ? RedControlMode.Llm : RedControlMode.RuleAi;
+
+        forcedDoctrine = TacticalGridMap.ParseDoctrineArg(GetArg(args, "--doctrine", "auto"));
+        redForcedDoctrine = TacticalGridMap.ParseDoctrineArg(GetArg(args, "--red-doctrine", "auto"));
+
+        string seedArg = GetArg(args, "--llm-seed", "");
+        if (int.TryParse(seedArg, out int parsedSeed))
+        {
+            if (parsedSeed >= 0) { fixedSeedMode = true; fixedSeedValue = parsedSeed; }
+            else { fixedSeedMode = false; }
+        }
+        redFixedSeedOverride = int.TryParse(GetArg(args, "--red-seed", "-1"), out int rSeed) ? rSeed : -1;
+
+        float simSpeed = float.TryParse(GetArg(args, "--sim-speed", "4.0"), NumberStyles.Float, CultureInfo.InvariantCulture, out float spd)
+            ? Mathf.Clamp(spd, 1f, 8f) : 4.0f;
+        float maxSimSec = float.TryParse(GetArg(args, "--max-sim-sec", "175.0"), NumberStyles.Float, CultureInfo.InvariantCulture, out float mss)
+            ? Mathf.Clamp(mss, 30f, 360f) : 175.0f;
+
         Directory.CreateDirectory(outDir);
         LlmBaseUrl = llmUrl;
         BackendLabel = label;
@@ -2753,15 +3786,228 @@ public class Stage10BLlmController : MonoBehaviour
         benchActive = true;
 
         if (scene == "arena")
-            yield return RunArenaSuiteBench(outDir, label, mode, vsync, timeoutMs, requests, captureShots);
+        {
+            if (mode == "match_eval")
+                yield return RunArenaMatchEvalBench(outDir, label, vsync, timeoutMs, simSpeed, maxSimSec, captureShots);
+            else
+                yield return RunArenaSuiteBench(outDir, label, mode, vsync, timeoutMs, requests, captureShots);
+        }
         else
+        {
             yield return RunHeavy500Bench(outDir, label, mode, vsync, timeoutMs, requests, captureShots);
+        }
 
         Application.Quit(0);
     }
 
+    IEnumerator RunArenaMatchEvalBench(string outDir, string label, int vsync, int timeoutMs, float simSpeed, float maxSimSec, bool captureShots)
+    {
+        QualitySettings.vSyncCount = vsync;
+        Application.targetFrameRate = -1;
+        Application.runInBackground = true;
+        Screen.SetResolution(1920, 1080, FullScreenMode.Windowed);
+        yield return null;
+        yield return null;
+
+        IsArenaActive = true;
+        ClearConversationState();
+        SetupArenaWorld(seed: 0x10B2026u, startEngaged: false);
+        currentTab = LlmTaskType.MultiSquadChoice;
+        autoLoopEnabled = true;
+        includePlanInChoice = true;
+        forceOpeningSyncInBench = true;
+        matchEvalAutoLoop = true;
+        matchEvalSimSpeed = simSpeed;
+        defaultExpandPrompt = false;
+        defaultExpandThinking = false;
+        expandStandbyPreview = false;
+
+        var wallSw = Stopwatch.StartNew();
+        StartBattle();
+
+        double openWaitStart = wallSw.Elapsed.TotalSeconds;
+        int openingSyncTick = -1;
+        while (wallSw.Elapsed.TotalSeconds - openWaitStart < 70.0)
+        {
+            if (!openingLlmPrepPending && battleStarted)
+            {
+                openingSyncTick = bootstrap?.World != null ? bootstrap.World.CurrentTick : 0;
+                break;
+            }
+            yield return null;
+            if (openingLlmPrepPending || !battleStarted)
+                StepArenaSimulation(Time.deltaTime);
+        }
+        if (openingSyncTick < 0)
+            openingSyncTick = bootstrap?.World != null ? bootstrap.World.CurrentTick : -1;
+        bool midShotsDone = false;
+
+        while (wallSw.Elapsed.TotalSeconds < 340.0)
+        {
+            yield return null;
+            StepArenaSimulation(Time.deltaTime);
+            SimWorld w = bootstrap?.World;
+            if (w == null) break;
+            float simSec = w.CurrentTick / 20f;
+
+            if (captureShots && !midShotsDone && simSec >= 45f && chatLog.Count >= 4)
+            {
+                midShotsDone = true;
+                yield return CaptureShotCoroutine(Path.Combine(outDir, $"s10b_{label}_match_mid.png"));
+                int pickIdx = chatLog.Count - 1;
+                if (redMode == RedControlMode.Llm)
+                {
+                    for (int k = chatLog.Count - 1; k >= 0; k--)
+                    {
+                        if (!chatLog[k].IsBlueTeam) { pickIdx = k; break; }
+                    }
+                }
+                bool prevEx = chatLog[pickIdx].ExpandPrompt;
+                chatLog[pickIdx].ExpandPrompt = true;
+                yield return null;
+                yield return null;
+                yield return CaptureShotCoroutine(Path.Combine(outDir, $"s10b_{label}_prompt_diff.png"));
+                chatLog[pickIdx].ExpandPrompt = prevEx;
+            }
+
+            if (w.WinnerTeam != 0 || simSec >= maxSimSec)
+                break;
+        }
+
+        llmQueue.Clear();
+        double settleStart = wallSw.Elapsed.TotalSeconds;
+        while (isRequestBusy && wallSw.Elapsed.TotalSeconds - settleStart < 20.0)
+            yield return null;
+
+        matchEvalAutoLoop = false;
+        matchEvalSimSpeed = 1.0f;
+        forceOpeningSyncInBench = false;
+
+        if (!matchEndRecorded)
+        {
+            matchEndRecorded = true;
+            SimWorld ew = bootstrap?.World;
+            float endSec = ew != null ? ew.CurrentTick / 20f : 0f;
+            string endWin = ew != null && ew.WinnerTeam == 1 ? "蓝军胜" : (ew != null && ew.WinnerTeam == 2 ? "红军胜" : "限时结算");
+            AppendBattleChronicle($"[{endSec:0.0}s 终局] {endWin}! 票数 蓝{(ew != null ? ew.BlueTickets : 0)}:红{(ew != null ? ew.RedTickets : 0)}");
+            SaveMatchDecisionLogToDisk(autoSaved: true);
+        }
+        else if (string.IsNullOrEmpty(lastSavedMatchLogPath))
+        {
+            SaveMatchDecisionLogToDisk(autoSaved: true);
+        }
+
+        // Run Tab 3 FreeChat recap grounded in the saved battle chronicle
+        currentTab = LlmTaskType.FreeChat;
+        chatInputText = "复盘总结本局经过与胜负原因";
+        TriggerCurrentTaskNow(applyOrders: false, overrideTimeoutMs: timeoutMs, overrideTask: LlmTaskType.FreeChat, overrideThinking: false);
+        double chatWaitStart = wallSw.Elapsed.TotalSeconds;
+        while (isRequestBusy && wallSw.Elapsed.TotalSeconds - chatWaitStart < 25.0)
+            yield return null;
+
+        if (captureShots)
+            yield return CaptureShotCoroutine(Path.Combine(outDir, $"s10b_{label}_match_recap.png"));
+
+        SimWorld fw = bootstrap?.World;
+        int bt = fw != null ? fw.BlueTickets : 0;
+        int rt = fw != null ? fw.RedTickets : 0;
+        byte winTeam = fw != null ? fw.WinnerTeam : (byte)0;
+        if (winTeam == 0 && bt != rt) winTeam = (byte)(bt > rt ? 1 : 2);
+        string winName = winTeam == 1 ? "Blue" : (winTeam == 2 ? "Red" : "Draw");
+
+        int bOwned = 0, rOwned = 0;
+        if (fw != null)
+        {
+            for (int o = 0; o < 3 && o < fw.OutpostCount; o++)
+            {
+                if (fw.Outposts[o].Contested != 0) continue;
+                if (fw.Outposts[o].Owner == 1) bOwned++;
+                else if (fw.Outposts[o].Owner == 2) rOwned++;
+            }
+        }
+
+        int stratCalls = 0, tactCalls = 0, liveCalls = 0, fbCalls = 0, validCalls = 0;
+        var blueDoctrines = new List<string>(8);
+        var redDoctrines = new List<string>(8);
+        for (int i = 0; i < benchResults.Count; i++)
+        {
+            var r = benchResults[i];
+            if (r.TaskType == LlmTaskType.StrategicPlan)
+            {
+                stratCalls++;
+                if (!string.IsNullOrEmpty(r.SelectedDoctrine))
+                {
+                    var dst = r.IsBlueTeam ? blueDoctrines : redDoctrines;
+                    if (!dst.Contains(r.SelectedDoctrine)) dst.Add(r.SelectedDoctrine);
+                }
+            }
+            else if (r.TaskType == LlmTaskType.MultiSquadChoice)
+            {
+                tactCalls++;
+            }
+            if (r.Source == "LIVE_LLM") liveCalls++; else fbCalls++;
+            if (r.FormatValid) validCalls++;
+        }
+
+        var js = new StringBuilder(2048);
+        js.Append("{\n");
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"label\": \"{0}\",\n", label);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"reasoning_mode\": \"{0}\",\n", reasoningMode.ToString());
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"blue_mode\": \"{0}\",\n", blueMode.ToString());
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"red_mode\": \"{0}\",\n", redMode.ToString());
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"blue_forced_doctrine\": \"{0}\",\n", TacticalGridMap.GetDoctrineName(forcedDoctrine));
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"red_forced_doctrine\": \"{0}\",\n", TacticalGridMap.GetDoctrineName(redForcedDoctrine));
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"llm_seed\": {0},\n", fixedSeedMode ? fixedSeedValue : -1);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"opening_sync_tick\": {0},\n", openingSyncTick);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"winner_team\": {0},\n", winTeam);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"winner_name\": \"{0}\",\n", winName);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"final_sim_sec\": {0:0.0},\n", fw != null ? fw.CurrentTick / 20.0 : 0.0);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"wall_sec\": {0:0.0},\n", wallSw.Elapsed.TotalSeconds);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"blue_tickets\": {0},\n", bt);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"red_tickets\": {0},\n", rt);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"blue_owned\": {0},\n", bOwned);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"red_owned\": {0},\n", rOwned);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"blue_s1_alive\": {0},\n", fw != null ? CountSquadAlive(fw, blueSquadIds[0]) : 0);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"blue_s2_alive\": {0},\n", fw != null ? CountSquadAlive(fw, blueSquadIds[1]) : 0);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"blue_s3_alive\": {0},\n", fw != null ? CountSquadAlive(fw, blueSquadIds[2]) : 0);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"red_r1_alive\": {0},\n", fw != null ? CountSquadAlive(fw, redSquadIds[0]) : 0);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"red_r2_alive\": {0},\n", fw != null ? CountSquadAlive(fw, redSquadIds[1]) : 0);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"red_r3_alive\": {0},\n", fw != null ? CountSquadAlive(fw, redSquadIds[2]) : 0);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"strategic_calls\": {0},\n", stratCalls);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"tactical_calls\": {0},\n", tactCalls);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"live_calls\": {0},\n", liveCalls);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"fallback_calls\": {0},\n", fbCalls);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"valid_calls\": {0},\n", validCalls);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"blue_order_flips\": {0},\n", debugBlueOrderFlips);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"red_order_flips\": {0},\n", debugRedOrderFlips);
+        js.AppendFormat(CultureInfo.InvariantCulture, "  \"via_backtracks_blocked\": {0},\n", debugBlueViaBacktracksBlocked + debugRedViaBacktracksBlocked);
+        js.Append("  \"blue_doctrines\": [");
+        for (int i = 0; i < blueDoctrines.Count; i++)
+        {
+            if (i > 0) js.Append(", ");
+            js.Append('"'); LlamaServerHttpProvider.AppendJsonEscaped(js, blueDoctrines[i]); js.Append('"');
+        }
+        js.Append("],\n  \"red_doctrines\": [");
+        for (int i = 0; i < redDoctrines.Count; i++)
+        {
+            if (i > 0) js.Append(", ");
+            js.Append('"'); LlamaServerHttpProvider.AppendJsonEscaped(js, redDoctrines[i]); js.Append('"');
+        }
+        js.Append("],\n  \"match_log_path\": \"");
+        LlamaServerHttpProvider.AppendJsonEscaped(js, lastSavedMatchLogPath ?? "");
+        js.Append("\",\n  \"recap_source\": \"");
+        LlamaServerHttpProvider.AppendJsonEscaped(js, lastChatResult != null ? lastChatResult.Source : "NONE");
+        js.Append("\",\n  \"recap_answer\": \"");
+        LlamaServerHttpProvider.AppendJsonEscaped(js, lastChatResult != null ? lastChatResult.DisplaySummary : "");
+        js.Append("\"\n}\n");
+
+        File.WriteAllText(Path.Combine(outDir, $"bench10b_{label}_match_eval.json"), js.ToString(), new UTF8Encoding(false));
+        Debug.Log($"[Stage10B MATCH] {label}: Winner={winName} ({bt}:{rt}) @ {(fw != null ? fw.CurrentTick / 20.0 : 0.0):0.0}s | openTick={openingSyncTick} | S={CountSquadAlive(fw, blueSquadIds[0])}/{CountSquadAlive(fw, blueSquadIds[1])}/{CountSquadAlive(fw, blueSquadIds[2])} R={CountSquadAlive(fw, redSquadIds[0])}/{CountSquadAlive(fw, redSquadIds[1])}/{CountSquadAlive(fw, redSquadIds[2])} | bFlips={debugBlueOrderFlips} rFlips={debugRedOrderFlips} live={liveCalls}/{benchResults.Count}");
+    }
+
     IEnumerator RunArenaSuiteBench(string outDir, string label, string mode, int vsync, int timeoutMs, int requests, bool captureShots)
     {
+        redMode = RedControlMode.RuleAi;
         QualitySettings.vSyncCount = vsync;
         Application.targetFrameRate = -1;
         Application.runInBackground = true;
