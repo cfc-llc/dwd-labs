@@ -101,6 +101,16 @@ public class Stage9AInputController : MonoBehaviour
                 bootstrap.MultiMapController.QuickLoad();
                 return;
             }
+            if (kb.f7Key.wasPressedThisFrame)
+            {
+                bootstrap.MultiMapController.TriggerEngagement();
+                return;
+            }
+            if (kb.pKey.wasPressedThisFrame)
+            {
+                bootstrap.MultiMapController.TogglePause();
+                return;
+            }
         }
         if (kb != null && kb.tabKey.wasPressedThisFrame && !bootstrap.IsMultiMapActive)
         {

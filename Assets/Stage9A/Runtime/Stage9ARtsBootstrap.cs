@@ -207,7 +207,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 string.Equals(args[i], "--bench9c-sim", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench9d-marathon", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench9d-lan-auto", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(args[i], "--bench10a-multimap", StringComparison.OrdinalIgnoreCase))
+                string.Equals(args[i], "--bench10a-multimap", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--test10a-save-exit", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--test10a-reload-check", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -493,16 +495,17 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public bool IsPointerOverHud(Vector2 inputSystemScreenPos)
     {
         if (IsAutomatedMode) return false;
-        if (debugOverlay != null && !debugOverlay.showHud) return false;
         Vector2 guiPt = new Vector2(inputSystemScreenPos.x, Screen.height - inputSystemScreenPos.y);
+        if (IsMultiMapActive)
+            return MultiMapController != null && MultiMapController.IsPointerOverGui(guiPt);
+        if (debugOverlay != null && !debugOverlay.showHud) return false;
         return GetLightsButtonRect().Contains(guiPt)
             || GetResetButtonRect().Contains(guiPt)
             || GetCityRebuildButtonRect().Contains(guiPt)
             || GetCityDensityButtonRect().Contains(guiPt)
             || GetLanButtonRect().Contains(guiPt)
             || GetMultiMapButtonRect().Contains(guiPt)
-            || (LockstepController != null && LockstepController.IsPointerOverLanGui(guiPt))
-            || (MultiMapController != null && MultiMapController.IsPointerOverGui(guiPt));
+            || (LockstepController != null && LockstepController.IsPointerOverLanGui(guiPt));
     }
 
     public void InitializeFromGridAndUnits(SimMapGrid grid, CommandTape tape, bool includeInfantry = false, bool allowWading = false, bool includeDrones = false)
@@ -1878,9 +1881,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             }
         }
 
-        // Top & bottom HUD bars (toggleable via [H] like 8A-1F)
+        // Top & bottom HUD bars (toggleable via [H] like 8A-1F; suppressed while 10A Multi-Map HUD owns screen)
         bool showHud = debugOverlay == null || debugOverlay.showHud;
-        if (!IsAutomatedMode && showHud)
+        if (!IsAutomatedMode && !IsMultiMapActive && showHud)
         {
             int blueAlive = World.CountAlive(Team.Blue);
             int redAlive = World.CountAlive(Team.Red);

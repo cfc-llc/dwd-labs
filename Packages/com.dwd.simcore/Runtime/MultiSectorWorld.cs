@@ -864,6 +864,71 @@ namespace Dwd.SimCore
             return (beforeOld, afterOld, beforeNew, afterNew);
         }
 
+        public void IssueAllOutEngagement()
+        {
+            for (int s = 0; s < Sectors.Length; s++)
+            {
+                var sec = Sectors[s];
+                bool isCity = sec.Biome == SectorBiomeKind.CyberCity;
+                FixVec2 blueGoal = MultiSectorWorldFactory.FindSafeSpawn(
+                    sec.MapGrid, sec.Config.AllowTankWading, isCity ? 24 : 18, -10);
+                FixVec2 redGoal = MultiSectorWorldFactory.FindSafeSpawn(
+                    sec.MapGrid, sec.Config.AllowTankWading, isCity ? 16 : 20, -10);
+
+                if (sec.Mode == SectorSimMode.InSector && sec.LiveWorld != null)
+                {
+                    var w = sec.LiveWorld;
+                    var bIds = new List<int>(24);
+                    var rIds = new List<int>(24);
+                    for (int i = 0; i < w.TankCount; i++)
+                    {
+                        if (w.Tanks[i].Alive == 0) continue;
+                        if (w.Tanks[i].Team == Team.Blue) bIds.Add(i);
+                        else rIds.Add(i);
+                    }
+                    if (bIds.Count > 0)
+                    {
+                        w.EnqueueCommand(new SimCommand
+                        {
+                            ExecuteTick = w.CurrentTick + 1,
+                            Seq = 1,
+                            Type = CommandType.AttackMove,
+                            Team = Team.Blue,
+                            TargetPos = blueGoal,
+                            UnitIds = bIds.ToArray()
+                        });
+                    }
+                    if (rIds.Count > 0)
+                    {
+                        w.EnqueueCommand(new SimCommand
+                        {
+                            ExecuteTick = w.CurrentTick + 1,
+                            Seq = 2,
+                            Type = CommandType.AttackMove,
+                            Team = Team.Red,
+                            TargetPos = redGoal,
+                            UnitIds = rIds.ToArray()
+                        });
+                    }
+                }
+                else if (sec.OosProxy != null)
+                {
+                    var p = sec.OosProxy;
+                    for (int i = 0; i < p.Units.Length; i++)
+                    {
+                        ref OosUnitRecord u = ref p.Units[i];
+                        if (u.Alive == 0) continue;
+                        FixVec2 g = u.Team == Team.Blue ? blueGoal : redGoal;
+                        u.OrderType = OrderType.AttackMove;
+                        u.OrderTargetPos = g;
+                        u.AssignedGoalPos = g;
+                        u.FlowGoalPos = g;
+                        u.Arrived = 0;
+                    }
+                }
+            }
+        }
+
         public SectorAuditSnapshot AuditSector(int sectorId)
         {
             var sec = Sectors[sectorId];
@@ -1604,7 +1669,8 @@ namespace Dwd.SimCore
             bool enableLogistics = true,
             Func<Fix32, Fix32, Fix32> heightSampler = null,
             uint seed0 = 0x10A00001u,
-            uint seed1 = 0x10A00002u)
+            uint seed1 = 0x10A00002u,
+            bool autoEngage = true)
         {
             SimMapGrid g0 = sector0Grid ?? CreateDesertDefaultGrid();
             SimMapGrid g1 = sector1Grid ?? CreateCityDefaultGrid();
@@ -1617,8 +1683,8 @@ namespace Dwd.SimCore
 
             var cfg1 = cfg0;
 
-            SimWorld w0 = BuildCombinedArmsSectorWorld(g0, cfg0, seed0, heightSampler, isCitySector: false);
-            SimWorld w1 = BuildCombinedArmsSectorWorld(g1, cfg1, seed1, heightSampler, isCitySector: true);
+            SimWorld w0 = BuildCombinedArmsSectorWorld(g0, cfg0, seed0, heightSampler, isCitySector: false, autoEngage: autoEngage);
+            SimWorld w1 = BuildCombinedArmsSectorWorld(g1, cfg1, seed1, heightSampler, isCitySector: true, autoEngage: autoEngage);
 
             // Step 2 warmup ticks so ExecuteTick=1 orders are promoted onto active TankStates before Sector 1 freezes to OOS
             w0.Step();
@@ -1677,7 +1743,8 @@ namespace Dwd.SimCore
             SimConfig cfg,
             uint seed,
             Func<Fix32, Fix32, Fix32> heightSampler,
-            bool isCitySector)
+            bool isCitySector,
+            bool autoEngage = true)
         {
             var world = new SimWorld(grid, cfg, seed, maxTanks: 128, maxProjectiles: 512);
             world.GroundHeightSampler = heightSampler ?? grid.SampleFixedHeight;
@@ -1739,33 +1806,36 @@ namespace Dwd.SimCore
             world.FormInfantrySquads(8);
             world.ConfigureDefaultOutposts(500);
 
-            // Issue initial sector-appropriate AttackMove orders toward central outposts
-            FixVec2 blueCenterGoal = FindSafeSpawn(grid, cfg.AllowTankWading, isCitySector ? 24 : 18, -10);
-            FixVec2 redCenterGoal = FindSafeSpawn(grid, cfg.AllowTankWading, isCitySector ? 16 : 20, -10);
+            if (autoEngage)
+            {
+                // Issue initial sector-appropriate AttackMove orders toward central outposts
+                FixVec2 blueCenterGoal = FindSafeSpawn(grid, cfg.AllowTankWading, isCitySector ? 24 : 18, -10);
+                FixVec2 redCenterGoal = FindSafeSpawn(grid, cfg.AllowTankWading, isCitySector ? 16 : 20, -10);
 
-            world.EnqueueCommand(new SimCommand
-            {
-                ExecuteTick = 1,
-                Seq = 1,
-                Type = CommandType.AttackMove,
-                Team = Team.Blue,
-                TargetPos = blueCenterGoal,
-                UnitIds = blueIds.ToArray()
-            });
-            world.EnqueueCommand(new SimCommand
-            {
-                ExecuteTick = 1,
-                Seq = 2,
-                Type = CommandType.AttackMove,
-                Team = Team.Red,
-                TargetPos = redCenterGoal,
-                UnitIds = redIds.ToArray()
-            });
+                world.EnqueueCommand(new SimCommand
+                {
+                    ExecuteTick = 1,
+                    Seq = 1,
+                    Type = CommandType.AttackMove,
+                    Team = Team.Blue,
+                    TargetPos = blueCenterGoal,
+                    UnitIds = blueIds.ToArray()
+                });
+                world.EnqueueCommand(new SimCommand
+                {
+                    ExecuteTick = 1,
+                    Seq = 2,
+                    Type = CommandType.AttackMove,
+                    Team = Team.Red,
+                    TargetPos = redCenterGoal,
+                    UnitIds = redIds.ToArray()
+                });
+            }
 
             return world;
         }
 
-        private static FixVec2 FindSafeSpawn(SimMapGrid grid, bool allowWading, int wx, int wz)
+        internal static FixVec2 FindSafeSpawn(SimMapGrid grid, bool allowWading, int wx, int wz)
         {
             FixVec2 raw = FixVec2.FromInts(wx, wz);
             int cx = grid.WorldToCellX(raw.X);
