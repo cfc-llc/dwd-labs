@@ -68,16 +68,25 @@ public class Stage9DLockstepController : MonoBehaviour
             Rect panel = GetLobbyRect();
             if (panel.Contains(guiPt)) return true;
         }
-        if (IsActive && bootstrap != null && bootstrap.World != null && bootstrap.World.WinnerTeam != 0)
+        if (IsActive && session != null && session.HandshakeCompleted && bootstrap != null && bootstrap.World != null)
         {
-            Rect winBox = GetVictoryRect();
-            if (winBox.Contains(guiPt)) return true;
+            if (bootstrap.World.WinnerTeam != 0 || session.DesyncDetected)
+            {
+                Rect winBox = GetVictoryRect();
+                if (winBox.Contains(guiPt)) return true;
+            }
+            else if (!session.IsConnected)
+            {
+                Rect discBox = GetDisconnectRect();
+                if (discBox.Contains(guiPt)) return true;
+            }
         }
         return false;
     }
 
     static Rect GetLobbyRect() => new Rect(Screen.width * 0.5f - 230f, Screen.height * 0.5f - 155f, 460f, 310f);
     static Rect GetVictoryRect() => new Rect(Screen.width * 0.5f - 200f, Screen.height * 0.5f - 90f, 400f, 180f);
+    static Rect GetDisconnectRect() => new Rect(Screen.width * 0.5f - 230f, 108f, 460f, 66f);
 
     void Start()
     {
@@ -153,6 +162,8 @@ public class Stage9DLockstepController : MonoBehaviour
     public void StartInteractiveHost(int port, int startingTickets, int cityBuildings)
     {
         CleanupSession();
+        Application.runInBackground = true;
+        Screen.sleepTimeout = SleepTimeout.NeverSleep;
         IsActive = true;
         ShowLobby = false;
         useVisualBootstrap = true;
@@ -196,6 +207,8 @@ public class Stage9DLockstepController : MonoBehaviour
     public void StartInteractiveClient(string hostIp, int port)
     {
         CleanupSession();
+        Application.runInBackground = true;
+        Screen.sleepTimeout = SleepTimeout.NeverSleep;
         IsActive = true;
         ShowLobby = false;
         useVisualBootstrap = true;
@@ -628,6 +641,37 @@ public class Stage9DLockstepController : MonoBehaviour
                 GUI.DrawTexture(lblRect, uiTex);
                 GUI.color = op.Owner == 1 ? new Color(0.35f, 0.85f, 1f) : (op.Owner == 2 ? new Color(1f, 0.35f, 0.3f) : Color.white);
                 GUI.Label(new Rect(gx + 6f, gy + 2f, 76f, 18f), $"据点{(char)('A' + i)} {op.CaptureProgress:+0;-0;0}%");
+                GUI.color = Color.white;
+            }
+        }
+
+        if (!autoCliMode && w.WinnerTeam == 0 && !session.DesyncDetected)
+        {
+            if (!session.IsConnected)
+            {
+                Rect dR = GetDisconnectRect();
+                GUI.color = new Color(0.24f, 0.06f, 0.06f, 0.94f);
+                GUI.DrawTexture(dR, uiTex);
+                GUI.color = Color.white;
+                string errTxt = string.IsNullOrEmpty(session.TransportError) ? "对端已退出或网络中断" : session.TransportError;
+                GUI.Label(new Rect(dR.x + 14f, dR.y + 8f, dR.width - 130f, 48f),
+                    $"连接已断开（{errTxt}），锁步对局已暂停");
+                if (GUI.Button(new Rect(dR.x + dR.width - 112f, dR.y + 17f, 96f, 32f), "退出联机"))
+                {
+                    CleanupSession();
+                    IsActive = false;
+                    bootstrap.LocalPlayerTeam = Team.Blue;
+                    bootstrap.ResetMatch();
+                }
+            }
+            else if (session.CurrentStallMs >= 1000.0)
+            {
+                Rect stR = new Rect(Screen.width * 0.5f - 220f, 108f, 440f, 32f);
+                GUI.color = new Color(0.24f, 0.16f, 0.03f, 0.92f);
+                GUI.DrawTexture(stR, uiTex);
+                GUI.color = new Color(1f, 0.92f, 0.65f, 1f);
+                GUI.Label(new Rect(stR.x + 14f, stR.y + 5f, stR.width - 28f, 22f),
+                    $"正在等待对方同步（已等待 {session.CurrentStallMs / 1000.0:0.0} 秒）...");
                 GUI.color = Color.white;
             }
         }
@@ -1120,6 +1164,7 @@ public class Stage9DLockstepController : MonoBehaviour
 
     void CleanupSession()
     {
+        Screen.sleepTimeout = SleepTimeout.SystemSetting;
         session?.Dispose();
         session = null;
         lastRateBytes = 0;

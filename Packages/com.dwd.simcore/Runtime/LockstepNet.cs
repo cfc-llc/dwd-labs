@@ -521,6 +521,9 @@ namespace Dwd.SimCore
         public int CurrentTurn => nextExecuteTurn;
         public IReadOnlyList<SimCommand> RecordedCommands => recordedCommands;
         public string TransportError => transport.LastError ?? "";
+        public double CurrentStallMs => stallActiveSinceMs >= 0
+            ? Math.Max(0.0, sessionClock.ElapsedMilliseconds - stallActiveSinceMs)
+            : 0.0;
 
         public LockstepSession(bool isHost, LockstepConfig config = null, SimulatedNetImpairment impairment = null)
         {
