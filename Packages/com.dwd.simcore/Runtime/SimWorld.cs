@@ -1413,11 +1413,6 @@ namespace Dwd.SimCore
                 shooter.Ammo--;
                 TotalAmmoFired++;
             }
-            if (Config.EnableLogisticsState)
-            {
-                shooter.Ammo--;
-                TotalAmmoFired++;
-            }
             shooter.ReloadTicks = GetReloadTicks(shooter.Kind);
             eventBuffer.Add(new SimEvent
             {
@@ -2946,11 +2941,6 @@ namespace Dwd.SimCore
                 RemainingTicks = GetProjectileLifeTicks(shooter.Kind)
             };
 
-            if (Config.EnableLogisticsState)
-            {
-                shooter.Ammo--;
-                TotalAmmoFired++;
-            }
             if (Config.EnableLogisticsState)
             {
                 shooter.Ammo--;
