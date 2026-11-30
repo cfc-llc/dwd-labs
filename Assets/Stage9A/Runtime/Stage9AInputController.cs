@@ -44,6 +44,7 @@ public class Stage9AInputController : MonoBehaviour
         var mouse = Mouse.current;
         var kb = Keyboard.current;
         if (mouse == null || cameraController == null || cameraController.cam == null) return;
+        if (bootstrap.IsLlmTextInputFocused) return;
 
         bool shift = kb != null && ((kb.leftShiftKey != null && kb.leftShiftKey.isPressed) || (kb.rightShiftKey != null && kb.rightShiftKey.isPressed));
 
@@ -84,9 +85,16 @@ public class Stage9AInputController : MonoBehaviour
             bootstrap.LlmController.ToggleActive();
             return;
         }
+        if (bootstrap.IsLlmArenaActive && kb != null)
+        {
+            if (kb.jKey.wasPressedThisFrame) { bootstrap.LlmController.TriggerCurrentTaskNow(); return; }
+            if (kb.f7Key.wasPressedThisFrame) { bootstrap.LlmController.StartBattle(); return; }
+            if (kb.pKey.wasPressedThisFrame) { bootstrap.LlmController.TogglePause(); return; }
+            if (kb.rKey.wasPressedThisFrame) { bootstrap.LlmController.ResetTacticalArena(); return; }
+        }
         if (kb != null && kb.jKey.wasPressedThisFrame && bootstrap.IsLlmDirectorActive)
         {
-            bootstrap.LlmController.TriggerJudgmentNow();
+            bootstrap.LlmController.TriggerCurrentTaskNow();
             return;
         }
         if (bootstrap.IsMultiMapActive && kb != null)
@@ -122,11 +130,11 @@ public class Stage9AInputController : MonoBehaviour
                 return;
             }
         }
-        if (kb != null && kb.tabKey.wasPressedThisFrame && !bootstrap.IsMultiMapActive)
+        if (kb != null && kb.tabKey.wasPressedThisFrame && !bootstrap.IsMultiMapActive && !bootstrap.IsLlmArenaActive)
         {
             bootstrap.ToggleAutoBattle();
         }
-        if (kb != null && kb.nKey.wasPressedThisFrame && bootstrap.LockstepController != null && !bootstrap.IsLockstepActive && !bootstrap.IsMultiMapActive)
+        if (kb != null && kb.nKey.wasPressedThisFrame && bootstrap.LockstepController != null && !bootstrap.IsLockstepActive && !bootstrap.IsMultiMapActive && !bootstrap.IsLlmArenaActive)
         {
             bootstrap.LockstepController.ToggleLobby();
         }
@@ -134,12 +142,12 @@ public class Stage9AInputController : MonoBehaviour
         {
             bootstrap.ToggleHeadlights();
         }
-        if (kb != null && kb.rKey.wasPressedThisFrame && !bootstrap.IsMultiMapActive)
+        if (kb != null && kb.rKey.wasPressedThisFrame && !bootstrap.IsMultiMapActive && !bootstrap.IsLlmArenaActive)
         {
             bootstrap.ResetMatch();
             return;
         }
-        if (kb != null && kb.bKey.wasPressedThisFrame && !bootstrap.IsMultiMapActive)
+        if (kb != null && kb.bKey.wasPressedThisFrame && !bootstrap.IsMultiMapActive && !bootstrap.IsLlmArenaActive)
         {
             bootstrap.RebuildCityRandom();
             return;

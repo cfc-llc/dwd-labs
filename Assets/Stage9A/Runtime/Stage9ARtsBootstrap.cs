@@ -92,6 +92,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public bool IsMultiMapActive => MultiMapController != null && MultiMapController.IsActive;
     public Stage10BLlmController LlmController { get; set; }
     public bool IsLlmDirectorActive => LlmController != null && LlmController.IsActive;
+    public bool IsLlmArenaActive => LlmController != null && LlmController.IsArenaActive;
+    public bool IsLlmTextInputFocused => LlmController != null && LlmController.IsTextInputFocused;
     int lastAutoBattleIssueTick = -100;
     byte[] cachedGridBytes;
     string cachedTapeJson;
@@ -237,13 +239,25 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             cameraController.cam.enabled = true;
         }
 
-        if (IsAutomatedMode || HasLanCliArgs() || HasMultiMapCliArgs())
+        if (IsAutomatedMode || HasLanCliArgs() || HasMultiMapCliArgs() || HasLlmCliArgs())
         {
-            // BenchmarkRunner, Stage9DLockstepController, or Stage10AMultiMapController drives initialization
+            // BenchmarkRunner, Stage9DLockstepController, Stage10AMultiMapController, or Stage10BLlmController drives initialization
             return;
         }
 
         InitializeMatchFromStreamingAssets();
+    }
+
+    static bool HasLlmCliArgs()
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "--llm-arena", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--llm-director", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     static bool HasMultiMapCliArgs()
@@ -505,6 +519,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         if (IsMultiMapActive)
             return (MultiMapController != null && MultiMapController.IsPointerOverGui(guiPt))
                 || (IsLlmDirectorActive && LlmController.IsPointerOverGui(guiPt));
+        if (IsLlmArenaActive)
+            return LlmController.IsPointerOverGui(guiPt);
         if (debugOverlay != null && !debugOverlay.showHud) return false;
         return GetLightsButtonRect().Contains(guiPt)
             || GetResetButtonRect().Contains(guiPt)
@@ -1230,7 +1246,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             }
         }
         if (!IsInitialized || IsAutomatedMode || World == null) return;
-        if (IsLockstepActive || IsMultiMapActive) return;
+        if (IsLockstepActive || IsMultiMapActive || IsLlmArenaActive) return;
         if (AutoBattleEnabled && World.CurrentTick - lastAutoBattleIssueTick >= 20)
         {
             IssueAutoBattleForTeam(Team.Blue);
@@ -1863,7 +1879,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         }
 
         Camera cam = cameraController != null ? cameraController.cam : Camera.main;
-        if (cam != null)
+        if (cam != null && !IsLlmArenaActive)
         {
             for (int i = 0; i < TankVisuals.Count; i++)
             {
@@ -1915,7 +1931,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
 
         // Top & bottom HUD bars (toggleable via [H] like 8A-1F; suppressed while 10A Multi-Map HUD owns screen)
         bool showHud = debugOverlay == null || debugOverlay.showHud;
-        if (!IsAutomatedMode && !IsMultiMapActive && showHud)
+        if (!IsAutomatedMode && !IsMultiMapActive && !IsLlmArenaActive && showHud)
         {
             int blueAlive = World.CountAlive(Team.Blue);
             int redAlive = World.CountAlive(Team.Red);
@@ -1995,7 +2011,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 GUI.color = IsLlmDirectorActive ? new Color(0.16f, 0.42f, 0.34f, 0.94f) : new Color(0.22f, 0.24f, 0.38f, 0.94f);
                 GUI.DrawTexture(llmRect, whiteTex);
                 GUI.color = Color.white;
-                if (GUI.Button(llmRect, "10B 本地模型导演 [F8]"))
+                if (GUI.Button(llmRect, "10B 本地模型战术测试 [F8]"))
                     LlmController.ToggleActive();
             }
 

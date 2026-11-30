@@ -92,7 +92,7 @@ public class Stage9ACameraController : MonoBehaviour
         var mouse = Mouse.current;
         float dt = Mathf.Max(Time.unscaledDeltaTime, 0.0001f);
 
-        if (kb != null)
+        if (kb != null && !(bs != null && bs.IsLlmTextInputFocused))
         {
             // 8A-1F camera presets [1-5] & overview [Home]
             if (s8 != null && s8.presetCameras != null)
@@ -142,7 +142,7 @@ public class Stage9ACameraController : MonoBehaviour
             {
                 bs.debugOverlay.showHud = !bs.debugOverlay.showHud;
             }
-            if (kb.f8Key != null && kb.f8Key.wasPressedThisFrame && bs != null)
+            if (kb.f8Key != null && kb.f8Key.wasPressedThisFrame && bs != null && !bs.IsLlmDirectorActive && !bs.IsLlmArenaActive)
                 bs.ToggleVSync();
 
             bool altHeld = (kb.leftAltKey != null && kb.leftAltKey.isPressed) || (kb.rightAltKey != null && kb.rightAltKey.isPressed);
@@ -191,8 +191,11 @@ public class Stage9ACameraController : MonoBehaviour
 
         if (mouse != null)
         {
-            // Scroll wheel dolly along camera forward (exact match with Stage8Viewer)
-            float scrollY = mouse.scroll.ReadValue().y;
+            Vector2 mp = mouse.position.ReadValue();
+            bool overHud = bs != null && bs.IsPointerOverHud(mp);
+
+            // Scroll wheel dolly along camera forward (exact match with Stage8Viewer; skip when over HUD scrollboxes)
+            float scrollY = overHud ? 0f : mouse.scroll.ReadValue().y;
             if (Mathf.Abs(scrollY) > 0.01f)
             {
                 Transform ft = cam.transform;
@@ -207,7 +210,6 @@ public class Stage9ACameraController : MonoBehaviour
             }
 
             // Right mouse drag (after threshold) or middle mouse drag rotates free camera
-            Vector2 mp = mouse.position.ReadValue();
             if (mouse.rightButton.wasPressedThisFrame)
             {
                 rmbHeld = true;
