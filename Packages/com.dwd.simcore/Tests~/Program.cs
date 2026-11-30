@@ -53,7 +53,8 @@ namespace Dwd.SimCore.Tests
 
             try
             {
-                RunAllTests();
+                bool stage11Only = args.Length > 0 && args[0] == "--stage11-only";
+                RunAllTests(stage11Only);
                 Console.WriteLine("ALL SIMCORE TESTS PASSED");
                 return 0;
             }
@@ -70,8 +71,28 @@ namespace Dwd.SimCore.Tests
             Console.WriteLine("  PASS: " + msg);
         }
 
-        private static void RunAllTests()
+        private static void RunAllTests(bool stage11Only = false)
         {
+            if (stage11Only)
+            {
+                Console.WriteLine("[23] Stage 11 Terramechanics & unscripted modular turret swap sand-bog emergence");
+                TestStage11TerramechanicsAndModularSwap();
+                Console.WriteLine("[24] Stage 11 Chemical-Kinetic emergence (Acid passivation + Kevlar stripping + HE Frag combo)");
+                TestStage11AcidFragEmergence();
+                Console.WriteLine("[25] Stage 11 Thermal-Optical emergence (Laser vs Hydrogel reflection vs Flame ignition + MudWater extinguish)");
+                TestStage11LaserFlameWaterEmergence();
+                Console.WriteLine("[26] Stage 11 Tornado vortex wind lift, CoG tip-over, heavy-tank stability & fall impact");
+                TestStage11TornadoVortexEmergence();
+                Console.WriteLine("[27] Stage 11 Thermal overheat -> sand bog -> Logistics winch/repair rescue & strict conservation");
+                TestStage11LogisticsRescueAndConservation();
+                Console.WriteLine("[28] Stage 11 Kinetic 9mm-vs-HeavyRHA zero-damage boundary & deferred AmmoCookOff spatial shock");
+                TestStage11ArmorBoundaryAndDeferredCookOff();
+                Console.WriteLine("[29] Stage 11 PhysicsWorld determinism parity & Deflate dehydration/rehydration exactness");
+                TestStage11DeterminismAndSaveLoadParity();
+                Console.WriteLine("[30] Stage 11 Headless 200-unit mixed material physics throughput benchmark (<5ms/tick)");
+                TestStage11ScaleBenchmark200Units();
+                return;
+            }
             Console.WriteLine("[1] Fix32 arithmetic, Sqrt, Sin, Cos, Atan2");
             TestFix32Math();
 
@@ -137,6 +158,30 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[22] Stage 10A Multi-sector campaign binary Save -> Reload 400-tick bit-exact hash parity");
             TestMultiSectorCampaignSaveLoadParity();
+
+            Console.WriteLine("[23] Stage 11 Terramechanics & unscripted modular turret swap sand-bog emergence");
+            TestStage11TerramechanicsAndModularSwap();
+
+            Console.WriteLine("[24] Stage 11 Chemical-Kinetic emergence (Acid passivation + Kevlar stripping + HE Frag combo)");
+            TestStage11AcidFragEmergence();
+
+            Console.WriteLine("[25] Stage 11 Thermal-Optical emergence (Laser vs Hydrogel reflection vs Flame ignition + MudWater extinguish)");
+            TestStage11LaserFlameWaterEmergence();
+
+            Console.WriteLine("[26] Stage 11 Tornado vortex wind lift, CoG tip-over, heavy-tank stability & fall impact");
+            TestStage11TornadoVortexEmergence();
+
+            Console.WriteLine("[27] Stage 11 Thermal overheat -> sand bog -> Logistics winch/repair rescue & strict conservation");
+            TestStage11LogisticsRescueAndConservation();
+
+            Console.WriteLine("[28] Stage 11 Kinetic 9mm-vs-HeavyRHA zero-damage boundary & deferred AmmoCookOff spatial shock");
+            TestStage11ArmorBoundaryAndDeferredCookOff();
+
+            Console.WriteLine("[29] Stage 11 PhysicsWorld determinism parity & Deflate dehydration/rehydration exactness");
+            TestStage11DeterminismAndSaveLoadParity();
+
+            Console.WriteLine("[30] Stage 11 Headless 200-unit mixed material physics throughput benchmark (<5ms/tick)");
+            TestStage11ScaleBenchmark200Units();
         }
 
         private static void TestFix32Math()
@@ -2086,6 +2131,182 @@ namespace Dwd.SimCore.Tests
             ulong hLoad = sLoaded.ComputeCampaignHash();
             Assert(hLive == hLoad && sLive.Sectors[0].LiveWorld.LastStateHash == sLoaded.Sectors[0].LiveWorld.LastStateHash,
                 $"22B +400 ticks (with switch & convoy delivery) bit-exact campaign parity (hash=0x{hLoad:X16}, S0=0x{sLoaded.Sectors[0].LiveWorld.LastStateHash:X16}, S1_OOS_steps={sLoaded.Sectors[1].OosStepsRun})");
+        }
+
+        private static void TestStage11TerramechanicsAndModularSwap()
+        {
+            var pw = PhysicsScenarioFactory.CreateScenario(PhysicsScenarioId.SandBogAndModularSwap);
+            // Unit 0: Light Jeep, Unit 1: Wide-Track Tank, Unit 2: Stock Wheeled IFV, Unit 3: IFV + HeavySiegeTurret
+            int pBase = pw.Units[2].Profile.GroundPressureKpa;
+            int pMod = pw.Units[3].Profile.GroundPressureKpa;
+            Assert(pMod > pBase * 2, $"23A Turret swap raises ground pressure without special-case code (base={pBase}kPa, heavyTurret={pMod}kPa)");
+
+            for (int t = 0; t < 360; t++) pw.Step();
+
+            Assert(pw.Units[0].MotionMode == MotionMode.Bogged,
+                $"23B Light wheeled jeep bogged in SoftSand (pos={pw.Units[0].Pos.X}, sink={pw.Units[0].SinkDepthMm}mm, cause={pw.Units[0].LastCausalReason})");
+            Assert(pw.Units[1].Pos.X > Fix32.FromInt(55) && pw.Units[1].MotionMode != MotionMode.Bogged,
+                $"23C Wide-track heavy tank crossed SoftSand cleanly (pos={pw.Units[1].Pos.X}, mode={pw.Units[1].MotionMode})");
+            Assert(pw.Units[2].Pos.X > Fix32.FromInt(55) && pw.Units[2].MotionMode != MotionMode.Bogged,
+                $"23D Stock wheeled IFV (light gun) crossed SoftSand cleanly (pos={pw.Units[2].Pos.X})");
+            Assert(pw.Units[3].MotionMode == MotionMode.Bogged && pw.Units[3].Pos.X < Fix32.FromInt(44),
+                $"23E Same IFV chassis with swapped HeavySiegeTurret bogged in SoftSand (pos={pw.Units[3].Pos.X}, sink={pw.Units[3].SinkDepthMm}mm)");
+        }
+
+        private static void TestStage11AcidFragEmergence()
+        {
+            var pw = PhysicsScenarioFactory.CreateScenario(PhysicsScenarioId.AcidPlusFragCombo);
+            for (int t = 0; t < 260; t++) pw.Step();
+
+            // 0 = TargetA (HE only), 2 = TargetB (Acid only), 4 = TargetC (Acid + HE combo)
+            ref readonly var tA = ref pw.Units[0];
+            ref readonly var tB = ref pw.Units[2];
+            ref readonly var tC = ref pw.Units[4];
+
+            Assert(tA.Alive != 0 && tA.Layer1.IsIntact && tA.CrewHp >= 900,
+                $"24A TargetA survived HE Frag via Kevlar spall-stop (crew={tA.CrewHp}, kevlar={tA.Layer1.IntegrityPermille}‰)");
+            Assert(tB.Alive != 0 && !tB.Layer1.IsIntact && tB.Layer2.Passivated != 0 && tB.Layer2.IntegrityPermille >= 650,
+                $"24B TargetB Kevlar dissolved by acid, Al7075 passivated & preserved hull (passivated={tB.Layer2.Passivated}, Al7075={tB.Layer2.IntegrityPermille}‰)");
+            Assert(tC.Alive == 0 || tC.CrewHp < 200,
+                $"24C TargetC Acid+Frag emerged catastrophic kill after Kevlar stripped (alive={tC.Alive}, crew={tC.CrewHp})");
+        }
+
+        private static void TestStage11LaserFlameWaterEmergence()
+        {
+            var pw = PhysicsScenarioFactory.CreateScenario(PhysicsScenarioId.LaserVsFlameAndJellyAlien);
+            for (int t = 0; t < 200; t++) pw.Step();
+
+            // 0 = Jelly vs Laser, 2 = Jelly vs Flame, 4 = Burning Escape Vehicle -> MudWater, 5 = Steel vs Laser
+            ref readonly var jLaser = ref pw.Units[0];
+            ref readonly var jFlame = ref pw.Units[2];
+            ref readonly var runner = ref pw.Units[4];
+            ref readonly var steel = ref pw.Units[5];
+
+            Assert(jLaser.Alive != 0 && jLaser.BurningFuelMilli == 0 && jLaser.Layer0.TempDeciC < 900,
+                $"25A HydrogelAlien reflected 94% of laser heat & survived (temp={jLaser.Layer0.TempDeciC / 10.0:0.0}C)");
+            Assert(jFlame.Alive == 0,
+                $"25B Flamethrower ignited/killed HydrogelAlien cleanly (alive={jFlame.Alive}, crew={jFlame.CrewHp}, burn={jFlame.BurningFuelMilli}mL)");
+            Assert(runner.CurrentSurface == SurfaceType.MudWater && runner.BurningFuelMilli == 0 && runner.CoreTempDeciC < 500,
+                $"25C Burning vehicle drove into MudWater and auto-extinguished (surf={runner.CurrentSurface}, burn={runner.BurningFuelMilli}, temp={runner.CoreTempDeciC / 10.0:0.0}C)");
+            Assert(steel.Layer2.TempDeciC > jLaser.Layer0.TempDeciC + 500,
+                $"25D RolledSteel absorbed laser strongly vs HydrogelAlien (steelTemp={steel.Layer2.TempDeciC / 10.0:0.0}C > jelly={jLaser.Layer0.TempDeciC / 10.0:0.0}C)");
+        }
+
+        private static void TestStage11TornadoVortexEmergence()
+        {
+            var pw = PhysicsScenarioFactory.CreateScenario(PhysicsScenarioId.TornadoVortexEmergence);
+            bool jeepSawAirborne = false;
+            Fix32 maxAlt = Fix32.Zero;
+            for (int t = 0; t < 220; t++)
+            {
+                pw.Step();
+                if (pw.Units[0].MotionMode == MotionMode.Airborne) jeepSawAirborne = true;
+                if (pw.Units[0].Altitude > maxAlt) maxAlt = pw.Units[0].Altitude;
+            }
+
+            Assert(jeepSawAirborne && maxAlt > Fix32.FromInt(4),
+                $"26A Light Jeep lifted airborne by Tornado vortex (maxAlt={maxAlt}m, finalMode={pw.Units[0].MotionMode})");
+            Assert(pw.Units[1].MotionMode == MotionMode.Tipped && pw.Units[1].RollDegTenths >= 600,
+                $"26B Top-heavy HeavySiegeTurret IFV tipped over instead of flying (mode={pw.Units[1].MotionMode}, roll={pw.Units[1].RollDegTenths / 10.0:0.0}deg)");
+            Assert(pw.Units[2].MotionMode == MotionMode.Grounded && pw.Units[2].RollDegTenths == 0,
+                $"26C Heavy 48t MBT stayed planted inside Tornado (mode={pw.Units[2].MotionMode}, roll={pw.Units[2].RollDegTenths})");
+        }
+
+        private static void TestStage11LogisticsRescueAndConservation()
+        {
+            var pw = PhysicsScenarioFactory.CreateScenario(PhysicsScenarioId.ThermalToBogAndLogisticsRescue);
+            Assert(pw.Units[0].MotionMode == MotionMode.Bogged || pw.Units[0].SinkDepthMm > 100,
+                $"27A Damaged overheated victim starts bogged in SoftSand (sink={pw.Units[0].SinkDepthMm}mm)");
+
+            for (int t = 0; t < 360; t++) pw.Step();
+
+            ref readonly var victim = ref pw.Units[0];
+            ref readonly var truck = ref pw.Units[1];
+            Assert(victim.BurningFuelMilli == 0 && victim.SinkDepthMm == 0 && victim.MotionMode == MotionMode.Grounded && victim.Pos.X > Fix32.FromInt(50),
+                $"27B Logistics truck extinguished, winched, repaired & restored mobility (pos={victim.Pos.X}, engineHp={victim.EngineHp}, mobHp={victim.MobilityHp})");
+
+            long remFuel = 0, remAmmo = 0, remParts = 0, remCoolant = 0;
+            for (int i = 0; i < pw.UnitCount; i++)
+            {
+                remFuel += pw.Units[i].FuelMilli;
+                remAmmo += pw.Units[i].Ammo;
+                remParts += pw.Units[i].RepairParts;
+                remCoolant += pw.Units[i].CoolantMilli;
+            }
+            Assert(remFuel + pw.TotalFuelBurnedMilli == pw.InitialTotalFuelMilli &&
+                   remAmmo + pw.TotalAmmoFired == pw.InitialTotalAmmo &&
+                   remParts + pw.TotalRepairPartsUsed == pw.InitialTotalRepairParts &&
+                   remCoolant + pw.TotalCoolantUsedMilli == pw.InitialTotalCoolantMilli &&
+                   pw.TotalRepairPartsUsed > 0 && pw.TotalCoolantUsedMilli > 0,
+                $"27C Strict global conservation of Fuel/Ammo/RepairParts({pw.TotalRepairPartsUsed})/Coolant({pw.TotalCoolantUsedMilli}mL)");
+        }
+
+        private static void TestStage11ArmorBoundaryAndDeferredCookOff()
+        {
+            var pw = PhysicsScenarioFactory.CreateScenario(PhysicsScenarioId.ArmorBoundaryAndCookOff);
+            for (int t = 0; t < 160; t++) pw.Step();
+
+            ref readonly var heavyRha = ref pw.Units[0];
+            ref readonly var cookVictim = ref pw.Units[2];
+            ref readonly var observer = ref pw.Units[3];
+
+            Assert(heavyRha.EngineHp == 1000 && heavyRha.CrewHp == 1000 && heavyRha.MobilityHp == 1000 && heavyRha.TurretHp == 1000,
+                $"28A 9mm rifle deals strictly ZERO internal damage to 85mm RolledSteel MBT after 160 ticks");
+            Assert(cookVictim.Ammo == 0 && cookVictim.AmmoRackHp == 0 && cookVictim.Alive == 0,
+                $"28B Sustained laser overheat caused AmmoRack CookOff (>240C)");
+            Assert(pw.DeferredEventsProcessedTotal >= 2 && observer.MoralePermille < 900,
+                $"28C Deferred spatial event queue delivered CookOff & MoraleShock cleanly without recursion (events={pw.DeferredEventsProcessedTotal}, observerMorale={observer.MoralePermille / 10}%)");
+        }
+
+        private static void TestStage11DeterminismAndSaveLoadParity()
+        {
+            var pwA = PhysicsScenarioFactory.CreateScenario(PhysicsScenarioId.TornadoVortexEmergence, 0x777u);
+            var pwB = PhysicsScenarioFactory.CreateScenario(PhysicsScenarioId.TornadoVortexEmergence, 0x777u);
+            for (int t = 0; t < 100; t++)
+            {
+                pwA.Step();
+                pwB.Step();
+            }
+            Assert(pwA.LastStateHash == pwB.LastStateHash, $"29A 100-tick Tornado deterministic replay exact parity (0x{pwA.LastStateHash:X16})");
+
+            byte[] saved = pwA.SaveStateBytes();
+            var pwLoaded = PhysicsWorld.LoadStateBytes(saved);
+            Assert(pwLoaded.LastStateHash == pwA.LastStateHash, $"29B Dehydrate/Rehydrate immediate hash parity ({saved.Length}B)");
+
+            for (int t = 0; t < 120; t++)
+            {
+                pwA.Step();
+                pwLoaded.Step();
+            }
+            Assert(pwA.LastStateHash == pwLoaded.LastStateHash,
+                $"29C Post-reload +120 ticks bit-exact parity (0x{pwLoaded.LastStateHash:X16})");
+        }
+
+        private static void TestStage11ScaleBenchmark200Units()
+        {
+            var tf = PhysicsScenarioFactory.CreateDefaultArenaTerrain(PhysicsScenarioId.FreeModularSandbox);
+            var pw = new PhysicsWorld(tf, 0xBEEF11u);
+            for (int i = 0; i < 200; i++)
+            {
+                Team tm = (i % 2 == 0) ? Team.Blue : Team.Red;
+                int gx = tm == Team.Blue ? -35 + (i % 10) * 5 : 40 + (i % 10) * 5;
+                int gz = -45 + (i / 10) * 5;
+                var wp = (i % 5 == 0) ? TurretWeaponModuleId.HighEnergyLaser
+                       : ((i % 5 == 1) ? TurretWeaponModuleId.AcidMortar
+                       : ((i % 5 == 2) ? TurretWeaponModuleId.HeFragmentation
+                       : ((i % 5 == 3) ? TurretWeaponModuleId.LogisticsCrane : TurretWeaponModuleId.ApdsCannon)));
+                var ch = wp == TurretWeaponModuleId.LogisticsCrane ? ChassisModuleId.UtilityTruckHull : ChassisModuleId.MediumHull;
+                var arm = (i % 3 == 0) ? ArmorPresetId.JellyAlien : ((i % 3 == 1) ? ArmorPresetId.CompositeIFV : ArmorPresetId.CeramicMBT);
+                int uid = pw.SpawnUnit(tm, $"U{i}", VehicleBlueprint.CreatePreset(ch, MobilityModuleId.HeavyWheels, EngineModuleId.TurboDiesel, wp, arm), FixVec2.FromInts(gx, gz), Fix32.Zero);
+                if (i >= 2) pw.SetTargetUnit(uid, tm == Team.Blue ? 1 : 0);
+                pw.SetMoveGoal(uid, FixVec2.FromInts(25, gz));
+            }
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int t = 0; t < 100; t++) pw.Step();
+            sw.Stop();
+            double avgMs = sw.Elapsed.TotalMilliseconds / 100.0;
+            Assert(avgMs < 5.0, $"30A 200-unit active multi-channel PhysicsWorld throughput avg={avgMs:0.000}ms/tick (< 5.0ms budget, hash=0x{pw.LastStateHash:X16})");
         }
     }
 }

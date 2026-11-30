@@ -94,6 +94,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public bool IsLlmDirectorActive => LlmController != null && LlmController.IsActive;
     public bool IsLlmArenaActive => LlmController != null && LlmController.IsArenaActive;
     public bool IsLlmTextInputFocused => LlmController != null && LlmController.IsTextInputFocused;
+    public Stage11PhysicsLabController PhysicsLabController { get; set; }
+    public bool IsPhysicsLabActive => PhysicsLabController != null && PhysicsLabController.IsActive;
     int lastAutoBattleIssueTick = -100;
     byte[] cachedGridBytes;
     string cachedTapeJson;
@@ -105,6 +107,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     Rect GetLanButtonRect() => new Rect(Screen.width - 252f, 78f, 240f, 28f);
     Rect GetMultiMapButtonRect() => new Rect(Screen.width - 252f, 110f, 240f, 28f);
     Rect GetLlmButtonRect() => new Rect(Screen.width - 252f, 142f, 240f, 28f);
+    Rect GetPhysLabButtonRect() => new Rect(Screen.width - 252f, 174f, 240f, 28f);
 
     float simAccumulator;
     const float FixedSimDt = 0.05f; // 20 Hz
@@ -183,6 +186,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         MultiMapController.bootstrap = this;
         LlmController = GetComponent<Stage10BLlmController>() ?? gameObject.AddComponent<Stage10BLlmController>();
         LlmController.bootstrap = this;
+        PhysicsLabController = GetComponent<Stage11PhysicsLabController>() ?? gameObject.AddComponent<Stage11PhysicsLabController>();
+        PhysicsLabController.bootstrap = this;
         IsAutomatedMode = HasAutomatedArgs();
         if (!IsAutomatedMode && !Application.isBatchMode)
         {
@@ -217,7 +222,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 string.Equals(args[i], "--bench10a-multimap", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--test10a-save-exit", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--test10a-reload-check", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(args[i], "--bench10b-llm", StringComparison.OrdinalIgnoreCase))
+                string.Equals(args[i], "--bench10b-llm", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench11-physics", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -239,13 +245,22 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             cameraController.cam.enabled = true;
         }
 
-        if (IsAutomatedMode || HasLanCliArgs() || HasMultiMapCliArgs() || HasLlmCliArgs())
+        if (IsAutomatedMode || HasLanCliArgs() || HasMultiMapCliArgs() || HasLlmCliArgs() || HasPhysicsLabCliArgs())
         {
-            // BenchmarkRunner, Stage9DLockstepController, Stage10AMultiMapController, or Stage10BLlmController drives initialization
+            // BenchmarkRunner, Stage9DLockstepController, Stage10AMultiMapController, Stage10BLlmController, or Stage11PhysicsLabController drives initialization
             return;
         }
 
         InitializeMatchFromStreamingAssets();
+    }
+
+    static bool HasPhysicsLabCliArgs()
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length; i++)
+            if (string.Equals(args[i], "--physlab", StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
     }
 
     static bool HasLlmCliArgs()
@@ -521,6 +536,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 || (IsLlmDirectorActive && LlmController.IsPointerOverGui(guiPt));
         if (IsLlmArenaActive)
             return LlmController.IsPointerOverGui(guiPt);
+        if (IsPhysicsLabActive)
+            return PhysicsLabController.IsPointerOverGui(guiPt);
         if (debugOverlay != null && !debugOverlay.showHud) return false;
         return GetLightsButtonRect().Contains(guiPt)
             || GetResetButtonRect().Contains(guiPt)
@@ -529,6 +546,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             || GetLanButtonRect().Contains(guiPt)
             || GetMultiMapButtonRect().Contains(guiPt)
             || GetLlmButtonRect().Contains(guiPt)
+            || GetPhysLabButtonRect().Contains(guiPt)
             || (IsLlmDirectorActive && LlmController.IsPointerOverGui(guiPt))
             || (LockstepController != null && LockstepController.IsPointerOverLanGui(guiPt));
     }
@@ -1246,7 +1264,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             }
         }
         if (!IsInitialized || IsAutomatedMode || World == null) return;
-        if (IsLockstepActive || IsMultiMapActive || IsLlmArenaActive) return;
+        if (IsLockstepActive || IsMultiMapActive || IsLlmArenaActive || IsPhysicsLabActive) return;
         if (AutoBattleEnabled && World.CurrentTick - lastAutoBattleIssueTick >= 20)
         {
             IssueAutoBattleForTeam(Team.Blue);
@@ -1869,6 +1887,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     void OnGUI()
     {
         if (!IsInitialized || World == null) return;
+        if (IsPhysicsLabActive) return;
         if (Stage8Capture.IsCapturing) return;
 
         if (whiteTex == null)
@@ -2005,7 +2024,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                     MultiMapController.EnterInteractiveMode();
             }
 
-            if (!IsLockstepActive && !IsMultiMapActive && LlmController != null)
+            if (!IsLockstepActive && !IsMultiMapActive && !IsPhysicsLabActive && LlmController != null)
             {
                 Rect llmRect = GetLlmButtonRect();
                 GUI.color = IsLlmDirectorActive ? new Color(0.16f, 0.42f, 0.34f, 0.94f) : new Color(0.22f, 0.24f, 0.38f, 0.94f);
@@ -2013,6 +2032,16 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 GUI.color = Color.white;
                 if (GUI.Button(llmRect, "10B 本地模型战术测试 [F8]"))
                     LlmController.ToggleActive();
+            }
+
+            if (!IsLockstepActive && !IsMultiMapActive && !IsLlmArenaActive && PhysicsLabController != null)
+            {
+                Rect phRect = GetPhysLabButtonRect();
+                GUI.color = new Color(0.32f, 0.24f, 0.14f, 0.94f);
+                GUI.DrawTexture(phRect, whiteTex);
+                GUI.color = Color.white;
+                if (GUI.Button(phRect, "11 RTS物理规则实验室 [F6]"))
+                    PhysicsLabController.ToggleActive();
             }
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.68f);

@@ -91,6 +91,13 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                 ctrl10b.StartBenchFromArgs(args);
                 return;
             }
+            if (string.Equals(args[i], "--bench11-physics", StringComparison.OrdinalIgnoreCase))
+            {
+                var ctrl11 = GetComponent<Stage11PhysicsLabController>() ?? gameObject.AddComponent<Stage11PhysicsLabController>();
+                ctrl11.bootstrap = bootstrap;
+                ctrl11.StartBenchFromArgs(args);
+                return;
+            }
         }
     }
 

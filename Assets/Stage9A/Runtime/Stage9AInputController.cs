@@ -40,7 +40,15 @@ public class Stage9AInputController : MonoBehaviour
 
     void Update()
     {
-        if (bootstrap == null || !bootstrap.IsInitialized || bootstrap.IsAutomatedMode) return;
+        if (bootstrap == null || bootstrap.IsAutomatedMode) return;
+        var kbCheck = Keyboard.current;
+        if (bootstrap.IsPhysicsLabActive) return;
+        if (kbCheck != null && kbCheck.f6Key.wasPressedThisFrame && bootstrap.PhysicsLabController != null && !bootstrap.IsLockstepActive && !bootstrap.IsMultiMapActive && !bootstrap.IsLlmArenaActive)
+        {
+            bootstrap.PhysicsLabController.ToggleActive();
+            return;
+        }
+        if (!bootstrap.IsInitialized) return;
         var mouse = Mouse.current;
         var kb = Keyboard.current;
         if (mouse == null || cameraController == null || cameraController.cam == null) return;
