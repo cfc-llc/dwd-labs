@@ -37,10 +37,11 @@ public class Stage12OceanLabController : MonoBehaviour
     GameObject oceanGo;
     Mesh terrainMesh;
     Mesh oceanMesh;
+    Mesh foamCloudMesh;
     Material terrainMat;
     Material oceanMat;
     Material matBlue, matRed, matTruck, matOlive, matDark, matDeck, matConcrete;
-    Material matVortexFunnel, matVortexSpray, matMonsterScale, matMonsterBelly, matMonsterEye;
+    Material matVortexFunnel, matVortexSpray, matMonsterScale, matMonsterBelly, matMonsterEye, matBreakingWave, matFoamCloud;
     Material fxTracerMat, fxSplashMat, fxWarnMat;
 
     readonly OceanWaveUniformData[] waveUniforms = new OceanWaveUniformData[4];
@@ -54,11 +55,30 @@ public class Stage12OceanLabController : MonoBehaviour
     Transform waterspoutSpinTr;
     Transform seaMonsterRootTr;
     readonly List<Transform> monsterSegs = new List<Transform>();
+
+    sealed class BreakingWaveVisual
+    {
+        public GameObject Root;
+        public Mesh FrontMesh;
+        public Mesh BackMesh;
+        public Material WaveMat;
+        public Vector3[] FrontVerts;
+        public Vector2[] FrontUv0;
+        public Vector2[] FrontUv1;
+        public Vector3[] BackVerts;
+        public Vector2[] BackUv0;
+        public Vector2[] BackUv1;
+        public readonly List<Transform> LipFoamPuffs = new List<Transform>();
+        public readonly List<Transform> SprayCurtains = new List<Transform>();
+    }
+    readonly BreakingWaveVisual[] breakerVisuals = new BreakingWaveVisual[2];
+
     Vector3[] oceanBaseVerts;
     int oceanMeshNx = 42;
     int oceanMeshNz = 28;
     byte lastBuiltDamBreached = 255;
     bool sandboxFarView;
+    bool lowAngleWaveCam;
 
     struct ActiveFx
     {
@@ -96,7 +116,7 @@ public class Stage12OceanLabController : MonoBehaviour
         float sh = Screen.height / s;
         if (p.y <= 48f) return true;
         if (p.x >= sw - InspectorWidthLogical - 14f && p.y <= 52f + Mathf.Min(sh - 92f, 470f)) return true;
-        if (CurrentScenario == OceanScenarioId.FreeOceanSandbox && p.x <= 340f && p.y <= 450f) return true;
+        if (CurrentScenario == OceanScenarioId.FreeOceanSandbox && p.x <= 340f && p.y <= 490f) return true;
         if (p.y >= sh - 34f) return true;
         return false;
     }
@@ -146,6 +166,7 @@ public class Stage12OceanLabController : MonoBehaviour
         CurrentScenario = scenario;
         World = OceanScenarioFactory.CreateScenario(scenario);
         isPaused = false;
+        lowAngleWaveCam = false;
         simAccum = 0f;
         accumStepMs = 0.0;
         stepSamples = 0;
@@ -165,13 +186,17 @@ public class Stage12OceanLabController : MonoBehaviour
     void SyncAtmosphereState()
     {
         if (bootstrap?.stage8Controller == null || World == null) return;
-        string targetState = World.Terrain.CurrentSeaState == SeaState.Typhoon12 ? "rain" : "noon";
-        bootstrap.stage8Controller.SetState(targetState);
+        // Bright sunlit lighting makes translucent turquoise SSS & angular Low-Poly wave facets pop sharply
+        bootstrap.stage8Controller.SetState("noon");
+        RenderSettings.fogColor = new Color(0.54f, 0.68f, 0.80f, 1f);
+        RenderSettings.fogStartDistance = 120f;
+        RenderSettings.fogEndDistance = 420f;
     }
 
     void FocusScenarioCamera(OceanScenarioId s)
     {
         if (bootstrap?.cameraController == null) return;
+        if (lowAngleWaveCam && TryApplyLowAngleBarrelCamera()) return;
         Vector3 look;
         float dist;
         float yaw;
@@ -212,6 +237,11 @@ public class Stage12OceanLabController : MonoBehaviour
         {
             if (kb.f10Key.wasPressedThisFrame) { ExitOceanLab(); return; }
             if (kb.pKey.wasPressedThisFrame) isPaused = !isPaused;
+            if (kb.vKey.wasPressedThisFrame)
+            {
+                lowAngleWaveCam = !lowAngleWaveCam;
+                if (!lowAngleWaveCam) FocusScenarioCamera(CurrentScenario);
+            }
             if (kb.rKey.wasPressedThisFrame) { LoadScenario(CurrentScenario); return; }
             if (kb.digit1Key.wasPressedThisFrame) { LoadScenario(OceanScenarioId.TyphoonWaveSeakeeping); return; }
             if (kb.digit2Key.wasPressedThisFrame) { LoadScenario(OceanScenarioId.AmphibiousBeachAssault); return; }
@@ -264,9 +294,11 @@ public class Stage12OceanLabController : MonoBehaviour
         Shader unlit = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
         Shader oceanSh = Resources.Load<Shader>("Stage12_LowPolyOcean") ?? Shader.Find("Stage12/LowPolyOcean");
         Shader terrainSh = Resources.Load<Shader>("Stage12_CoastalTerrain") ?? Shader.Find("Stage12/CoastalTerrain");
+        Shader breakerSh = Resources.Load<Shader>("Stage12_BreakingWave") ?? Shader.Find("Stage12/BreakingWave");
 
         terrainMat = new Material(terrainSh != null ? terrainSh : lit);
         oceanMat = new Material(oceanSh != null ? oceanSh : unlit);
+        matBreakingWave = new Material(breakerSh != null ? breakerSh : unlit);
 
         matBlue = new Material(lit) { color = new Color(0.22f, 0.56f, 0.86f, 1f) };
         matRed = new Material(lit) { color = new Color(0.84f, 0.28f, 0.24f, 1f) };
@@ -277,6 +309,10 @@ public class Stage12OceanLabController : MonoBehaviour
         matConcrete = new Material(lit) { color = new Color(0.58f, 0.56f, 0.52f, 1f) };
         matVortexFunnel = new Material(lit) { color = new Color(0.26f, 0.36f, 0.46f, 1f) };
         matVortexSpray = new Material(lit) { color = new Color(0.84f, 0.94f, 1.00f, 1f) };
+        matFoamCloud = new Material(lit) { color = new Color(0.97f, 0.99f, 1.00f, 1f) };
+        matFoamCloud.SetFloat("_Smoothness", 0.12f);
+        matFoamCloud.EnableKeyword("_EMISSION");
+        matFoamCloud.SetColor("_EmissionColor", new Color(0.48f, 0.57f, 0.66f, 1f));
         matMonsterScale = new Material(lit) { color = new Color(0.08f, 0.24f, 0.26f, 1f) };
         matMonsterBelly = new Material(lit) { color = new Color(0.20f, 0.42f, 0.40f, 1f) };
         matMonsterEye = new Material(unlit) { color = new Color(0.22f, 0.96f, 1.00f, 1f) };
@@ -301,8 +337,19 @@ public class Stage12OceanLabController : MonoBehaviour
         seaMonsterRootTr = null;
         damCenterWallTr = null;
         oceanBaseVerts = null;
+        for (int b = 0; b < 2; b++)
+        {
+            if (breakerVisuals[b] != null)
+            {
+                if (breakerVisuals[b].FrontMesh != null) Destroy(breakerVisuals[b].FrontMesh);
+                if (breakerVisuals[b].BackMesh != null) Destroy(breakerVisuals[b].BackMesh);
+                if (breakerVisuals[b].WaveMat != null) Destroy(breakerVisuals[b].WaveMat);
+                breakerVisuals[b] = null;
+            }
+        }
         if (terrainMesh != null) { Destroy(terrainMesh); terrainMesh = null; }
         if (oceanMesh != null) { Destroy(oceanMesh); oceanMesh = null; }
+        if (foamCloudMesh != null) { Destroy(foamCloudMesh); foamCloudMesh = null; }
         if (labRoot != null) { Destroy(labRoot); labRoot = null; }
     }
 
@@ -319,6 +366,7 @@ public class Stage12OceanLabController : MonoBehaviour
         BuildDynamicBridgesAndDam();
         BuildWaterspoutVisual();
         BuildSeaMonsterVisual();
+        BuildBreakingWaveVisuals();
 
         while (unitTransforms.Count < World.UnitCount)
             unitTransforms.Add(SpawnUnitVisual(unitTransforms.Count));
@@ -746,6 +794,339 @@ public class Stage12OceanLabController : MonoBehaviour
         root.gameObject.SetActive(World.Terrain.SeaMonster.Active != 0);
     }
 
+    const int BreakerWSegs = 28;
+    const int BreakerFSegs = 14;
+    const int BreakerBSegs = 7;
+
+    static Mesh CreateLowPolyFoamCloudMesh()
+    {
+        float phi = (1f + Mathf.Sqrt(5f)) * 0.5f;
+        var baseV = new List<Vector3>
+        {
+            new Vector3(-1f, phi, 0f).normalized, new Vector3(1f, phi, 0f).normalized,
+            new Vector3(-1f, -phi, 0f).normalized, new Vector3(1f, -phi, 0f).normalized,
+            new Vector3(0f, -1f, phi).normalized, new Vector3(0f, 1f, phi).normalized,
+            new Vector3(0f, -1f, -phi).normalized, new Vector3(0f, 1f, -phi).normalized,
+            new Vector3(phi, 0f, -1f).normalized, new Vector3(phi, 0f, 1f).normalized,
+            new Vector3(-phi, 0f, -1f).normalized, new Vector3(-phi, 0f, 1f).normalized
+        };
+        int[] baseT =
+        {
+            0,11,5, 0,5,1, 0,1,7, 0,7,10, 0,10,11,
+            1,5,9, 5,11,4, 11,10,2, 10,7,6, 7,1,8,
+            3,9,4, 3,4,2, 3,2,6, 3,6,8, 3,8,9,
+            4,9,5, 2,4,11, 6,2,10, 8,6,7, 9,8,1
+        };
+        var midCache = new Dictionary<long, int>();
+        int GetMid(int a, int b)
+        {
+            long key = a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
+            if (midCache.TryGetValue(key, out int idx)) return idx;
+            Vector3 m = ((baseV[a] + baseV[b]) * 0.5f).normalized;
+            idx = baseV.Count;
+            baseV.Add(m);
+            midCache[key] = idx;
+            return idx;
+        }
+        var tris = new List<int>(baseT.Length * 4);
+        for (int i = 0; i < baseT.Length; i += 3)
+        {
+            int a = baseT[i], b = baseT[i + 1], c = baseT[i + 2];
+            int ab = GetMid(a, b), bc = GetMid(b, c), ca = GetMid(c, a);
+            tris.Add(a); tris.Add(ab); tris.Add(ca);
+            tris.Add(b); tris.Add(bc); tris.Add(ab);
+            tris.Add(c); tris.Add(ca); tris.Add(bc);
+            tris.Add(ab); tris.Add(bc); tris.Add(ca);
+        }
+        for (int i = 0; i < baseV.Count; i++)
+        {
+            Vector3 v = baseV[i];
+            float j = 0.86f + 0.28f * (0.5f + 0.5f * Mathf.Sin(v.x * 7.3f + v.y * 11.7f + v.z * 5.9f));
+            baseV[i] = v * j;
+        }
+        var flatV = new Vector3[tris.Count];
+        var flatN = new Vector3[tris.Count];
+        var flatT = new int[tris.Count];
+        for (int i = 0; i < tris.Count; i += 3)
+        {
+            Vector3 va = baseV[tris[i]], vb = baseV[tris[i + 1]], vc = baseV[tris[i + 2]];
+            Vector3 n = Vector3.Cross(vb - va, vc - va).normalized;
+            flatV[i] = va; flatV[i + 1] = vb; flatV[i + 2] = vc;
+            flatN[i] = n; flatN[i + 1] = n; flatN[i + 2] = n;
+            flatT[i] = i; flatT[i + 1] = i + 1; flatT[i + 2] = i + 2;
+        }
+        var msh = new Mesh { name = "Stage12_LowPolyFoamCloud" };
+        msh.vertices = flatV;
+        msh.normals = flatN;
+        msh.triangles = flatT;
+        msh.RecalculateBounds();
+        return msh;
+    }
+
+    GameObject SpawnFoamCloudNode(string nm, Transform parent)
+    {
+        var g = new GameObject(nm);
+        g.transform.SetParent(parent, false);
+        g.AddComponent<MeshFilter>().sharedMesh = foamCloudMesh;
+        g.AddComponent<MeshRenderer>().sharedMaterial = matFoamCloud;
+        return g;
+    }
+
+    void BuildBreakingWaveVisuals()
+    {
+        if (foamCloudMesh == null) foamCloudMesh = CreateLowPolyFoamCloudMesh();
+        for (int b = 0; b < 2; b++)
+        {
+            var bw = new BreakingWaveVisual();
+            bw.Root = new GameObject($"Stage12_BreakingWave_{b}");
+            bw.Root.transform.SetParent(labRoot.transform, false);
+            bw.WaveMat = new Material(matBreakingWave);
+
+            int fTriCount = BreakerWSegs * BreakerFSegs * 2;
+            int fVCount = fTriCount * 3;
+            bw.FrontVerts = new Vector3[fVCount];
+            bw.FrontUv0 = new Vector2[fVCount];
+            bw.FrontUv1 = new Vector2[fVCount];
+            var fTris = new int[fVCount];
+            for (int i = 0; i < fVCount; i++) fTris[i] = i;
+            bw.FrontMesh = new Mesh { name = $"BreakingWaveFront_{b}", indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
+            bw.FrontMesh.MarkDynamic();
+            bw.FrontMesh.vertices = bw.FrontVerts;
+            bw.FrontMesh.triangles = fTris;
+            bw.FrontMesh.bounds = new Bounds(Vector3.zero, new Vector3(120f, 50f, 120f));
+            var fGo = new GameObject("FrontBarrel");
+            fGo.transform.SetParent(bw.Root.transform, false);
+            fGo.AddComponent<MeshFilter>().sharedMesh = bw.FrontMesh;
+            fGo.AddComponent<MeshRenderer>().sharedMaterial = bw.WaveMat;
+
+            int bTriCount = BreakerWSegs * BreakerBSegs * 2;
+            int bVCount = bTriCount * 3;
+            bw.BackVerts = new Vector3[bVCount];
+            bw.BackUv0 = new Vector2[bVCount];
+            bw.BackUv1 = new Vector2[bVCount];
+            var bTris = new int[bVCount];
+            for (int i = 0; i < bVCount; i++) bTris[i] = i;
+            bw.BackMesh = new Mesh { name = $"BreakingWaveBack_{b}", indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
+            bw.BackMesh.MarkDynamic();
+            bw.BackMesh.vertices = bw.BackVerts;
+            bw.BackMesh.triangles = bTris;
+            bw.BackMesh.bounds = new Bounds(Vector3.zero, new Vector3(120f, 50f, 120f));
+            var bGo = new GameObject("RearSlope");
+            bGo.transform.SetParent(bw.Root.transform, false);
+            bGo.AddComponent<MeshFilter>().sharedMesh = bw.BackMesh;
+            bGo.AddComponent<MeshRenderer>().sharedMaterial = bw.WaveMat;
+
+            // Tightly packed Low-Poly icosphere billowing foam plume along the overhanging curl lip + mist curtain
+            for (int p = 0; p < 48; p++)
+            {
+                var puff = SpawnFoamCloudNode($"LipFoam_{p}", bw.Root.transform);
+                bw.LipFoamPuffs.Add(puff.transform);
+            }
+            for (int c = 0; c < 18; c++)
+            {
+                var cur = SpawnFoamCloudNode($"SprayCurtain_{c}", bw.Root.transform);
+                bw.SprayCurtains.Add(cur.transform);
+            }
+
+            bw.Root.SetActive(false);
+            breakerVisuals[b] = bw;
+        }
+    }
+
+    static void EvalBarrelProfile(float s, float curl, float localH, out float fwd, out float y, out float thickness)
+    {
+        if (s <= 0.55f)
+        {
+            float t0 = s / 0.55f;
+            fwd = Mathf.Lerp(17.5f, -curl * 4.5f, Mathf.Sin(t0 * Mathf.PI * 0.5f));
+            y = Mathf.Lerp(-3.8f, localH * 0.90f, Mathf.Pow(t0, 0.85f));
+            thickness = Mathf.Lerp(1.0f, 0.30f, t0);
+        }
+        else
+        {
+            float t1 = (s - 0.55f) / 0.45f;
+            float ang = t1 * Mathf.PI * 0.94f;
+            float archR = 4.6f + curl * 11.8f;
+            fwd = (-curl * 4.5f) + (1f - Mathf.Cos(ang)) * archR * 0.66f;
+            y = localH * 0.90f + Mathf.Sin(ang) * localH * 0.24f - t1 * t1 * curl * localH * 0.44f;
+            thickness = Mathf.Lerp(0.30f, 0.06f, t1);
+        }
+    }
+
+    void UpdateBreakingWaveVisual(int idx, in BreakingWaveState br, float simT)
+    {
+        var bw = breakerVisuals[idx];
+        if (bw == null) return;
+        if (br.Active == 0 || br.CurrentHeightMm <= 500)
+        {
+            bw.Root.SetActive(false);
+            return;
+        }
+        bw.Root.SetActive(true);
+
+        float widthM = ToF(br.WidthM);
+        float halfW = widthM * 0.5f;
+        float maxH = br.CurrentHeightMm / 1000f;
+        float curl = br.CurlPermille / 1000f;
+        float dx = ToF(br.Dir.X), dz = ToF(br.Dir.Z);
+        float px = ToF(br.Pos.X), pz = ToF(br.Pos.Z);
+        bw.Root.transform.position = new Vector3(WorldOffsetX + px, WorldOffsetY, WorldOffsetZ + pz);
+        bw.Root.transform.rotation = Quaternion.Euler(0f, -Mathf.Atan2(dz, dx) * Mathf.Rad2Deg, 0f);
+        bw.WaveMat.SetFloat("_CurlProgress", curl);
+
+        // Front concave C-barrel mesh (zero allocation update in place)
+        int vi = 0;
+        for (int iz = 0; iz < BreakerWSegs; iz++)
+        {
+            float u0 = -1f + (2f * iz) / BreakerWSegs;
+            float u1 = -1f + (2f * (iz + 1)) / BreakerWSegs;
+            float z0 = u0 * halfW, z1 = u1 * halfW;
+            float hMod0 = Mathf.Pow(Mathf.Max(0f, 1f - u0 * u0), 0.40f) * (0.94f + 0.08f * Mathf.Sin(u0 * 7f + simT * 1.4f));
+            float hMod1 = Mathf.Pow(Mathf.Max(0f, 1f - u1 * u1), 0.40f) * (0.94f + 0.08f * Mathf.Sin(u1 * 7f + simT * 1.4f));
+
+            for (int iseg = 0; iseg < BreakerFSegs; iseg++)
+            {
+                float s0 = (float)iseg / BreakerFSegs;
+                float s1 = (float)(iseg + 1) / BreakerFSegs;
+
+                EvalBarrelProfile(s0, curl, maxH * hMod0, out float fx00, out float fy00, out float th00);
+                EvalBarrelProfile(s1, curl, maxH * hMod0, out float fx01, out float fy01, out float th01);
+                EvalBarrelProfile(s0, curl, maxH * hMod1, out float fx10, out float fy10, out float th10);
+                EvalBarrelProfile(s1, curl, maxH * hMod1, out float fx11, out float fy11, out float th11);
+
+                Vector3 p00 = new Vector3(fx00, fy00, z0);
+                Vector3 p10 = new Vector3(fx10, fy10, z1);
+                Vector3 p01 = new Vector3(fx01, fy01, z0);
+                Vector3 p11 = new Vector3(fx11, fy11, z1);
+
+                Vector2 uv00 = new Vector2(u0, s0), uv10 = new Vector2(u1, s0);
+                Vector2 uv01 = new Vector2(u0, s1), uv11 = new Vector2(u1, s1);
+
+                float jA = HashSigned(iz * 2, iseg, 41) * 0.08f;
+                float jB = HashSigned(iz * 2 + 1, iseg, 41) * 0.08f;
+
+                bw.FrontVerts[vi] = p00; bw.FrontUv0[vi] = uv00; bw.FrontUv1[vi] = new Vector2(jA, th00); vi++;
+                bw.FrontVerts[vi] = p01; bw.FrontUv0[vi] = uv01; bw.FrontUv1[vi] = new Vector2(jA, th01); vi++;
+                bw.FrontVerts[vi] = p11; bw.FrontUv0[vi] = uv11; bw.FrontUv1[vi] = new Vector2(jA, th11); vi++;
+
+                bw.FrontVerts[vi] = p00; bw.FrontUv0[vi] = uv00; bw.FrontUv1[vi] = new Vector2(jB, th00); vi++;
+                bw.FrontVerts[vi] = p11; bw.FrontUv0[vi] = uv11; bw.FrontUv1[vi] = new Vector2(jB, th11); vi++;
+                bw.FrontVerts[vi] = p10; bw.FrontUv0[vi] = uv10; bw.FrontUv1[vi] = new Vector2(jB, th10); vi++;
+            }
+        }
+        bw.FrontMesh.vertices = bw.FrontVerts;
+        bw.FrontMesh.uv = bw.FrontUv0;
+        bw.FrontMesh.uv2 = bw.FrontUv1;
+
+        // Rear back-slope mesh
+        vi = 0;
+        for (int iz = 0; iz < BreakerWSegs; iz++)
+        {
+            float u0 = -1f + (2f * iz) / BreakerWSegs;
+            float u1 = -1f + (2f * (iz + 1)) / BreakerWSegs;
+            float z0 = u0 * halfW, z1 = u1 * halfW;
+            float hMod0 = Mathf.Pow(Mathf.Max(0f, 1f - u0 * u0), 0.40f) * (0.94f + 0.08f * Mathf.Sin(u0 * 7f + simT * 1.4f));
+            float hMod1 = Mathf.Pow(Mathf.Max(0f, 1f - u1 * u1), 0.40f) * (0.94f + 0.08f * Mathf.Sin(u1 * 7f + simT * 1.4f));
+            EvalBarrelProfile(0.72f, curl, maxH * hMod0, out float crestFwd0, out float crestY0, out _);
+            EvalBarrelProfile(0.72f, curl, maxH * hMod1, out float crestFwd1, out float crestY1, out _);
+
+            for (int iseg = 0; iseg < BreakerBSegs; iseg++)
+            {
+                float t0 = (float)iseg / BreakerBSegs;
+                float t1 = (float)(iseg + 1) / BreakerBSegs;
+                float bx00 = Mathf.Lerp(crestFwd0, -26f, t0);
+                float bx01 = Mathf.Lerp(crestFwd0, -26f, t1);
+                float bx10 = Mathf.Lerp(crestFwd1, -26f, t0);
+                float bx11 = Mathf.Lerp(crestFwd1, -26f, t1);
+                float by00 = Mathf.Lerp(crestY0, -3.8f, t0 * t0);
+                float by01 = Mathf.Lerp(crestY0, -3.8f, t1 * t1);
+                float by10 = Mathf.Lerp(crestY1, -3.8f, t0 * t0);
+                float by11 = Mathf.Lerp(crestY1, -3.8f, t1 * t1);
+                float th0 = Mathf.Lerp(0.28f, 1.0f, t0), th1 = Mathf.Lerp(0.28f, 1.0f, t1);
+
+                Vector3 p00 = new Vector3(bx00, by00, z0);
+                Vector3 p10 = new Vector3(bx10, by10, z1);
+                Vector3 p01 = new Vector3(bx01, by01, z0);
+                Vector3 p11 = new Vector3(bx11, by11, z1);
+
+                Vector2 uv00 = new Vector2(u0, 1f - t0), uv10 = new Vector2(u1, 1f - t0);
+                Vector2 uv01 = new Vector2(u0, 1f - t1), uv11 = new Vector2(u1, 1f - t1);
+                float jA = HashSigned(iz * 2, iseg + 20, 77) * 0.08f;
+                float jB = HashSigned(iz * 2 + 1, iseg + 20, 77) * 0.08f;
+
+                bw.BackVerts[vi] = p00; bw.BackUv0[vi] = uv00; bw.BackUv1[vi] = new Vector2(jA, th0); vi++;
+                bw.BackVerts[vi] = p11; bw.BackUv0[vi] = uv11; bw.BackUv1[vi] = new Vector2(jA, th1); vi++;
+                bw.BackVerts[vi] = p01; bw.BackUv0[vi] = uv01; bw.BackUv1[vi] = new Vector2(jA, th1); vi++;
+
+                bw.BackVerts[vi] = p00; bw.BackUv0[vi] = uv00; bw.BackUv1[vi] = new Vector2(jB, th0); vi++;
+                bw.BackVerts[vi] = p10; bw.BackUv0[vi] = uv10; bw.BackUv1[vi] = new Vector2(jB, th0); vi++;
+                bw.BackVerts[vi] = p11; bw.BackUv0[vi] = uv11; bw.BackUv1[vi] = new Vector2(jB, th1); vi++;
+            }
+        }
+        bw.BackMesh.vertices = bw.BackVerts;
+        bw.BackMesh.uv = bw.BackUv0;
+        bw.BackMesh.uv2 = bw.BackUv1;
+
+        // Tightly overlapping billowing white Low-Poly foam plume hugging the curling lip (zero detached pebbles!)
+        float foamScale = Mathf.Clamp01((curl - 0.25f) / 0.65f);
+        for (int p = 0; p < bw.LipFoamPuffs.Count; p++)
+        {
+            float u = -0.88f + (1.76f * p) / Mathf.Max(1, bw.LipFoamPuffs.Count - 1);
+            float hMod = Mathf.Pow(Mathf.Max(0f, 1f - u * u), 0.40f);
+            int tier = p % 3;
+            float sSample = tier == 0 ? 0.84f : (tier == 1 ? 0.91f : 0.97f);
+            EvalBarrelProfile(sSample, curl, maxH * hMod, out float lf, out float ly, out _);
+            float wob = 0.90f + 0.18f * Mathf.Sin(simT * 4.8f + p * 1.3f);
+            float rad = foamScale * (0.75f + hMod * 0.95f) * wob;
+            bw.LipFoamPuffs[p].localPosition = new Vector3(lf - 0.25f + tier * 0.22f, ly + (tier == 0 ? 0.15f : (tier == 1 ? -0.10f : -0.45f)), u * halfW);
+            bw.LipFoamPuffs[p].localScale = new Vector3(rad * 1.15f, rad * 0.85f, rad * 1.55f);
+            bw.LipFoamPuffs[p].localRotation = Quaternion.Euler(p * 29f, simT * 10f + p * 23f, p * 17f);
+        }
+        for (int c = 0; c < bw.SprayCurtains.Count; c++)
+        {
+            float u = -0.82f + (1.64f * c) / Mathf.Max(1, bw.SprayCurtains.Count - 1);
+            float hMod = Mathf.Pow(Mathf.Max(0f, 1f - u * u), 0.40f);
+            EvalBarrelProfile(0.98f, curl, maxH * hMod, out float cf, out float cy, out _);
+            float phase = 0.5f + 0.5f * Mathf.Sin(simT * 5.6f + c * 1.9f);
+            float posY = cy * (0.76f + 0.16f * phase);
+            float posX = cf + 0.35f + phase * 0.45f;
+            float sc = foamScale * (0.55f + hMod * 0.72f);
+            bw.SprayCurtains[c].localPosition = new Vector3(posX, posY, u * halfW);
+            bw.SprayCurtains[c].localScale = new Vector3(sc * 0.95f, sc * (1.20f + 0.35f * phase), sc * 1.55f);
+            bw.SprayCurtains[c].localRotation = Quaternion.Euler(c * 21f, c * 43f, simT * 8f);
+        }
+    }
+
+    bool TryApplyLowAngleBarrelCamera()
+    {
+        if (bootstrap?.cameraController == null || World == null) return false;
+        ref readonly var br = ref (World.Terrain.Breaker0.Active != 0 ? ref World.Terrain.Breaker0 : ref World.Terrain.Breaker1);
+        if (br.Active == 0) return false;
+
+        float dx = ToF(br.Dir.X), dz = ToF(br.Dir.Z);
+        float rx = -dz, rz = dx; // Starboard north perpendicular along wave width
+        float bx = ToF(br.Pos.X), bz = ToF(br.Pos.Z);
+        float h = br.CurrentHeightMm / 1000f;
+
+        // Place camera cleanly ABOVE the local storm wave surface ahead-south of the barrel, staring UP into the hollow arch!
+        float camLocalX = bx + dx * 29f - rx * 20f;
+        float camLocalZ = bz + dz * 29f - rz * 20f;
+        World.Terrain.SampleWaterSurfaceMm(Fix32.FromMilli(Mathf.RoundToInt(camLocalX * 1000f)), Fix32.FromMilli(Mathf.RoundToInt(camLocalZ * 1000f)), World.SimTimeSec, out _, out int waterMm, out _, out _);
+        float waterY = waterMm / 1000f;
+        Vector3 camWorld = new Vector3(
+            WorldOffsetX + camLocalX,
+            WorldOffsetY + Mathf.Max(3.6f, waterY + 2.6f),
+            WorldOffsetZ + camLocalZ);
+        Vector3 lookWorld = new Vector3(
+            WorldOffsetX + bx + dx * 4f + rx * 4f,
+            WorldOffsetY + Mathf.Max(7.5f, h * 0.56f),
+            WorldOffsetZ + bz + dz * 4f + rz * 4f);
+
+        Quaternion rot = Quaternion.LookRotation((lookWorld - camWorld).normalized, Vector3.up);
+        bootstrap.cameraController.ApplySavedPose(camWorld, rot, 60f);
+        return true;
+    }
+
     GameObject MakePrim(string nm, PrimitiveType pt, Transform p, Vector3 lp, Vector3 ls, Material m)
     {
         var g = GameObject.CreatePrimitive(pt);
@@ -965,6 +1346,19 @@ public class Stage12OceanLabController : MonoBehaviour
         oceanMat.SetVector("_TsunamiRing1", sm.Ring1.Active != 0 ? new Vector4(ToF(sm.Ring1.Center.X), ToF(sm.Ring1.Center.Z), ToF(sm.Ring1.RadiusM), ToF(sm.Ring1.AmpM)) : Vector4.zero);
         oceanMat.SetFloat("_TsunamiWidthM", sm.Ring0.Active != 0 ? ToF(sm.Ring0.WidthM) : (sm.Ring1.Active != 0 ? ToF(sm.Ring1.WidthM) : 7.5f));
 
+        ref readonly var b0 = ref tf.Breaker0;
+        ref readonly var b1 = ref tf.Breaker1;
+        oceanMat.SetVector("_Breaker0PosDir", new Vector4(ToF(b0.Pos.X), ToF(b0.Pos.Z), ToF(b0.Dir.X), ToF(b0.Dir.Z)));
+        oceanMat.SetVector("_Breaker0Geom", new Vector4(ToF(b0.WidthM), b0.CurrentHeightMm / 1000f, b0.CurlPermille / 1000f, b0.Active != 0 ? 1f : 0f));
+        oceanMat.SetVector("_Breaker1PosDir", new Vector4(ToF(b1.Pos.X), ToF(b1.Pos.Z), ToF(b1.Dir.X), ToF(b1.Dir.Z)));
+        oceanMat.SetVector("_Breaker1Geom", new Vector4(ToF(b1.WidthM), b1.CurrentHeightMm / 1000f, b1.CurlPermille / 1000f, b1.Active != 0 ? 1f : 0f));
+
+        float waveSimT = ToF(World.SimTimeSec);
+        UpdateBreakingWaveVisual(0, in b0, waveSimT);
+        UpdateBreakingWaveVisual(1, in b1, waveSimT);
+        if (lowAngleWaveCam)
+            TryApplyLowAngleBarrelCamera();
+
         if (waterspoutRootTr != null)
         {
             waterspoutRootTr.gameObject.SetActive(ws.Active != 0);
@@ -1127,6 +1521,13 @@ public class Stage12OceanLabController : MonoBehaviour
 
             if (World.Terrain.Waterspout.Active != 0)
                 DrawWorldTag(cam, scale, logicalW, logicalH, World.Terrain.Waterspout.Pos, 17f, "海龙卷 [眼墙+7.2m / 涡旋吸力]", new Color(0.14f, 0.28f, 0.44f, 0.88f));
+            if (World.Terrain.Breaker0.Active != 0)
+            {
+                ref readonly var b0 = ref World.Terrain.Breaker0;
+                string bState = b0.CurlPermille >= 750 ? "悬挑卷破!" : (b0.CurlPermille >= 450 ? "卷唇蓄势" : "隆起推涌");
+                DrawWorldTag(cam, scale, logicalW, logicalH, b0.Pos + b0.Dir * Fix32.FromInt(4), b0.CurrentHeightMm / 1000f + 2.5f,
+                    $"{b0.CurrentHeightMm / 1000.0:0.0}m 卷筒破浪墙 [{bState}]", new Color(0.06f, 0.42f, 0.46f, 0.90f));
+            }
             if (World.Terrain.SeaMonster.Active != 0)
             {
                 string phCn = World.Terrain.SeaMonster.Phase == SeaMonsterPhase.BreachLeap ? "破水跃出!"
@@ -1156,11 +1557,17 @@ public class Stage12OceanLabController : MonoBehaviour
         }
 
         GUI.backgroundColor = isPaused ? new Color(0.85f, 0.50f, 0.16f, 1f) : new Color(0.20f, 0.62f, 0.36f, 1f);
-        if (GUI.Button(new Rect(tx + 8f, 7f, 68f, 30f), isPaused ? "继续[P]" : "暂停[P]", btnStyle))
+        if (GUI.Button(new Rect(tx + 6f, 7f, 64f, 30f), isPaused ? "继续[P]" : "暂停[P]", btnStyle))
             isPaused = !isPaused;
         GUI.backgroundColor = new Color(0.62f, 0.32f, 0.24f, 1f);
-        if (GUI.Button(new Rect(tx + 80f, 7f, 66f, 30f), "重开[R]", btnStyle))
+        if (GUI.Button(new Rect(tx + 74f, 7f, 62f, 30f), "重开[R]", btnStyle))
             LoadScenario(CurrentScenario);
+        GUI.backgroundColor = lowAngleWaveCam ? new Color(0.10f, 0.68f, 0.72f, 1f) : new Color(0.26f, 0.30f, 0.38f, 1f);
+        if (GUI.Button(new Rect(tx + 140f, 7f, 94f, 30f), lowAngleWaveCam ? "退回俯视[V]" : "低仰角观浪[V]", btnStyle))
+        {
+            lowAngleWaveCam = !lowAngleWaveCam;
+            if (!lowAngleWaveCam) FocusScenarioCamera(CurrentScenario);
+        }
         GUI.backgroundColor = Color.white;
         GUI.contentColor = Color.white;
 
@@ -1183,7 +1590,7 @@ public class Stage12OceanLabController : MonoBehaviour
         GUI.color = new Color(0.85f, 0.92f, 0.98f, 1f);
         double avgMs = stepSamples > 0 ? accumStepMs / stepSamples : lastStepMs;
         string seaName = FormatSeaStateCn(World.Terrain.CurrentSeaState);
-        string bot = $"Stage 12B 真Low-Poly海浪与龙卷/海怪无头核 | t={ToF(World.SimTimeSec):0.0}s | 海况:{seaName} | Sim:{avgMs:0.000}ms | Hash:0x{World.LastStateHash:X12} | 增量重算:{World.Terrain.LastIncrementalRebuildUs}us | [1-7]切场景 [F10]退出";
+        string bot = $"Stage 12C 真Low-Poly海浪+3D透光卷破巨浪+龙卷/海怪 | t={ToF(World.SimTimeSec):0.0}s | 海况:{seaName} | Sim:{avgMs:0.000}ms | Hash:0x{World.LastStateHash:X12} | [1-7]场景 [V]低仰角 [F10]退出";
         GUI.Label(new Rect(12f, logicalH - 25f, logicalW - 24f, 22f), bot, smallStyle);
 
         GUI.matrix = Matrix4x4.identity;
@@ -1266,7 +1673,7 @@ public class Stage12OceanLabController : MonoBehaviour
     void DrawSandboxPanel(float x, float y, float w)
     {
         GUI.color = new Color(0.06f, 0.09f, 0.14f, 0.88f);
-        GUI.DrawTexture(new Rect(x, y, w, 392f), whiteTex);
+        GUI.DrawTexture(new Rect(x, y, w, 424f), whiteTex);
         GUI.color = Color.white;
 
         float iy = y + 8f;
@@ -1335,7 +1742,15 @@ public class Stage12OceanLabController : MonoBehaviour
         if (GUI.Button(new Rect(x + 10f, iy, w - 20f, 26f), sandboxFarView ? "切回近景机位" : "拉远机位检查远景 Low-Poly 折面", btnStyle))
         {
             sandboxFarView = !sandboxFarView;
+            lowAngleWaveCam = false;
             FocusScenarioCamera(OceanScenarioId.FreeOceanSandbox);
+        }
+        iy += 30f;
+
+        if (GUI.Button(new Rect(x + 10f, iy, w - 20f, 26f), "掀起 18m 透光卷筒破浪墙 (按[V]低仰角看)", btnStyle))
+        {
+            World.SpawnBreakingWave(FixVec2.FromInts(-62, -6), new FixVec2(Fix32.One, Fix32.Zero),
+                Fix32.FromInt(72), Fix32.FromMilli(18000), startAgeTicks: 50, maxAgeTicks: 185);
         }
         GUI.backgroundColor = Color.white;
     }
@@ -1460,14 +1875,15 @@ public class Stage12OceanLabController : MonoBehaviour
                 }
                 gpuDistY += EvalFloatRingParity(pSm.Ring0, fx, fz) + EvalFloatRingParity(pSm.Ring1, fx, fz);
             }
-            gpuDistY = Mathf.Clamp(gpuDistY, -9.5f, 11.5f);
+            gpuDistY += EvalFloatBreakerParity(parityW.Terrain.Breaker0, fx, fz) + EvalFloatBreakerParity(parityW.Terrain.Breaker1, fx, fz);
+            gpuDistY = Mathf.Clamp(gpuDistY, -9.5f, 13.5f);
             float diff = Mathf.Abs(cpuTotal - (gpuWaveY + gpuDistY));
             if (diff > maxWaveParityDiffM) maxWaveParityDiffM = diff;
         }
 
         var specs = new (OceanScenarioId Id, string ShotName, int SimTicks, int ShotTick, int SelectId)[]
         {
-            (OceanScenarioId.TyphoonWaveSeakeeping, "s12_01_typhoon.png", 170, 95, 1),
+            (OceanScenarioId.TyphoonWaveSeakeeping, "s12_01_typhoon.png", 170, 40, 1),
             (OceanScenarioId.AmphibiousBeachAssault, "s12_02_amphibious.png", 240, 120, 0),
             (OceanScenarioId.LayeredBridgeAndCollapse, "s12_03_bridge_collapse.png", 360, 290, 3),
             (OceanScenarioId.DamBreachDynamicFlood, "s12_04_dam_flood.png", 240, 165, 1),
@@ -1497,6 +1913,7 @@ public class Stage12OceanLabController : MonoBehaviour
             bool sawMonsterBreach = false;
             bool sawTsunamiRing = false;
             bool shotCaptured = false;
+            bool barrelShotCaptured = false;
             bool farShotCaptured = false;
             var sw = Stopwatch.StartNew();
 
@@ -1535,6 +1952,23 @@ public class Stage12OceanLabController : MonoBehaviour
                     {
                         File.WriteAllBytes(Path.Combine(outDir, sp.ShotName), tex.EncodeToPNG());
                         Destroy(tex);
+                    }
+                    if (sp.Id == OceanScenarioId.TyphoonWaveSeakeeping && !barrelShotCaptured)
+                    {
+                        barrelShotCaptured = true;
+                        lowAngleWaveCam = true;
+                        SyncDynamicVisuals(0.05f);
+                        yield return null;
+                        yield return new WaitForEndOfFrame();
+                        var bTex = ScreenCapture.CaptureScreenshotAsTexture();
+                        if (bTex != null)
+                        {
+                            File.WriteAllBytes(Path.Combine(outDir, "s12_01b_barrel_lowangle.png"), bTex.EncodeToPNG());
+                            Destroy(bTex);
+                        }
+                        lowAngleWaveCam = false;
+                        SyncDynamicVisuals(0.05f);
+                        yield return null;
                     }
                 }
 
@@ -1602,6 +2036,23 @@ public class Stage12OceanLabController : MonoBehaviour
         float u = (r - rad) / w;
         float ub = u + 1.15f;
         return amp * (1f / (1f + u * u * 2.2f) - 0.52f / (1f + ub * ub * 2.0f));
+    }
+
+    static float EvalFloatBreakerParity(in BreakingWaveState br, float x, float z)
+    {
+        if (br.Active == 0 || br.CurrentHeightMm <= 500 || br.WidthM.Raw <= 0) return 0f;
+        float px = ToF(br.Pos.X), pz = ToF(br.Pos.Z);
+        float dx = ToF(br.Dir.X), dz = ToF(br.Dir.Z);
+        float rx = x - px, rz = z - pz;
+        float fwd = rx * dx + rz * dz;
+        if (fwd < -24f || fwd > 24f) return 0f;
+        float side = -rx * dz + rz * dx;
+        float halfW = ToF(br.WidthM) * 0.5f;
+        if (Mathf.Abs(side) > halfW + 8f) return 0f;
+        float latT = Mathf.Clamp01(1f - Mathf.Abs(side) / (halfW + 6f));
+        float u = (fwd - 2f) / 12f;
+        float baseRampM = Mathf.Min(7.5f, (br.CurrentHeightMm * 420 / 1000) / 1000f);
+        return (baseRampM * latT) / (1f + u * u * 1.35f);
     }
 
     bool EvaluateScenario(OceanScenarioId id, bool sawGunboatUnder, bool sawCatapult, bool sawValleyBuoyancy, bool sawMonsterBreach, bool sawTsunamiRing, out string detail)

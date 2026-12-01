@@ -62,47 +62,47 @@ namespace Dwd.SimCore
         {
             new OceanWaveComponent
             {
-                DirX = Fix32.FromMilli(866), DirZ = Fix32.FromMilli(500),
-                WaveNumberK = Fix32.FromMilli(125),
-                BaseAmpCalmM = Fix32.FromMilli(160),
-                BaseAmpSwellM = Fix32.FromMilli(950),
-                BaseAmpTyphoonM = Fix32.FromMilli(2450),
-                SpeedMps = Fix32.FromMilli(1950),
+                DirX = Fix32.FromMilli(940), DirZ = Fix32.FromMilli(342),
+                WaveNumberK = Fix32.FromMilli(68),
+                BaseAmpCalmM = Fix32.FromMilli(180),
+                BaseAmpSwellM = Fix32.FromMilli(1050),
+                BaseAmpTyphoonM = Fix32.FromMilli(2750),
+                SpeedMps = Fix32.FromMilli(1650),
                 Phase0 = Fix32.FromMilli(200),
                 SteepnessPermille = 320
             },
             new OceanWaveComponent
             {
-                DirX = Fix32.FromMilli(743), DirZ = Fix32.FromMilli(-669),
-                WaveNumberK = Fix32.FromMilli(185),
+                DirX = Fix32.FromMilli(866), DirZ = Fix32.FromMilli(-500),
+                WaveNumberK = Fix32.FromMilli(95),
                 BaseAmpCalmM = Fix32.FromMilli(110),
-                BaseAmpSwellM = Fix32.FromMilli(650),
-                BaseAmpTyphoonM = Fix32.FromMilli(1550),
-                SpeedMps = Fix32.FromMilli(2450),
+                BaseAmpSwellM = Fix32.FromMilli(620),
+                BaseAmpTyphoonM = Fix32.FromMilli(1400),
+                SpeedMps = Fix32.FromMilli(2100),
                 Phase0 = Fix32.FromMilli(1400),
                 SteepnessPermille = 280
             },
             new OceanWaveComponent
             {
-                DirX = Fix32.FromMilli(966), DirZ = Fix32.FromMilli(-259),
-                WaveNumberK = Fix32.FromMilli(290),
-                BaseAmpCalmM = Fix32.FromMilli(80),
-                BaseAmpSwellM = Fix32.FromMilli(420),
-                BaseAmpTyphoonM = Fix32.FromMilli(1050),
-                SpeedMps = Fix32.FromMilli(3100),
+                DirX = Fix32.FromMilli(980), DirZ = Fix32.FromMilli(-199),
+                WaveNumberK = Fix32.FromMilli(145),
+                BaseAmpCalmM = Fix32.FromMilli(70),
+                BaseAmpSwellM = Fix32.FromMilli(360),
+                BaseAmpTyphoonM = Fix32.FromMilli(680),
+                SpeedMps = Fix32.FromMilli(2650),
                 Phase0 = Fix32.FromMilli(2850),
-                SteepnessPermille = 240
+                SteepnessPermille = 220
             },
             new OceanWaveComponent
             {
-                DirX = Fix32.FromMilli(342), DirZ = Fix32.FromMilli(940),
-                WaveNumberK = Fix32.FromMilli(420),
-                BaseAmpCalmM = Fix32.FromMilli(50),
-                BaseAmpSwellM = Fix32.FromMilli(250),
-                BaseAmpTyphoonM = Fix32.FromMilli(750),
-                SpeedMps = Fix32.FromMilli(3850),
+                DirX = Fix32.FromMilli(454), DirZ = Fix32.FromMilli(891),
+                WaveNumberK = Fix32.FromMilli(220),
+                BaseAmpCalmM = Fix32.FromMilli(40),
+                BaseAmpSwellM = Fix32.FromMilli(180),
+                BaseAmpTyphoonM = Fix32.FromMilli(280),
+                SpeedMps = Fix32.FromMilli(3200),
                 Phase0 = Fix32.FromMilli(4100),
-                SteepnessPermille = 200
+                SteepnessPermille = 160
             }
         };
 
@@ -197,6 +197,20 @@ namespace Dwd.SimCore
         public Fix32 WidthM;
     }
 
+    public struct BreakingWaveState
+    {
+        public byte Active;
+        public FixVec2 Pos;
+        public FixVec2 Dir;
+        public Fix32 SpeedMps;
+        public Fix32 WidthM;
+        public Fix32 MaxHeightM;
+        public int AgeTicks;
+        public int MaxAgeTicks;
+        public int CurrentHeightMm;
+        public int CurlPermille;
+    }
+
     public struct SeaMonsterState
     {
         public byte Active;
@@ -265,6 +279,8 @@ namespace Dwd.SimCore
 
         public WaterspoutState Waterspout;
         public SeaMonsterState SeaMonster;
+        public BreakingWaveState Breaker0;
+        public BreakingWaveState Breaker1;
 
         public CoastalTerrainField()
         {
@@ -507,6 +523,44 @@ namespace Dwd.SimCore
         /// Sea Monster bow surge/V-wake, and expanding breach Tsunami Rings.
         /// Matches Stage12_LowPolyOcean.shader EvalDisturbanceY bit-for-bit in constants.
         /// </summary>
+        private static Fix32 EvalBreakingWaveRampM(in BreakingWaveState br, Fix32 x, Fix32 z)
+        {
+            if (br.Active == 0 || br.CurrentHeightMm <= 500 || br.WidthM.Raw <= 0) return Fix32.Zero;
+            Fix32 dx = x - br.Pos.X;
+            Fix32 dz = z - br.Pos.Z;
+            Fix32 fwd = dx * br.Dir.X + dz * br.Dir.Z;
+            if (fwd < Fix32.FromInt(-24) || fwd > Fix32.FromInt(24)) return Fix32.Zero;
+            Fix32 side = -dx * br.Dir.Z + dz * br.Dir.X;
+            Fix32 halfW = br.WidthM / 2;
+            if (Fix32.Abs(side) > halfW + Fix32.FromInt(8)) return Fix32.Zero;
+
+            Fix32 latT = Fix32.Clamp(Fix32.One - Fix32.Abs(side) / (halfW + Fix32.FromInt(6)), Fix32.Zero, Fix32.One);
+            Fix32 u = (fwd - Fix32.FromInt(2)) / Fix32.FromInt(12);
+            Fix32 baseRampM = Fix32.Min(Fix32.FromMilli(7500), Fix32.FromMilli((br.CurrentHeightMm * 420) / 1000));
+            return (baseRampM * latT) / (Fix32.One + u * u * Fix32.FromMilli(1350));
+        }
+
+        private static int EvalBreakingWallHeightMm(in BreakingWaveState br, Fix32 x, Fix32 z)
+        {
+            if (br.Active == 0 || br.CurrentHeightMm <= 1000 || br.WidthM.Raw <= 0) return 0;
+            Fix32 dx = x - br.Pos.X;
+            Fix32 dz = z - br.Pos.Z;
+            Fix32 fwd = dx * br.Dir.X + dz * br.Dir.Z;
+            if (fwd < Fix32.FromInt(-6) || fwd > Fix32.FromInt(14)) return 0;
+            Fix32 side = -dx * br.Dir.Z + dz * br.Dir.X;
+            Fix32 halfW = br.WidthM / 2;
+            if (Fix32.Abs(side) >= halfW) return 0;
+            int latPermille = (Fix32.Clamp(Fix32.One - Fix32.Abs(side) / halfW, Fix32.Zero, Fix32.One) * 1000).ToIntRound();
+            return (br.CurrentHeightMm * latPermille) / 1000;
+        }
+
+        public int SampleBreakingWallOcclusionHeightMm(Fix32 x, Fix32 z)
+        {
+            int h0 = EvalBreakingWallHeightMm(in Breaker0, x, z);
+            int h1 = EvalBreakingWallHeightMm(in Breaker1, x, z);
+            return h0 >= h1 ? h0 : h1;
+        }
+
         public Fix32 SampleDisturbanceHeightM(Fix32 x, Fix32 z)
         {
             Fix32 deltaY = Fix32.Zero;
@@ -574,7 +628,10 @@ namespace Dwd.SimCore
                 deltaY += EvalTsunamiRingM(in SeaMonster.Ring1, x, z);
             }
 
-            return Fix32.Clamp(deltaY, Fix32.FromMilli(-9500), Fix32.FromMilli(11500));
+            deltaY += EvalBreakingWaveRampM(in Breaker0, x, z);
+            deltaY += EvalBreakingWaveRampM(in Breaker1, x, z);
+
+            return Fix32.Clamp(deltaY, Fix32.FromMilli(-9500), Fix32.FromMilli(13500));
         }
 
         public void SampleWaterSurfaceMm(Fix32 x, Fix32 z, Fix32 simTimeSec, out int bedMm, out int waterSurfaceMm, out int waterDepthMm, out byte zone)

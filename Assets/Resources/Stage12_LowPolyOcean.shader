@@ -25,6 +25,10 @@ Shader "Stage12/LowPolyOcean"
         _TsunamiRing0 ("Tsunami 0 (CX, CZ, RadiusM, AmpM)", Vector) = (0, 0, 0, 0)
         _TsunamiRing1 ("Tsunami 1 (CX, CZ, RadiusM, AmpM)", Vector) = (0, 0, 0, 0)
         _TsunamiWidthM ("Tsunami Ring Width (m)", Float) = 7.5
+        _Breaker0PosDir ("Breaker 0 (PosX, PosZ, DirX, DirZ)", Vector) = (0, 0, 1, 0)
+        _Breaker0Geom ("Breaker 0 (WidthM, HeightM, Curl01, Active)", Vector) = (74, 0, 0, 0)
+        _Breaker1PosDir ("Breaker 1 (PosX, PosZ, DirX, DirZ)", Vector) = (0, 0, 1, 0)
+        _Breaker1Geom ("Breaker 1 (WidthM, HeightM, Curl01, Active)", Vector) = (64, 0, 0, 0)
     }
     SubShader
     {
@@ -70,6 +74,10 @@ Shader "Stage12/LowPolyOcean"
                 float4 _TsunamiRing0;
                 float4 _TsunamiRing1;
                 float _TsunamiWidthM;
+                float4 _Breaker0PosDir;
+                float4 _Breaker0Geom;
+                float4 _Breaker1PosDir;
+                float4 _Breaker1Geom;
             CBUFFER_END
 
             int _Stage12WakeCount;
@@ -185,7 +193,34 @@ Shader "Stage12/LowPolyOcean"
                     disturbFoam = saturate(disturbFoam + rf0 + rf1);
                 }
 
-                return clamp(deltaY, -9.5, 11.5);
+                // Smooth rising ocean swells under 3D Curling Breaking Rogue Waves (exact CPU EvalBreakingWaveRampM match)
+                float4 bPosDir[2] = { _Breaker0PosDir, _Breaker1PosDir };
+                float4 bGeom[2]   = { _Breaker0Geom, _Breaker1Geom };
+                for (int b = 0; b < 2; b++)
+                {
+                    if (bGeom[b].w > 0.5 && bGeom[b].y > 0.5 && bGeom[b].x > 0.1)
+                    {
+                        float2 d = xz - bPosDir[b].xy;
+                        float fwd = dot(d, bPosDir[b].zw);
+                        if (fwd >= -24.0 && fwd <= 24.0)
+                        {
+                            float side = -d.x * bPosDir[b].w + d.y * bPosDir[b].z;
+                            float halfW = bGeom[b].x * 0.5;
+                            if (abs(side) <= halfW + 8.0)
+                            {
+                                float latT = saturate(1.0 - abs(side) / (halfW + 6.0));
+                                float u = (fwd - 2.0) / 12.0;
+                                float baseRamp = min(7.5, bGeom[b].y * 0.42);
+                                float rampY = (baseRamp * latT) / (1.0 + u * u * 1.35);
+                                deltaY += rampY;
+                                float lipWash = smoothstep(5.0, 14.0, fwd) * smoothstep(19.0, 12.0, fwd) * latT * bGeom[b].z;
+                                disturbFoam = saturate(disturbFoam + lipWash * 0.85);
+                            }
+                        }
+                    }
+                }
+
+                return clamp(deltaY, -9.5, 13.5);
             }
 
             Varyings Vert(Attributes input)
@@ -249,31 +284,35 @@ Shader "Stage12/LowPolyOcean"
                 float3 lDir = normalize(mainLight.direction);
 
                 float ndotl = saturate(dot(flatN, lDir));
-                // Crisp Low-Poly facet contrast: stepped directional response + per-triangle color shift
-                float facetShade = lerp(ndotl, floor(ndotl * 4.5) / 4.5, 0.42);
-                float3 skyAmb = max(SampleSH(float3(0.0, 1.0, 0.0)), float3(0.06, 0.10, 0.15));
+                // Wet Low-Poly facet contrast: crisp dark abyssal troughs + sunlit emerald wave-crest SSS (zero matte plastic grey)
+                float facetShade = lerp(ndotl, floor(ndotl * 5.0) / 5.0, 0.28);
+                float3 skyAmb = max(SampleSH(float3(0.0, 1.0, 0.0)), float3(0.05, 0.09, 0.14));
 
-                float absorb = 1.0 - exp(-max(0.0, depthM) * 0.62);
+                float absorb = 1.0 - exp(-max(0.0, depthM) * 0.65);
                 float3 waterBase = lerp(_ShallowColor.rgb, _DeepColor.rgb, absorb);
                 waterBase *= (1.0 + facetJitter);
-                if (waveY < -1.0)
-                    waterBase *= lerp(1.0, 0.58, saturate((-waveY - 1.0) / 4.5));
-                waterBase = lerp(waterBase, waterBase * float3(0.76, 0.86, 0.98), _StormMix * 0.40);
+                if (waveY < -0.8)
+                    waterBase *= lerp(1.0, 0.55, saturate((-waveY - 0.8) / 4.5));
+                waterBase = lerp(waterBase, waterBase * float3(0.68, 0.84, 1.00), _StormMix * 0.25);
 
                 float cosV = saturate(dot(flatN, viewDir));
-                float fresnel = 0.04 + 0.96 * pow(1.0 - cosV, 3.6);
-                float3 reflSky = lerp(skyAmb * 0.95, mainLight.color * 0.55 + skyAmb * 0.65, 1.0 - _StormMix * 0.55);
+                float fresnel = 0.03 + 0.97 * pow(1.0 - cosV, 4.0);
+                float3 skyBlue = lerp(skyAmb * 0.95, mainLight.color * 0.52 + skyAmb * 0.60, 1.0 - _StormMix * 0.30);
+                float3 reflSky = lerp(skyBlue, float3(0.08, 0.20, 0.32), _StormMix * 0.55);
 
-                float3 litWater = waterBase * (skyAmb * 0.62 + mainLight.color * (0.24 + 0.86 * facetShade));
-                litWater = lerp(litWater, reflSky, fresnel * 0.54);
+                float3 litWater = waterBase * (skyAmb * 0.58 + mainLight.color * (0.22 + 0.88 * facetShade));
+                // Emerald-turquoise backlit SSS along tall storm swell ridges
+                float waveSss = smoothstep(1.2, 4.4, waveY) * (0.35 + 0.65 * pow(1.0 - cosV, 2.2));
+                litWater += float3(0.03, 0.38, 0.40) * waveSss * (0.45 + 0.55 * mainLight.color);
+                litWater = lerp(litWater, reflSky, fresnel * lerp(0.54, 0.34, _StormMix));
 
-                // Sharp faceted sun glints visible even zoomed far out
+                // Crisp wet sun glints
                 float3 halfV = normalize(lDir + viewDir);
-                float spec = pow(saturate(dot(flatN, halfV)), 72.0) * (1.0 - _StormMix * 0.55);
-                litWater += mainLight.color * (spec * 1.55);
+                float spec = pow(saturate(dot(flatN, halfV)), 96.0) * (1.0 - _StormMix * 0.22);
+                litWater += mainLight.color * (spec * 1.65);
 
-                // Angular crisp Low-Poly foam bands
-                float crestFoam = smoothstep(0.95, 2.4, waveY) * smoothstep(0.015, 0.11, 1.0 - flatN.y);
+                // Sharp angular foam only on truly breaking peak crests, never flooding mid-slopes grey-white
+                float crestFoam = smoothstep(2.6, 5.2, waveY) * smoothstep(0.04, 0.20, 1.0 - flatN.y);
                 float surfFoam = smoothstep(0.55, 0.04, depthM) * step(0.45, saturate(sin(depthM * 7.5 - _OceanSimTime * 3.5)));
 
                 float wakeFoam = 0.0;

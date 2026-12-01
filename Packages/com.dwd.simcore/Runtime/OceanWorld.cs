@@ -48,7 +48,8 @@ namespace Dwd.SimCore
         CapsizeAlert = 8,
         WaterspoutSurge = 9,
         MonsterBreach = 10,
-        MonsterSlamTsunami = 11
+        MonsterSlamTsunami = 11,
+        RogueWaveBreak = 12
     }
 
     public struct OceanRenderEvent
@@ -257,6 +258,7 @@ namespace Dwd.SimCore
 
         public int DamBreachAtTick = -1;
         public int MaxRollObsTenths;
+        public byte AutoSpawnTyphoonBreakers;
 
         private readonly List<OceanRenderEvent> renderEvents = new List<OceanRenderEvent>(128);
         private readonly string[,] causalHistory = new string[MaxUnits, CausalHistoryCap];
@@ -399,6 +401,58 @@ namespace Dwd.SimCore
                 FromPos = Terrain.SeaMonster.Pos,
                 AltitudeMm = 4000
             });
+        }
+
+        public void SpawnBreakingWave(FixVec2 pos, FixVec2 dir, Fix32 widthM, Fix32 maxHeightM, int startAgeTicks = 0, int maxAgeTicks = 180)
+        {
+            Fix32 dLen = dir.Length();
+            FixVec2 nDir = dLen.Raw > 10 ? dir / dLen : new FixVec2(Fix32.One, Fix32.Zero);
+            var nb = new BreakingWaveState
+            {
+                Active = 1,
+                Pos = pos,
+                Dir = nDir,
+                SpeedMps = Fix32.FromMilli(5200),
+                WidthM = widthM,
+                MaxHeightM = maxHeightM,
+                AgeTicks = startAgeTicks,
+                MaxAgeTicks = Math.Max(40, maxAgeTicks)
+            };
+            ComputeBreakingWaveProfile(ref nb);
+            if (Terrain.Breaker0.Active == 0) Terrain.Breaker0 = nb;
+            else if (Terrain.Breaker1.Active == 0) Terrain.Breaker1 = nb;
+            else if (Terrain.Breaker0.AgeTicks >= Terrain.Breaker1.AgeTicks) Terrain.Breaker0 = nb;
+            else Terrain.Breaker1 = nb;
+        }
+
+        public void ClearBreakingWaves()
+        {
+            Terrain.Breaker0.Active = 0;
+            Terrain.Breaker1.Active = 0;
+        }
+
+        private static void ComputeBreakingWaveProfile(ref BreakingWaveState br)
+        {
+            int maxMm = (br.MaxHeightM * 1000).ToIntRound();
+            int phasePermille = (br.AgeTicks * 1000) / Math.Max(1, br.MaxAgeTicks);
+            if (phasePermille < 300)
+            {
+                int t = (phasePermille * 1000) / 300;
+                br.CurrentHeightMm = (maxMm * (280 + (t * 720) / 1000)) / 1000;
+                br.CurlPermille = 180 + (t * 520) / 1000;
+            }
+            else if (phasePermille < 760)
+            {
+                int t = ((phasePermille - 300) * 1000) / 460;
+                br.CurrentHeightMm = maxMm;
+                br.CurlPermille = 700 + (t * 300) / 1000;
+            }
+            else
+            {
+                int t = Math.Min(1000, ((phasePermille - 760) * 1000) / 240);
+                br.CurrentHeightMm = (maxMm * (1000 - (t * 740) / 1000)) / 1000;
+                br.CurlPermille = 1000 - (t * 580) / 1000;
+            }
         }
 
         public void TriggerDamBreach()
@@ -569,6 +623,10 @@ namespace Dwd.SimCore
                             m.PhaseTimerTicks = 0;
                             m.AltitudeMm = -2000;
                             SpawnTsunamiRing(m.Pos, Fix32.FromInt(6), Fix32.FromMilli(7500), Fix32.FromMilli(7500));
+                            // Giant slam also kicks up a 16.5m curling rogue wave wall toward the central fleet!
+                            SpawnBreakingWave(m.Pos + new FixVec2(Fix32.FromInt(4), Fix32.FromInt(4)),
+                                new FixVec2(Fix32.FromMilli(600), Fix32.FromMilli(800)),
+                                Fix32.FromInt(64), Fix32.FromMilli(16500), startAgeTicks: 28, maxAgeTicks: 165);
                             renderEvents.Add(new OceanRenderEvent
                             {
                                 Tick = CurrentTick,
@@ -611,6 +669,40 @@ namespace Dwd.SimCore
                         break;
                     }
                 }
+            }
+
+            AdvanceBreakingWave(ref Terrain.Breaker0);
+            AdvanceBreakingWave(ref Terrain.Breaker1);
+            if (AutoSpawnTyphoonBreakers != 0 && Terrain.CurrentSeaState == SeaState.Typhoon12 &&
+                Terrain.Breaker0.Active == 0 && Terrain.Breaker1.Active == 0)
+            {
+                SpawnBreakingWave(FixVec2.FromInts(-66, -2), new FixVec2(Fix32.One, Fix32.Zero),
+                    Fix32.FromInt(74), Fix32.FromMilli(17500), startAgeTicks: 12, maxAgeTicks: 180);
+            }
+        }
+
+        private void AdvanceBreakingWave(ref BreakingWaveState br)
+        {
+            if (br.Active == 0) return;
+            br.AgeTicks++;
+            if (br.AgeTicks >= br.MaxAgeTicks)
+            {
+                br.Active = 0;
+                return;
+            }
+            br.Pos += br.Dir * (br.SpeedMps * TickDt);
+            int prevCurl = br.CurlPermille;
+            ComputeBreakingWaveProfile(ref br);
+            if (prevCurl < 760 && br.CurlPermille >= 760)
+            {
+                renderEvents.Add(new OceanRenderEvent
+                {
+                    Tick = CurrentTick,
+                    Type = OceanRenderEventType.RogueWaveBreak,
+                    UnitId = -1,
+                    FromPos = br.Pos + br.Dir * Fix32.FromInt(8),
+                    AltitudeMm = (br.CurrentHeightMm * 600) / 1000
+                });
             }
         }
 
@@ -764,6 +856,8 @@ namespace Dwd.SimCore
 
                     ApplyTsunamiRingImpulse(ref u, in Terrain.SeaMonster.Ring0, resistPermille);
                     ApplyTsunamiRingImpulse(ref u, in Terrain.SeaMonster.Ring1, resistPermille);
+                    ApplyBreakingWaveImpact(ref u, in spec, in Terrain.Breaker0, resistPermille);
+                    ApplyBreakingWaveImpact(ref u, in spec, in Terrain.Breaker1, resistPermille);
 
                     int absRoll = Math.Abs(u.RollDegTenths);
                     if (absRoll > MaxRollObsTenths) MaxRollObsTenths = absRoll;
@@ -796,6 +890,31 @@ namespace Dwd.SimCore
                     u.RollDegTenths = 0;
                     u.MotionMode = waterDepthMm > 50 ? OceanMotionMode.AmphibiousSurf : OceanMotionMode.Grounded;
                 }
+            }
+        }
+
+        private void ApplyBreakingWaveImpact(ref OceanUnit u, in OceanUnitSpec spec, in BreakingWaveState br, int resistPermille)
+        {
+            if (br.Active == 0 || br.CurlPermille < 550 || br.WidthM.Raw <= 0) return;
+            FixVec2 off = u.Pos - br.Pos;
+            Fix32 fwd = off.X * br.Dir.X + off.Z * br.Dir.Z;
+            if (fwd < Fix32.One || fwd > Fix32.FromInt(14)) return;
+            Fix32 side = -off.X * br.Dir.Z + off.Z * br.Dir.X;
+            if (Fix32.Abs(side) >= br.WidthM / 2) return;
+
+            Fix32 impulse = (Fix32.FromInt(9) * resistPermille) / 1000;
+            FixVec2 pushed = u.Pos + br.Dir * (impulse * TickDt);
+            u.Pos = new FixVec2(Fix32.Clamp(pushed.X, Fix32.FromInt(-88), Fix32.FromInt(-12)),
+                                Fix32.Clamp(pushed.Z, Fix32.FromInt(-54), Fix32.FromInt(54)));
+            u.PitchDegTenths = Math.Max(-360, u.PitchDegTenths - (220 * Math.Max(150, resistPermille)) / 1000);
+            if (spec.MassTons < 150 && fwd >= Fix32.FromInt(5))
+            {
+                u.RollDegTenths += (u.RollDegTenths >= 0 ? 180 : -180);
+                PushCausalLog(u.Id, $"遭 {br.CurrentHeightMm / 1000.0:0.0}m 卷筒破浪唇口扣砸 -> 猛烈翻滚失稳!");
+            }
+            else
+            {
+                PushCausalLog(u.Id, $"迎面撞入 {br.CurrentHeightMm / 1000.0:0.0}m 卷筒破浪墙，舰艏剧烈上浪抬升");
             }
         }
 
@@ -1028,6 +1147,8 @@ namespace Dwd.SimCore
                     Fix32 t = Fix32.FromRatio(s, 8);
                     FixVec2 pt = shooter.Pos + delta * t;
                     Terrain.SampleWaterSurfaceMm(pt.X, pt.Z, SimTimeSec, out _, out int wSurfMm, out _, out _);
+                    int wallMm = Terrain.SampleBreakingWallOcclusionHeightMm(pt.X, pt.Z);
+                    if (wallMm > wSurfMm) wSurfMm = wallMm;
                     int rayMm = muzzleElevMm + ((targetElevMm - muzzleElevMm) * s) / 8;
                     if (wSurfMm > rayMm + 200)
                     {
@@ -1324,6 +1445,12 @@ namespace Dwd.SimCore
             h = Mix(h, (ulong)Terrain.SeaMonster.Ring0.RadiusM.Raw);
             h = Mix(h, Terrain.SeaMonster.Ring1.Active);
             h = Mix(h, (ulong)Terrain.SeaMonster.Ring1.RadiusM.Raw);
+            h = Mix(h, Terrain.Breaker0.Active);
+            h = Mix(h, (ulong)Terrain.Breaker0.Pos.X.Raw);
+            h = Mix(h, (ulong)Terrain.Breaker0.CurrentHeightMm);
+            h = Mix(h, Terrain.Breaker1.Active);
+            h = Mix(h, (ulong)Terrain.Breaker1.Pos.X.Raw);
+            h = Mix(h, (ulong)Terrain.Breaker1.CurrentHeightMm);
 
             for (int b = 0; b < Terrain.BridgeCount; b++)
             {
@@ -1381,6 +1508,39 @@ namespace Dwd.SimCore
             };
         }
 
+        private static void WriteBreakingWave(BinaryWriter bw, in BreakingWaveState b)
+        {
+            bw.Write(b.Active);
+            bw.Write(b.Pos.X.Raw);
+            bw.Write(b.Pos.Z.Raw);
+            bw.Write(b.Dir.X.Raw);
+            bw.Write(b.Dir.Z.Raw);
+            bw.Write(b.SpeedMps.Raw);
+            bw.Write(b.WidthM.Raw);
+            bw.Write(b.MaxHeightM.Raw);
+            bw.Write(b.AgeTicks);
+            bw.Write(b.MaxAgeTicks);
+            bw.Write(b.CurrentHeightMm);
+            bw.Write(b.CurlPermille);
+        }
+
+        private static BreakingWaveState ReadBreakingWave(BinaryReader br)
+        {
+            return new BreakingWaveState
+            {
+                Active = br.ReadByte(),
+                Pos = new FixVec2(Fix32.FromRaw(br.ReadInt32()), Fix32.FromRaw(br.ReadInt32())),
+                Dir = new FixVec2(Fix32.FromRaw(br.ReadInt32()), Fix32.FromRaw(br.ReadInt32())),
+                SpeedMps = Fix32.FromRaw(br.ReadInt32()),
+                WidthM = Fix32.FromRaw(br.ReadInt32()),
+                MaxHeightM = Fix32.FromRaw(br.ReadInt32()),
+                AgeTicks = br.ReadInt32(),
+                MaxAgeTicks = br.ReadInt32(),
+                CurrentHeightMm = br.ReadInt32(),
+                CurlPermille = br.ReadInt32()
+            };
+        }
+
         public byte[] SaveStateBytes()
         {
             using (var ms = new MemoryStream(4096))
@@ -1388,11 +1548,12 @@ namespace Dwd.SimCore
                 using (var ds = new DeflateStream(ms, CompressionLevel.Fastest, true))
                 using (var bw = new BinaryWriter(ds, Encoding.UTF8))
                 {
-                    bw.Write(0x4F434E32u);
+                    bw.Write(0x4F434E33u);
                     bw.Write(CurrentTick);
                     bw.Write(SimTimeSec.Raw);
                     bw.Write(DamBreachAtTick);
                     bw.Write(MaxRollObsTenths);
+                    bw.Write(AutoSpawnTyphoonBreakers);
 
                     bw.Write((byte)Terrain.CurrentSeaState);
                     bw.Write(Terrain.SeaLevelMm);
@@ -1424,6 +1585,8 @@ namespace Dwd.SimCore
                     bw.Write(Terrain.SeaMonster.SurgeStrengthPermille);
                     WriteTsunamiRing(bw, in Terrain.SeaMonster.Ring0);
                     WriteTsunamiRing(bw, in Terrain.SeaMonster.Ring1);
+                    WriteBreakingWave(bw, in Terrain.Breaker0);
+                    WriteBreakingWave(bw, in Terrain.Breaker1);
                     for (int c = 0; c < CoastalTerrainField.GridW * CoastalTerrainField.GridH; c++)
                     {
                         bw.Write(Terrain.BedElevationMm[c]);
@@ -1497,7 +1660,7 @@ namespace Dwd.SimCore
             using (var br = new BinaryReader(ds, Encoding.UTF8))
             {
                 uint magic = br.ReadUInt32();
-                if (magic != 0x4F434E32u) throw new InvalidDataException("Invalid OceanWorld snapshot");
+                if (magic != 0x4F434E33u) throw new InvalidDataException("Invalid OceanWorld snapshot");
 
                 var tf = new CoastalTerrainField();
                 var w = new OceanWorld(tf);
@@ -1505,6 +1668,7 @@ namespace Dwd.SimCore
                 w.SimTimeSec = Fix32.FromRaw(br.ReadInt32());
                 w.DamBreachAtTick = br.ReadInt32();
                 w.MaxRollObsTenths = br.ReadInt32();
+                w.AutoSpawnTyphoonBreakers = br.ReadByte();
 
                 tf.CurrentSeaState = (SeaState)br.ReadByte();
                 tf.SeaLevelMm = br.ReadInt32();
@@ -1537,6 +1701,8 @@ namespace Dwd.SimCore
                     Ring0 = ReadTsunamiRing(br),
                     Ring1 = ReadTsunamiRing(br)
                 };
+                tf.Breaker0 = ReadBreakingWave(br);
+                tf.Breaker1 = ReadBreakingWave(br);
                 for (int c = 0; c < CoastalTerrainField.GridW * CoastalTerrainField.GridH; c++)
                 {
                     tf.BedElevationMm[c] = br.ReadInt32();
