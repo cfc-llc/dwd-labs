@@ -1357,13 +1357,12 @@ public sealed class Stage14ArchitectureMeshBuilder
         DestructibleStructure st, float originX, float originZ, float cellXZ, float cellY, float floorBaseY,
         int[] topSurvivingGy, List<SmokeEmitterPoint> outSmokePoints, List<WindmillAnchor> outWindmills)
     {
-        // Only mount roof clusters on intact roof-level slabs (topSurvivingGy >= gh - 2)
+        // Track both main upper floor (gy == gh - 2) and top core penthouse (gy == gh - 1) footprints separately!
         int gw = st.GridW, gh = st.GridH, gd = st.GridD;
-        int crownCount = 0;
-        float topY = 0f;
-        float sumX = 0f, sumZ = 0f;
-        float minX = 999f, maxX = -999f, minZ = 999f, maxZ = -999f;
-        int bestHostIdx = -1;
+        int mainCount = 0, coreCount = 0;
+        float mainTopY = 0f, coreTopY = 0f;
+        float mainMinX = 999f, mainMaxX = -999f, mainMinZ = 999f, mainMaxZ = -999f;
+        float coreMinX = 999f, coreMaxX = -999f, coreMinZ = 999f, coreMaxZ = -999f;
 
         for (int gz = 0; gz < gd; gz++)
             for (int gx = 0; gx < gw; gx++)
@@ -1371,98 +1370,133 @@ public sealed class Stage14ArchitectureMeshBuilder
                 int tg = topSurvivingGy[gz * gw + gx];
                 if (tg >= gh - 2)
                 {
+                    // Collect gy == gh - 2 terrace bounds (or fallback to tg)
+                    int subIdx = st.GetBayIndex(gx, gh - 2, gz);
+                    if (subIdx >= 0 && st.Bays[subIdx].Damage != BayDamageState.Collapsed && st.Bays[subIdx].Damage != BayDamageState.Breached)
+                    {
+                        ref readonly var mb = ref st.Bays[subIdx];
+                        float ms = FloorTierScale(mb.Gy, gh - 1);
+                        float mx = originX + (mb.CenterXMm / 1000f - originX) * ms;
+                        float mz = originZ + (mb.CenterZMm / 1000f - originZ) * ms;
+                        float mhx = (mb.HalfXMm / 1000f) * ms;
+                        float mhz = (mb.HalfZMm / 1000f) * ms;
+                        mainCount++;
+                        mainTopY = Mathf.Max(mainTopY, mb.CenterYMm / 1000f + mb.HalfYMm / 1000f);
+                        mainMinX = Mathf.Min(mainMinX, mx - mhx); mainMaxX = Mathf.Max(mainMaxX, mx + mhx);
+                        mainMinZ = Mathf.Min(mainMinZ, mz - mhz); mainMaxZ = Mathf.Max(mainMaxZ, mz + mhz);
+                    }
+                }
+                if (tg == gh - 1)
+                {
                     int idx = st.GetBayIndex(gx, tg, gz);
                     if (idx < 0) continue;
-                    ref readonly var b = ref st.Bays[idx];
-                    float scale = FloorTierScale(b.Gy, gh - 1);
-                    float bx = originX + (b.CenterXMm / 1000f - originX) * scale;
-                    float bz = originZ + (b.CenterZMm / 1000f - originZ) * scale;
-                    float bhx = (b.HalfXMm / 1000f) * scale;
-                    float bhz = (b.HalfZMm / 1000f) * scale;
-                    float bTop = b.CenterYMm / 1000f + b.HalfYMm / 1000f;
-                    crownCount++;
-                    topY = Mathf.Max(topY, bTop);
-                    sumX += bx; sumZ += bz;
-                    minX = Mathf.Min(minX, bx - bhx); maxX = Mathf.Max(maxX, bx + bhx);
-                    minZ = Mathf.Min(minZ, bz - bhz); maxZ = Mathf.Max(maxZ, bz + bhz);
-                    if (bestHostIdx < 0) bestHostIdx = idx;
+                    ref readonly var cb = ref st.Bays[idx];
+                    float cs = FloorTierScale(cb.Gy, gh - 1);
+                    float cx = originX + (cb.CenterXMm / 1000f - originX) * cs;
+                    float cz = originZ + (cb.CenterZMm / 1000f - originZ) * cs;
+                    float chx = (cb.HalfXMm / 1000f) * cs;
+                    float chz = (cb.HalfZMm / 1000f) * cs;
+                    coreCount++;
+                    coreTopY = Mathf.Max(coreTopY, cb.CenterYMm / 1000f + cb.HalfYMm / 1000f);
+                    coreMinX = Mathf.Min(coreMinX, cx - chx); coreMaxX = Mathf.Max(coreMaxX, cx + chx);
+                    coreMinZ = Mathf.Min(coreMinZ, cz - chz); coreMaxZ = Mathf.Max(coreMaxZ, cz + chz);
                 }
             }
 
-        if (crownCount < 4) return;
-        float cw = Mathf.Max(4.8f, maxX - minX);
-        float cd = Mathf.Max(4.8f, maxZ - minZ);
-        Vector3 roofC = new Vector3((minX + maxX) * 0.5f, topY, (minZ + maxZ) * 0.5f);
+        if (mainCount < 4) return;
+        float mainW = Mathf.Max(6.0f, mainMaxX - mainMinX);
+        float mainD = Mathf.Max(6.0f, mainMaxZ - mainMinZ);
+        float mainCx = (mainMinX + mainMaxX) * 0.5f;
+        float mainCz = (mainMinZ + mainMaxZ) * 0.5f;
+
+        bool hasCore = coreCount >= 4;
+        float coreW = hasCore ? Mathf.Max(4.2f, coreMaxX - coreMinX) : mainW * 0.62f;
+        float coreD = hasCore ? Mathf.Max(4.2f, coreMaxZ - coreMinZ) : mainD * 0.62f;
+        float coreCx = hasCore ? (coreMinX + coreMaxX) * 0.5f : mainCx;
+        float coreCz = hasCore ? (coreMinZ + coreMaxZ) * 0.5f : mainCz;
+        float effectiveTopY = hasCore ? coreTopY : mainTopY;
+
+        float cw = hasCore ? coreW : mainW;
+        float cd = hasCore ? coreD : mainD;
+        Vector3 roofC = new Vector3(hasCore ? coreCx : mainCx, effectiveTopY, hasCore ? coreCz : mainCz);
         bool crownSteam = st.UpperCrownStyle == StructureStyle.Steampunk;
         var rng = new DetRng(st.Seed + 901u);
 
         if (crownSteam)
         {
-            // Dark iron cornice parapet around upper terrace shoulder below the attic core
-            float shoulderW = cw * 1.48f, shoulderD = cd * 1.48f;
-            meshData.AddBoxAO(roofC - Vector3.up * 3.30f, new Vector3(shoulderW, 0.28f, shoulderD), SteamIron, MatSteel, EmOff, 0.72f, 0.90f, 0.48f, 0.05f, 1f, floorBaseY);
+            // Graceful dark-slate lower Mansard slope tapering smoothly from gy==7 full tower width into gy==8 penthouse!
+            Vector3 lowerMansardBase = new Vector3(mainCx, mainTopY, mainCz);
+            meshData.AddBoxAO(lowerMansardBase + Vector3.up * 0.11f, new Vector3(mainW + 0.55f, 0.22f, mainD + 0.55f),
+                SteamIron, MatSteel, EmOff, 0.72f, 0.90f, 0.48f, 0.05f, 1f, floorBaseY);
+            meshData.AddFrustum(lowerMansardBase, mainW + 0.45f, mainD + 0.45f, coreW + 0.35f, coreD + 0.35f, 2.25f,
+                SteamSlate, MatSlateRoof, 0.25f, 0.94f, 0.62f, 0.05f, 1f, floorBaseY, capTop: true);
 
-            // Pitched dark-slate mansard roof with dormer attic windows (matching J's 2nd image!)
-            meshData.AddPitchedMansardRoof(roofC, cw + 0.55f, cd + 0.55f, 2.85f, SteamSlate, SteamIron, SteamBrick, SteamGlass, true, 0.05f, floorBaseY);
+            // Proportioned hipped dark-slate cupola roof atop gy==8 penthouse matching its exact coreW/coreD!
+            Vector3 cupolaBase = new Vector3(coreCx, effectiveTopY, coreCz);
+            meshData.AddPitchedMansardRoof(cupolaBase, coreW + 0.55f, coreD + 0.55f, 2.20f,
+                SteamSlate, SteamIron, SteamBrick, SteamGlass, addDormers: true, 0.05f, floorBaseY);
 
-            // 3 Tall brick/iron smokestacks rising proudly above mansard roof with puffing smoke plumes!
-            float[] cxOff = { -cw * 0.22f, 0.22f, cw * 0.24f };
-            float[] czOff = { -cd * 0.14f, cd * 0.16f, -cd * 0.12f };
-            float[] chH   = { 3.5f, 4.3f, 3.1f };
+            // Vintage NIGHT BAR bronze sign mounted cleanly on front lower Mansard ridge (well below top HUD!)
+            meshData.AddSignPanel(new Vector3(mainCx, mainTopY + 1.55f, mainMinZ + 0.85f), Vector3.back,
+                Mathf.Clamp(coreW * 0.78f, 3.4f, 4.8f), 1.48f, false, 8, SteamIron, true, false, Vector3.zero, true, 0f, floorBaseY);
+
+            // 3 Tall brick/iron smokestacks anchored on gy==7 Mansard terrace corners so flues & soft rising smoke stay clearly in frame!
+            float[] cxOff = { -mainW * 0.34f, -mainW * 0.16f, mainW * 0.34f };
+            float[] czOff = { -mainD * 0.26f,  mainD * 0.30f, -mainD * 0.24f };
+            float[] chH   = { 3.8f, 4.7f, 3.4f };
             for (int i = 0; i < 3; i++)
             {
-                Vector3 chBase = roofC + new Vector3(cxOff[i], 2.2f, czOff[i]);
+                Vector3 chBase = new Vector3(mainCx + cxOff[i], mainTopY + 0.6f, mainCz + czOff[i]);
                 meshData.AddChimneyStack(chBase, 0.42f, chH[i], i == 1 ? SteamIron : SteamBrick, SteamIron, 0.10f, outSmokePoints, floorBaseY);
             }
 
-            // Rooftop Vintage Bronze Roof Sign facing South camera!
-            meshData.AddSignPanel(roofC + new Vector3(0f, 3.85f, -cd * 0.24f), Vector3.back,
-                Mathf.Clamp(cw * 0.72f, 3.4f, 5.2f), 1.65f, false, 8, SteamIron, true, false, Vector3.zero, true, 0f, floorBaseY);
-
-            // Retrofitted Cyber beacon if CyberMixPermille >= 100!
+            // 10%+ Cyber retrofit on Steampunk crown: crisp vertical CJK neon blade sign on upper-left corner of gy==7 + cyan rooftop antenna
             if (st.CyberMixPermille >= 100)
             {
-                Vector3 antP = roofC + new Vector3(cw * 0.18f, 3.1f, cd * 0.15f);
-                meshData.AddCylinder(antP, 0.14f, 0.05f, 3.8f, 6, CyberDarkSteel, MatSteel, 0.75f, EmOff, true, 0.9f, 0.5f, 0f, 0f, floorBaseY);
-                meshData.AddBoxAO(antP + Vector3.up * 3.9f, new Vector3(0.32f, 0.32f, 0.32f), NeonCyan, MatSteel, EmDirectNeon, 0f, 1f, 1f, 0f, 0f, floorBaseY);
+                meshData.AddSignPanel(new Vector3(mainMinX - 0.55f, mainTopY - 1.6f, mainMinZ + 0.4f), Vector3.left,
+                    1.05f, 3.4f, true, st.Id % 2 == 0 ? 0 : 6, CyberDarkSteel, true, true, Vector3.right, false, 0f, floorBaseY);
+                Vector3 antP = cupolaBase + new Vector3(coreW * 0.18f, 2.2f, coreD * 0.15f);
+                meshData.AddCylinder(antP, 0.14f, 0.05f, 2.8f, 6, CyberDarkSteel, MatSteel, 0.75f, EmOff, true, 0.9f, 0.5f, 0f, 0f, floorBaseY);
+                meshData.AddBoxAO(antP + Vector3.up * 2.9f, new Vector3(0.32f, 0.32f, 0.32f), NeonCyan, MatSteel, EmDirectNeon, 0f, 1f, 1f, 0f, 0f, floorBaseY);
             }
         }
         else
         {
             // Stage 9F Cyberpunk Rooftop Slum Cluster (corrugated shack + HVAC boxes + elevated water tank + steel-truss glowing neon billboard + lattice mast + beacon)
-            float shW = Mathf.Min(3.8f, cw * 0.45f), shD = Mathf.Min(3.4f, cd * 0.45f), shH = 2.4f;
-            Vector3 sp = roofC + new Vector3(-cw * 0.16f, shH * 0.5f, cd * 0.12f);
+            float shW = Mathf.Min(3.8f, mainW * 0.40f), shD = Mathf.Min(3.4f, mainD * 0.40f), shH = 2.4f;
+            Vector3 cyberRoofC = new Vector3(mainCx, effectiveTopY, mainCz);
+            Vector3 sp = cyberRoofC + new Vector3(-cw * 0.16f, shH * 0.5f, cd * 0.12f);
             meshData.AddBoxAO(sp, new Vector3(shW, shH, shD), CyberCorrugated, MatCorrugated, EmOff, 0.45f, 0.92f, 0.50f, 0f, 0f, floorBaseY);
             meshData.AddBoxAO(sp + Vector3.up * (shH * 0.5f + 0.12f), new Vector3(shW + 0.35f, 0.22f, shD + 0.35f), CyberDarkSteel, MatSteel, EmOff, 0.65f, 0.94f, 0.45f, 0f, 0f, floorBaseY);
 
             for (int h = 0; h < 3; h++)
             {
-                Vector3 hp = roofC + new Vector3(rng.Range(-cw * 0.32f, cw * 0.32f), 0.45f, rng.Range(-cd * 0.32f, cd * 0.32f));
+                Vector3 hp = cyberRoofC + new Vector3(rng.Range(-cw * 0.32f, cw * 0.32f), 0.45f, rng.Range(-cd * 0.32f, cd * 0.32f));
                 meshData.AddBoxAO(hp, new Vector3(1.1f, 0.9f, 1.0f), (h % 2 == 0) ? CyberSteel : CyberDarkSteel, MatLouver, EmOff, 0.55f, 0.88f, 0.45f, 0f, 0f, floorBaseY);
             }
 
             // Elevated coolant/water tank on 4 steel legs
-            Vector3 wt = roofC + new Vector3(cw * 0.24f, 0f, -cd * 0.20f);
+            Vector3 wt = cyberRoofC + new Vector3(cw * 0.24f, 0f, -cd * 0.20f);
             meshData.AddStrut(wt + new Vector3(-0.45f, 0f, -0.45f), wt + new Vector3(-0.45f, 1.15f, -0.45f), 0.07f, CyberDarkSteel, 0.75f, 0.65f, 0f, 0f, MatSteel, floorBaseY);
             meshData.AddStrut(wt + new Vector3(0.45f, 0f, 0.45f), wt + new Vector3(0.45f, 1.15f, 0.45f), 0.07f, CyberDarkSteel, 0.75f, 0.65f, 0f, 0f, MatSteel, floorBaseY);
             meshData.AddCylinder(wt + Vector3.up * 1.1f, 0.78f, 0.78f, 1.8f, 8, CyberSteel, MatSteel, 0.65f, EmOff, true, 0.94f, 0.52f, 0f, 0f, floorBaseY);
 
             // Hero rooftop glowing neon sign billboard on steel A-frame struts!
             float bw = Mathf.Clamp(cw * 0.76f, 3.6f, 5.4f), bh = 1.95f;
-            Vector3 bp = roofC + new Vector3(0f, 1.25f + bh * 0.5f, -cd * 0.26f);
-            meshData.AddStrut(new Vector3(bp.x - bw * 0.34f, roofC.y, bp.z), new Vector3(bp.x - bw * 0.34f, bp.y, bp.z), 0.09f, CyberDarkSteel, 0.75f, 0.65f, 0f, 0f, MatSteel, floorBaseY);
-            meshData.AddStrut(new Vector3(bp.x + bw * 0.34f, roofC.y, bp.z), new Vector3(bp.x + bw * 0.34f, bp.y, bp.z), 0.09f, CyberDarkSteel, 0.75f, 0.65f, 0f, 0f, MatSteel, floorBaseY);
+            Vector3 bp = cyberRoofC + new Vector3(0f, 1.25f + bh * 0.5f, -cd * 0.26f);
+            meshData.AddStrut(new Vector3(bp.x - bw * 0.34f, cyberRoofC.y, bp.z), new Vector3(bp.x - bw * 0.34f, bp.y, bp.z), 0.09f, CyberDarkSteel, 0.75f, 0.65f, 0f, 0f, MatSteel, floorBaseY);
+            meshData.AddStrut(new Vector3(bp.x + bw * 0.34f, cyberRoofC.y, bp.z), new Vector3(bp.x + bw * 0.34f, bp.y, bp.z), 0.09f, CyberDarkSteel, 0.75f, 0.65f, 0f, 0f, MatSteel, floorBaseY);
             meshData.AddSignPanel(bp, Vector3.back, bw, bh, false, HorizCyberSigns[st.Id % HorizCyberSigns.Length], CyberDarkSteel, true, false, Vector3.zero, false, 0f, floorBaseY);
 
             // Tall antenna mast + red warning beacon
-            Vector3 mp = roofC + new Vector3(-cw * 0.22f, shH, cd * 0.14f);
+            Vector3 mp = cyberRoofC + new Vector3(-cw * 0.22f, shH, cd * 0.14f);
             meshData.AddCylinder(mp, 0.16f, 0.05f, 5.2f, 6, CyberDarkSteel, MatSteel, 0.78f, EmOff, true, 0.9f, 0.55f, 0f, 0f, floorBaseY);
             meshData.AddBoxAO(mp + Vector3.up * 3.2f, new Vector3(1.5f, 0.10f, 0.10f), CyberAccentRust, MatSteel, EmOff, 0.7f, 0.9f, 0.7f, 0f, 0f, floorBaseY);
             meshData.AddBoxAO(mp + Vector3.up * 5.35f, new Vector3(0.32f, 0.32f, 0.32f), new Color(1f, 0.14f, 0.1f), MatSteel, EmBeacon, 0f, 1f, 1f, 0f, 0f, floorBaseY);
 
             // If 50/50 or 90/10 mixed, add 1 steaming iron exhaust pipe on roof for industrial grit
             if (st.CyberMixPermille <= 920)
-                meshData.AddChimneyStack(roofC + new Vector3(cw * 0.24f, 0f, cd * 0.22f), 0.32f, 3.2f, SteamIron, SteamBrass, 0.12f, outSmokePoints, floorBaseY);
+                meshData.AddChimneyStack(cyberRoofC + new Vector3(cw * 0.24f, 0f, cd * 0.22f), 0.32f, 3.2f, SteamIron, SteamBrass, 0.12f, outSmokePoints, floorBaseY);
         }
     }
 
