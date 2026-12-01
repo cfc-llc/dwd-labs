@@ -83,12 +83,13 @@ Shader "Stage12/BreakingWave"
 
                 if (_IsFoamPlume > 0.5)
                 {
-                    float fShade = saturate(ndotl * 0.65 + 0.35);
-                    float3 foamCol = lerp(float3(0.70, 0.81, 0.91), float3(0.99, 1.00, 1.00), fShade) * (1.0 + jitter * 0.45);
+                    float qN = floor(ndotl * 4.0) / 4.0;
+                    float fShade = saturate(lerp(ndotl, qN, 0.62) * 0.78 + 0.22);
+                    float3 foamCol = lerp(float3(0.54, 0.71, 0.86), float3(1.00, 1.00, 1.00), fShade) * (1.0 + jitter * 0.85);
                     foamCol += float3(0.14, 0.50, 0.56) * saturate(-flatN.y) * 0.32;
                     foamCol = MixFog(foamCol, input.fogCoord);
                     float wingAlpha = smoothstep(1.0, 0.85, abs(u));
-                    float fringeAlpha = smoothstep(1.0, 0.72, s);
+                    float fringeAlpha = smoothstep(1.0, 0.78, s);
                     return half4(foamCol, saturate(wingAlpha * fringeAlpha));
                 }
 

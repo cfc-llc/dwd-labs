@@ -92,6 +92,7 @@ Shader "Stage12/LowPolyOcean"
                 float4 positionOS : POSITION;
                 float2 uv0 : TEXCOORD0; // x = bedElevationM, y = floodZone
                 float2 uv1 : TEXCOORD1; // x = deterministic per-triangle Low-Poly tint jitter
+                float2 uv2 : TEXCOORD2; // triangle centroid XZ for crisp flat-per-triangle Low-Poly shading
             };
 
             struct Varyings
@@ -346,9 +347,11 @@ Shader "Stage12/LowPolyOcean"
             {
                 Varyings o;
                 float2 localXZ = input.positionOS.xz;
+                float2 centXZ = input.uv2;
                 float bedM = input.uv0.x;
                 float zone = input.uv0.y;
 
+                // Corner vertex 3D displacement (exact CPU parity & watertight Low-Poly mesh)
                 float rawStokesY = EvalWaveY(localXZ);
                 float waveY = rawStokesY;
                 float disturbY = 0.0;
@@ -359,14 +362,22 @@ Shader "Stage12/LowPolyOcean"
                 float4 breakerMeta = float4(0.0, 0.0, 0.0, 0.0);
                 float shoalScale = 1.0;
 
+                // Per-triangle centroid attributes (pure flat per-triangle color/foam with zero smooth gradient wash!)
+                float cStokesY = rawStokesY;
+                float cWaveY = rawStokesY;
+                float cDisturbFoam = 0.0;
+                float4 cBreakerMeta = float4(0.0, 0.0, 0.0, 0.0);
+
                 if (zone > 0.5 && zone < 1.5)
                 {
                     surfaceY = _ReservoirLevelM + waveY * 0.08;
+                    cWaveY = EvalWaveY(centXZ) * 0.08;
                 }
                 else if (zone >= 1.5)
                 {
                     float wMul = (_DamBreached > 0.5 || _ValleyFloodLevelM > bedM) ? 0.15 : 0.0;
                     surfaceY = _ValleyFloodLevelM + waveY * wMul;
+                    cWaveY = EvalWaveY(centXZ) * wMul;
                 }
                 else
                 {
@@ -374,13 +385,26 @@ Shader "Stage12/LowPolyOcean"
                     {
                         disturbY = EvalDisturbanceY(localXZ, disturbFoam);
                         EvalBreaker3DCurl(localXZ, curlDXZ, curlExtraY, breakerMeta);
+
+                        cStokesY = EvalWaveY(centXZ);
+                        float cDisturbY = EvalDisturbanceY(centXZ, cDisturbFoam);
+                        float2 unusedDXZ;
+                        float cCurlExtraY;
+                        EvalBreaker3DCurl(centXZ, unusedDXZ, cCurlExtraY, cBreakerMeta);
+                        cWaveY = cStokesY + cDisturbY + cCurlExtraY;
+                    }
+                    else
+                    {
+                        cWaveY = EvalWaveY(centXZ);
                     }
                     float stillDepth = max(0.0, _SeaLevelM - bedM);
                     shoalScale = (bedM >= 2.2) ? 0.0 : clamp(stillDepth / 3.5, 0.14, 1.0);
                     waveY = (waveY + disturbY + curlExtraY) * shoalScale;
+                    cWaveY *= shoalScale;
+                    cStokesY *= shoalScale;
+                    cDisturbFoam *= shoalScale;
+                    cBreakerMeta *= shoalScale;
                     curlDXZ *= shoalScale;
-                    disturbFoam *= shoalScale;
-                    breakerMeta *= shoalScale;
                     surfaceY = _SeaLevelM + waveY;
                 }
 
@@ -390,11 +414,11 @@ Shader "Stage12/LowPolyOcean"
 
                 o.posWS = posWS;
                 o.positionCS = TransformWorldToHClip(posWS);
-                o.localXZ = localXZ;
-                o.hydroInfo = float4(depthM, waveY, disturbFoam, input.uv1.x);
+                o.localXZ = centXZ;
+                o.hydroInfo = float4(depthM, cWaveY, cDisturbFoam, input.uv1.x);
                 o.fogCoord = ComputeFogFactor(o.positionCS.z);
-                o.breakerMeta = breakerMeta;
-                o.stokesY = rawStokesY * shoalScale;
+                o.breakerMeta = cBreakerMeta;
+                o.stokesY = cStokesY;
                 return o;
             }
 
@@ -416,8 +440,8 @@ Shader "Stage12/LowPolyOcean"
                 float3 lDir = normalize(mainLight.direction);
 
                 float ndotl = saturate(dot(flatN, lDir));
-                // Wet Low-Poly facet contrast: crisp dark abyssal troughs + sunlit emerald wave-crest SSS (zero matte plastic grey)
-                float facetShade = lerp(ndotl, floor(ndotl * 5.0) / 5.0, 0.28);
+                // Bold flat Low-Poly facet contrast: stepped facet planes + crisp deep abyssal troughs & glowing emerald ridge SSS
+                float facetShade = lerp(ndotl, floor(ndotl * 4.0) / 4.0, 0.58);
                 float3 skyAmb = max(SampleSH(float3(0.0, 1.0, 0.0)), float3(0.05, 0.09, 0.14));
 
                 float absorb = 1.0 - exp(-max(0.0, depthM) * 0.65);
@@ -444,12 +468,12 @@ Shader "Stage12/LowPolyOcean"
                 litWater += barrelJade * (bMeta.x * 1.15) * (0.65 + 0.85 * backLit) * (1.0 - bMeta.y * 0.70);
                 litWater = lerp(litWater, reflSky, fresnel * lerp(0.54, 0.34, _StormMix) * (1.0 - bMeta.y * 0.45));
 
-                // Crisp wet sun glints
+                // Crisp flat-faceted crystal sun glints
                 float3 halfV = normalize(lDir + viewDir);
-                float spec = pow(saturate(dot(flatN, halfV)), 96.0) * (1.0 - _StormMix * 0.22);
-                litWater += mainLight.color * (spec * 1.65);
+                float spec = pow(saturate(dot(flatN, halfV)), 64.0) * (1.0 - _StormMix * 0.22);
+                litWater += mainLight.color * (spec * 1.45);
 
-                // Sharp angular foam ONLY on Stokes crests, C-barrel lip, and crashing whitewater bore (keeping rising wall & barrel hollow crystal dark-emerald!)
+                // Sharp angular Low-Poly foam cut ONLY on Stokes crests, C-barrel lip, and crashing whitewater bore
                 float crestFoam = smoothstep(2.6, 5.4, input.stokesY) * smoothstep(0.05, 0.22, 1.0 - flatN.y) * (1.0 - saturate(bMeta.x + bMeta.y));
                 float surfFoam = smoothstep(0.55, 0.04, depthM) * step(0.45, saturate(sin(depthM * 7.5 - _OceanSimTime * 3.5)));
 
@@ -464,8 +488,8 @@ Shader "Stage12/LowPolyOcean"
                 }
 
                 float totalFoam = saturate(crestFoam * 0.82 + surfFoam * 0.68 + wakeFoam * 0.72 + disturbFoam * 0.92 + bMeta.z * 0.95 + bMeta.w * 0.95);
-                totalFoam = smoothstep(0.20, 0.62, totalFoam);
-                float3 foamShaded = lerp(float3(0.70, 0.81, 0.91), _FoamColor.rgb, saturate(facetShade * 0.75 + 0.25));
+                totalFoam = smoothstep(0.30, 0.44, totalFoam);
+                float3 foamShaded = lerp(float3(0.58, 0.74, 0.88), _FoamColor.rgb, saturate(facetShade * 0.85 + 0.15));
                 float3 finalRgb = lerp(litWater, foamShaded, totalFoam);
                 finalRgb = MixFog(finalRgb, input.fogCoord);
 

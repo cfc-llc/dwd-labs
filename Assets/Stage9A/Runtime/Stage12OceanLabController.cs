@@ -518,16 +518,16 @@ public class Stage12OceanLabController : MonoBehaviour
         float[] xs, zs;
         if (extendApron)
         {
-            var xList = new List<float>(120) { -240f };
-            for (int i = 1; i <= 16; i++) xList.Add(Mathf.Lerp(-240f, -96f, i / 16f));
-            for (int i = 1; i <= 88; i++) xList.Add(Mathf.Lerp(-96f, 44f, i / 88f));
-            for (int i = 1; i <= 14; i++) xList.Add(Mathf.Lerp(44f, 96f, i / 14f));
+            var xList = new List<float>(72) { -240f };
+            for (int i = 1; i <= 14; i++) xList.Add(Mathf.Lerp(-240f, -96f, i / 14f));
+            for (int i = 1; i <= 42; i++) xList.Add(Mathf.Lerp(-96f, 44f, i / 42f));
+            for (int i = 1; i <= 12; i++) xList.Add(Mathf.Lerp(44f, 96f, i / 12f));
             xs = xList.ToArray();
 
-            var zList = new List<float>(118) { -188f };
-            for (int i = 1; i <= 18; i++) zList.Add(Mathf.Lerp(-188f, -68f, i / 18f));
-            for (int i = 1; i <= 80; i++) zList.Add(Mathf.Lerp(-68f, 68f, i / 80f));
-            for (int i = 1; i <= 18; i++) zList.Add(Mathf.Lerp(68f, 188f, i / 18f));
+            var zList = new List<float>(72) { -188f };
+            for (int i = 1; i <= 14; i++) zList.Add(Mathf.Lerp(-188f, -68f, i / 14f));
+            for (int i = 1; i <= 40; i++) zList.Add(Mathf.Lerp(-68f, 68f, i / 40f));
+            for (int i = 1; i <= 14; i++) zList.Add(Mathf.Lerp(68f, 188f, i / 14f));
             zs = zList.ToArray();
             oceanMeshNx = xs.Length - 1;
             oceanMeshNz = zs.Length - 1;
@@ -557,7 +557,7 @@ public class Stage12OceanLabController : MonoBehaviour
                 float localCellX = ix == 0 ? (xs[1] - xs[0]) : (ix == nx ? (xs[nx] - xs[nx - 1]) : 0.5f * (xs[ix + 1] - xs[ix - 1]));
                 bool keepExact = ix == 0 || ix == nx || iz == 0 || iz == nz ||
                     (isDamMap && baseX >= -28f && baseX <= 76f && Mathf.Abs(baseZ) <= 26f);
-                float jScale = extendApron ? 0.24f : 0.34f;
+                float jScale = extendApron ? 0.36f : 0.34f;
                 float jx = keepExact ? 0f : HashSigned(ix, iz, 17) * localCellX * jScale;
                 float jz = keepExact ? 0f : HashSigned(ix, iz, 53) * localCellZ * jScale;
                 gridPos[iz * (nx + 1) + ix] = new Vector2(baseX + jx, baseZ + jz);
@@ -569,6 +569,7 @@ public class Stage12OceanLabController : MonoBehaviour
         oceanBaseVerts = new Vector3[vCount];
         var uvs0 = new Vector2[vCount];
         var uvs1 = new Vector2[vCount];
+        var uvs2 = new Vector2[vCount];
         var tris = new int[vCount];
 
         int vi = 0;
@@ -588,14 +589,19 @@ public class Stage12OceanLabController : MonoBehaviour
 
                 for (int t = 0; t < 2; t++)
                 {
-                    float tint = HashSigned(ix * 2 + t, iz, 131) * 0.085f;
+                    float tint = HashSigned(ix * 2 + t, iz, 131) * 0.145f;
                     Vector2 jv = new Vector2(tint, t);
+                    Vector2 p0 = triPts[t * 3];
+                    Vector2 p1 = triPts[t * 3 + 1];
+                    Vector2 p2 = triPts[t * 3 + 2];
+                    Vector2 cent = (p0 + p1 + p2) * (1f / 3f);
                     for (int k = 0; k < 3; k++)
                     {
                         Vector2 p = triPts[t * 3 + k];
                         oceanBaseVerts[vi] = new Vector3(p.x, 0f, p.y);
                         uvs0[vi] = SampleBedAndZoneAtLocalXZ(tf, p.x, p.y);
                         uvs1[vi] = jv;
+                        uvs2[vi] = cent;
                         tris[vi] = vi;
                         vi++;
                     }
@@ -607,6 +613,7 @@ public class Stage12OceanLabController : MonoBehaviour
         oceanMesh.vertices = oceanBaseVerts;
         oceanMesh.uv = uvs0;
         oceanMesh.uv2 = uvs1;
+        oceanMesh.SetUVs(2, uvs2);
         oceanMesh.triangles = tris;
         oceanMesh.RecalculateNormals();
         oceanMesh.bounds = new Bounds(new Vector3(-72f, 0f, 0f), new Vector3(380f, 65f, 410f));
@@ -813,8 +820,8 @@ public class Stage12OceanLabController : MonoBehaviour
         root.gameObject.SetActive(World.Terrain.SeaMonster.Active != 0);
     }
 
-    const int BreakerWSegs = 24;
-    const int BreakerFoamSegs = 7;
+    const int BreakerWSegs = 14;
+    const int BreakerFoamSegs = 4;
 
     void BuildBreakingWaveVisuals()
     {
@@ -917,29 +924,29 @@ public class Stage12OceanLabController : MonoBehaviour
             float latCore = 1f / (1f + uLatC * uLatC * uLatC);
             float billow = (0.85f + 0.35f * Mathf.Sin(u * 13.5f + simT * 2.2f) + 0.20f * Mathf.Cos(u * 29.0f - simT * 3.1f)) * latCore;
             float teeth = 0.5f + 0.5f * Mathf.Sin(u * 34.0f + simT * 3.5f);
-            float jitX = HashSigned(iz, ic, 307) * 0.55f * foamScale * latCore;
-            float jitY = HashSigned(iz, ic, 317) * 0.55f * foamScale * latCore;
+            float jitX = HashSigned(iz, ic, 307) * 0.85f * foamScale * latCore;
+            float jitY = HashSigned(iz, ic, 317) * 0.85f * foamScale * latCore;
 
-            if (ic <= 4)
+            if (ic <= 2)
             {
-                float tArch = ic / 4f;
+                float tArch = ic / 2f;
                 Vector3 lip = EvalLipSurfaceLocal(side, Mathf.Lerp(1.0f, 2.6f, tArch));
                 float bulge = Mathf.Sin(tArch * Mathf.PI * 0.88f) * foamScale * billow;
                 float slamSpread = 1f + slam * 1.25f;
-                lip.x += bulge * Mathf.Lerp(-0.15f, 1.15f, tArch) * slamSpread + jitX * 0.55f;
-                lip.y += bulge * Mathf.Lerp(0.15f, 1.20f, Mathf.Sin(tArch * Mathf.PI)) + jitY * 0.55f;
+                lip.x += bulge * Mathf.Lerp(-0.15f, 1.15f, tArch) * slamSpread + jitX * 0.65f;
+                lip.y += bulge * Mathf.Lerp(0.15f, 1.20f, Mathf.Sin(tArch * Mathf.PI)) + jitY * 0.65f;
                 return lip;
             }
             else
             {
-                float tCurt = (ic - 4) / (float)(BreakerFoamSegs - 4);
+                float tCurt = (ic - 2) / (float)(BreakerFoamSegs - 2);
                 Vector3 tip = EvalLipSurfaceLocal(side, 2.7f);
                 float surfFloor = seaLevelM - 0.5f;
                 float openCurtainDrop = tip.y - (0.55f + 0.85f * teeth) * foamScale;
                 float slamDrop = Mathf.Max(surfFloor, tip.y * (0.28f + 0.24f * teeth) - 2.6f);
                 float targetBottom = Mathf.Lerp(openCurtainDrop, slamDrop, slam);
-                tip.y = Mathf.Lerp(tip.y + 0.10f * foamScale, targetBottom, tCurt) + jitY * 0.55f;
-                tip.x += Mathf.Lerp(0.35f, 1.25f + slam * 6.8f, tCurt) * foamScale * billow * 0.55f + jitX * 0.55f;
+                tip.y = Mathf.Lerp(tip.y + 0.10f * foamScale, targetBottom, tCurt) + jitY * 0.65f;
+                tip.x += Mathf.Lerp(0.35f, 1.25f + slam * 6.8f, tCurt) * foamScale * billow * 0.55f + jitX * 0.65f;
                 return tip;
             }
         }
@@ -961,8 +968,8 @@ public class Stage12OceanLabController : MonoBehaviour
 
                 Vector2 uv00 = new Vector2(u0, ct0), uv10 = new Vector2(u1, ct0);
                 Vector2 uv01 = new Vector2(u0, ct1), uv11 = new Vector2(u1, ct1);
-                float jA = HashSigned(iz * 2, ic + 50, 97) * 0.10f;
-                float jB = HashSigned(iz * 2 + 1, ic + 50, 97) * 0.10f;
+                float jA = HashSigned(iz * 2, ic + 50, 97) * 0.15f;
+                float jB = HashSigned(iz * 2 + 1, ic + 50, 97) * 0.15f;
 
                 bw.FoamVerts[vi] = p00; bw.FoamUv0[vi] = uv00; bw.FoamUv1[vi] = new Vector2(jA, 0.2f); vi++;
                 bw.FoamVerts[vi] = p01; bw.FoamUv0[vi] = uv01; bw.FoamUv1[vi] = new Vector2(jA, 0.2f); vi++;
