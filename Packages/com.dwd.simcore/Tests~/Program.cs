@@ -2671,9 +2671,11 @@ namespace Dwd.SimCore.Tests
             float halfW = (br.WidthM.Raw / 65536f) * 0.5f;
             if (Math.Abs(side) > halfW + 8f) return 0f;
             float latT = Math.Max(0f, Math.Min(1f, 1f - Math.Abs(side) / (halfW + 6f)));
-            float u = (fwd - 2f) / 12f;
-            float baseRampM = Math.Min(7.5f, (br.CurrentHeightMm * 420 / 1000) / 1000f);
-            return (baseRampM * latT) / (1f + u * u * 1.35f);
+            float uBack = (fwd + 8f) / 10f;
+            float uFront = (fwd - 10f) / 8f;
+            float riseM = Math.Min(6.2f, (br.CurrentHeightMm * 360 / 1000) / 1000f) / (1f + uBack * uBack * 1.45f);
+            float troughM = Math.Min(2.8f, (br.CurrentHeightMm * 160 / 1000) / 1000f) / (1f + uFront * uFront * 1.65f);
+            return (riseM - troughM) * latT;
         }
 
         private static void TestStage12CBreakingRogueWave()

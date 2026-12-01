@@ -535,9 +535,13 @@ namespace Dwd.SimCore
             if (Fix32.Abs(side) > halfW + Fix32.FromInt(8)) return Fix32.Zero;
 
             Fix32 latT = Fix32.Clamp(Fix32.One - Fix32.Abs(side) / (halfW + Fix32.FromInt(6)), Fix32.Zero, Fix32.One);
-            Fix32 u = (fwd - Fix32.FromInt(2)) / Fix32.FromInt(12);
-            Fix32 baseRampM = Fix32.Min(Fix32.FromMilli(7500), Fix32.FromMilli((br.CurrentHeightMm * 420) / 1000));
-            return (baseRampM * latT) / (Fix32.One + u * u * Fix32.FromMilli(1350));
+            Fix32 uBack = (fwd + Fix32.FromInt(8)) / Fix32.FromInt(10);
+            Fix32 uFront = (fwd - Fix32.FromInt(10)) / Fix32.FromInt(8);
+            Fix32 riseM = Fix32.Min(Fix32.FromMilli(6200), Fix32.FromMilli((br.CurrentHeightMm * 360) / 1000))
+                        / (Fix32.One + uBack * uBack * Fix32.FromMilli(1450));
+            Fix32 troughM = Fix32.Min(Fix32.FromMilli(2800), Fix32.FromMilli((br.CurrentHeightMm * 160) / 1000))
+                          / (Fix32.One + uFront * uFront * Fix32.FromMilli(1650));
+            return (riseM - troughM) * latT;
         }
 
         private static int EvalBreakingWallHeightMm(in BreakingWaveState br, Fix32 x, Fix32 z)

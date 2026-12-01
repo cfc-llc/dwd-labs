@@ -209,10 +209,11 @@ Shader "Stage12/LowPolyOcean"
                             if (abs(side) <= halfW + 8.0)
                             {
                                 float latT = saturate(1.0 - abs(side) / (halfW + 6.0));
-                                float u = (fwd - 2.0) / 12.0;
-                                float baseRamp = min(7.5, bGeom[b].y * 0.42);
-                                float rampY = (baseRamp * latT) / (1.0 + u * u * 1.35);
-                                deltaY += rampY;
+                                float uBack = (fwd + 8.0) / 10.0;
+                                float uFront = (fwd - 10.0) / 8.0;
+                                float riseY = min(6.2, bGeom[b].y * 0.36) / (1.0 + uBack * uBack * 1.45);
+                                float troughY = min(2.8, bGeom[b].y * 0.16) / (1.0 + uFront * uFront * 1.65);
+                                deltaY += (riseY - troughY) * latT;
                                 float lipWash = smoothstep(5.0, 14.0, fwd) * smoothstep(19.0, 12.0, fwd) * latT * bGeom[b].z;
                                 disturbFoam = saturate(disturbFoam + lipWash * 0.85);
                             }

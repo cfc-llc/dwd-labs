@@ -2,11 +2,12 @@ Shader "Stage12/BreakingWave"
 {
     Properties
     {
-        _BaseIndigo ("Deep Wall Indigo", Color) = (0.010, 0.072, 0.158, 1)
+        _BaseIndigo ("Deep Wall Indigo", Color) = (0.007, 0.058, 0.140, 1)
         _SssTurquoise ("Translucent Throat Turquoise", Color) = (0.04, 0.80, 0.78, 1)
         _CrestGlow ("Thin Lip Jade Glow", Color) = (0.34, 0.96, 0.86, 1)
         _FoamColor ("Sunlit Lip Foam", Color) = (0.98, 0.99, 1.00, 1)
         _CurlProgress ("Curl Progress (0..1)", Float) = 0.85
+        _IsFoamPlume ("Is Foam Plume (0=Water,1=Foam)", Float) = 0.0
     }
     SubShader
     {
@@ -34,6 +35,7 @@ Shader "Stage12/BreakingWave"
                 float4 _CrestGlow;
                 float4 _FoamColor;
                 float _CurlProgress;
+                float _IsFoamPlume;
             CBUFFER_END
 
             struct Attributes
@@ -79,6 +81,17 @@ Shader "Stage12/BreakingWave"
                 float facetShade = lerp(ndotl, floor(ndotl * 5.0) / 5.0, 0.30);
                 float3 skyAmb = max(SampleSH(float3(0.0, 1.0, 0.0)), float3(0.07, 0.12, 0.18));
 
+                if (_IsFoamPlume > 0.5)
+                {
+                    float fShade = saturate(ndotl * 0.65 + 0.35);
+                    float3 foamCol = lerp(float3(0.70, 0.81, 0.91), float3(0.99, 1.00, 1.00), fShade) * (1.0 + jitter * 0.45);
+                    foamCol += float3(0.14, 0.50, 0.56) * saturate(-flatN.y) * 0.32;
+                    foamCol = MixFog(foamCol, input.fogCoord);
+                    float wingAlpha = smoothstep(1.0, 0.85, abs(u));
+                    float fringeAlpha = smoothstep(1.0, 0.72, s);
+                    return half4(foamCol, saturate(wingAlpha * fringeAlpha));
+                }
+
                 // Deep dark barrel cavity vs vivid backlit emerald-turquoise SSS throat!
                 float caveShadow = smoothstep(0.10, 0.48, s) * smoothstep(0.80, 0.36, s);
                 float rib = sin(u * 42.0 + s * 6.0) * 0.06;
@@ -102,12 +115,13 @@ Shader "Stage12/BreakingWave"
                 float spec = pow(saturate(dot(flatN, halfV)), 96.0);
                 bodyLit += mainLight.color * (spec * 1.55);
 
-                // Blazing sunlit crest foam along plunging curling lip + water-rib streaks
+                // Crisp sunlit crest foam hugging only the actual plunging curling lip edge
                 float streak = saturate(0.50 + 0.50 * sin(u * 32.0 + s * 16.0 - _Time.y * 3.0));
-                float lipBand = smoothstep(0.74, 0.91, s) * smoothstep(0.25, 0.85, _CurlProgress);
-                float toeWash = smoothstep(0.12, 0.01, s) * streak * 0.42;
+                float lipWave = 0.84 + 0.03 * sin(u * 19.0 + _Time.y * 1.8);
+                float lipBand = smoothstep(lipWave, 0.96, s) * smoothstep(0.25, 0.85, _CurlProgress);
+                float toeWash = smoothstep(0.10, 0.01, s) * streak * 0.32;
                 float foamAmt = saturate(lipBand * (0.76 + 0.24 * streak) + toeWash);
-                foamAmt = smoothstep(0.20, 0.55, foamAmt);
+                foamAmt = smoothstep(0.22, 0.55, foamAmt);
 
                 float3 foamShaded = _FoamColor.rgb * lerp(float3(0.74, 0.83, 0.92), float3(1.0, 1.0, 1.0), ndotl);
                 float3 finalRgb = lerp(bodyLit, foamShaded, foamAmt);
