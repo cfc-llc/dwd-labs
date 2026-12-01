@@ -12,9 +12,10 @@ using UnityEngine.Rendering;
 using Debug = UnityEngine.Debug;
 
 /// <summary>
-/// Stage 14: Multi-Style Procedural Destructible Buildings & Bridges Lab (--destructlab / --bench14-destruct).
-/// Supports Steampunk <-> Cyberpunk 4-layer penetration blending (0%..100%), localized shell breach with
-/// exposed internal skeletons, pier/column load-bearing connectivity collapse, falling tilted chunks, and rubble rerouting.
+/// Stage 14B: Multi-Style Procedural Destructible Buildings & Bridges Lab (--destructlab / --bench14-destruct).
+/// Uses Stage 9F-grade compound procedural geometry & Stage8F PBR shading across Cyberpunk <-> Steampunk
+/// 4-layer penetration blending (0%..100%), non-binary localized craters with exposed structural skeletons,
+/// rotating brass windmills, soft translucent chimney smoke/steam plumes, and dusk/daylight lighting toggle [L].
 /// </summary>
 public class Stage14DestructLabController : MonoBehaviour
 {
@@ -28,14 +29,17 @@ public class Stage14DestructLabController : MonoBehaviour
     const float WorldOffsetZ = 185f;
     const float FixedSimDt = 0.05f;
 
-    // Sandbox & Weapon state
+    // Sandbox, Lighting & Weapon state
     int sandboxCyberMixPct = 10; // Default to J's signature 10% Cyber + 90% Steampunk!
     StructureArchetype sandboxArch = StructureArchetype.Skyscraper;
     uint currentSeed = 14001u;
     int weaponMode = 0; // 0 = Local Wall Breacher, 1 = Pier/Column Buster, 2 = Heavy Demolition
+    bool useAuroraDusk = true;
+    string savedAtmosphereState = "noon";
 
     bool isPaused;
     float simAccum;
+    float smokeEmitTimer;
     readonly Stopwatch simSw = new Stopwatch();
     double accumStepMs;
     int stepSamples;
@@ -43,9 +47,9 @@ public class Stage14DestructLabController : MonoBehaviour
     readonly List<DestructEvent> evScratch = new List<DestructEvent>(64);
 
     // Camera orbit
-    float orbitYaw = 36f;
-    float orbitPitch = 24f;
-    float orbitDist = 42f;
+    float orbitYaw = 34f;
+    float orbitPitch = 20f;
+    float orbitDist = 40f;
     Vector3 focusLocal = new Vector3(0f, 11f, 0f);
     bool rmbDraggingCam;
     Vector2 rmbLastPos;
@@ -58,15 +62,23 @@ public class Stage14DestructLabController : MonoBehaviour
     Material roadMat;
     Material convoyBlueMat;
     Material convoyGoldMat;
+    Material windmillBladeMat;
+    Material fxChimneySmokeMat;
     Material fxSteamMat;
+    Material fxBlastSmokeMat;
     Material fxSparkMat;
-    Material fxSmokeMat;
     Material fxTracerMat;
+    Mesh smokeQuadMesh;
+    MaterialPropertyBlock smokeMpb;
 
+    readonly Stage14ArchitectureMeshBuilder archBuilder = new Stage14ArchitectureMeshBuilder();
     readonly Dictionary<int, StructVisual> structVisuals = new Dictionary<int, StructVisual>(8);
     readonly Dictionary<int, ChunkVisual> chunkVisuals = new Dictionary<int, ChunkVisual>(16);
     readonly List<GameObject> convoyVisuals = new List<GameObject>(8);
-    readonly List<ActiveParticle> activeFx = new List<ActiveParticle>(128);
+    readonly List<ActiveSmokePuff> activeSmoke = new List<ActiveSmokePuff>(180);
+    readonly List<ActiveFxPiece> activeFx = new List<ActiveFxPiece>(96);
+    readonly List<Mesh> envMeshes = new List<Mesh>(16);
+    readonly List<Light> warmStreetLights = new List<Light>(8);
     GameObject rubbleGroupGo;
     Mesh rubbleMesh;
     int lastRubbleCount = -1;
@@ -88,6 +100,9 @@ public class Stage14DestructLabController : MonoBehaviour
         public MeshFilter Mf;
         public MeshCollider Mc;
         public Mesh Mesh;
+        public readonly List<Stage14ArchitectureMeshBuilder.SmokeEmitterPoint> SmokePoints = new List<Stage14ArchitectureMeshBuilder.SmokeEmitterPoint>(8);
+        public readonly List<Stage14ArchitectureMeshBuilder.WindmillAnchor> WindmillAnchors = new List<Stage14ArchitectureMeshBuilder.WindmillAnchor>(2);
+        public readonly List<Transform> WindmillHubs = new List<Transform>(2);
     }
 
     class ChunkVisual
@@ -97,12 +112,24 @@ public class Stage14DestructLabController : MonoBehaviour
         public Mesh Mesh;
     }
 
-    class ActiveParticle
+    class ActiveSmokePuff
+    {
+        public GameObject Go;
+        public MeshRenderer Mr;
+        public Vector3 Vel;
+        public float Age;
+        public float MaxLife;
+        public float StartScale;
+        public float EndScale;
+        public float MaxAlpha;
+        public float Seed;
+    }
+
+    class ActiveFxPiece
     {
         public GameObject Go;
         public Vector3 Vel;
         public float ExpireAt;
-        public float GrowRate;
         public bool Gravity;
     }
 
@@ -138,7 +165,11 @@ public class Stage14DestructLabController : MonoBehaviour
     {
         if (IsActive) return;
         IsActive = true;
+        if (bootstrap != null && bootstrap.stage8Controller != null)
+            savedAtmosphereState = bootstrap.stage8Controller.currentState ?? "noon";
+        useAuroraDusk = true;
         EnsureMaterials();
+        ApplyLabLighting();
         LoadScenario(DestructScenarioId.MixedTower10Cyber90Steam, 14001u);
     }
 
@@ -147,11 +178,14 @@ public class Stage14DestructLabController : MonoBehaviour
         if (!IsActive) return;
         IsActive = false;
         DestroyLabObjects();
+        if (bootstrap != null && bootstrap.stage8Controller != null)
+            bootstrap.stage8Controller.SetState(string.IsNullOrEmpty(savedAtmosphereState) ? "noon" : savedAtmosphereState);
     }
 
     void OnDestroy()
     {
         DestroyLabObjects();
+        if (smokeQuadMesh != null) { Destroy(smokeQuadMesh); smokeQuadMesh = null; }
         if (whiteTex != null) { Destroy(whiteTex); whiteTex = null; }
     }
 
@@ -163,7 +197,12 @@ public class Stage14DestructLabController : MonoBehaviour
         foreach (var kv in chunkVisuals)
             if (kv.Value.Mesh != null) Destroy(kv.Value.Mesh);
         chunkVisuals.Clear();
+        for (int i = 0; i < envMeshes.Count; i++)
+            if (envMeshes[i] != null) Destroy(envMeshes[i]);
+        envMeshes.Clear();
+        warmStreetLights.Clear();
         convoyVisuals.Clear();
+        activeSmoke.Clear();
         activeFx.Clear();
         if (rubbleMesh != null) { Destroy(rubbleMesh); rubbleMesh = null; }
         lastRubbleCount = -1;
@@ -172,9 +211,36 @@ public class Stage14DestructLabController : MonoBehaviour
 
     void EnsureMaterials()
     {
+        if (smokeMpb == null) smokeMpb = new MaterialPropertyBlock();
+        if (smokeQuadMesh == null)
+        {
+            smokeQuadMesh = new Mesh { name = "Stage14_SmokeQuad" };
+            smokeQuadMesh.vertices = new[]
+            {
+                new Vector3(-0.5f, -0.5f, 0f), new Vector3(-0.5f,  0.5f, 0f),
+                new Vector3( 0.5f,  0.5f, 0f), new Vector3( 0.5f, -0.5f, 0f)
+            };
+            smokeQuadMesh.uv = new[]
+            {
+                new Vector2(0f, 0f), new Vector2(0f, 1f),
+                new Vector2(1f, 1f), new Vector2(1f, 0f)
+            };
+            smokeQuadMesh.triangles = new[] { 0, 1, 2, 0, 2, 3 };
+            smokeQuadMesh.RecalculateNormals();
+            smokeQuadMesh.RecalculateBounds();
+        }
+
         if (structMat != null) return;
         Shader stSh = Resources.Load<Shader>("Stage14_StructureLowPoly") ?? Shader.Find("Stage14/StructureLowPoly");
-        structMat = new Material(stSh);
+        structMat = new Material(stSh) { name = "Mat_Stage14_StructurePBR", enableInstancing = true };
+        Texture2D signTex = Resources.Load<Texture2D>("Stage9F_CyberSigns");
+        if (signTex != null)
+        {
+            signTex.anisoLevel = 8;
+            signTex.filterMode = FilterMode.Trilinear;
+            signTex.wrapMode = TextureWrapMode.Clamp;
+            structMat.SetTexture("_SignAtlas", signTex);
+        }
 
         Shader litSh = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
         Material MakeLit(Color c, float smooth = 0.25f, float metal = 0.05f, Color? em = null)
@@ -192,15 +258,57 @@ public class Stage14DestructLabController : MonoBehaviour
             return m;
         }
 
-        terrainMat = MakeLit(new Color(0.56f, 0.46f, 0.35f), 0.12f, 0f);
-        riverMat = MakeLit(new Color(0.08f, 0.32f, 0.44f), 0.72f, 0.05f);
-        roadMat = MakeLit(new Color(0.24f, 0.25f, 0.28f), 0.20f, 0.05f);
-        convoyBlueMat = MakeLit(new Color(0.20f, 0.54f, 0.88f), 0.45f, 0.25f);
-        convoyGoldMat = MakeLit(new Color(0.86f, 0.62f, 0.22f), 0.35f, 0.20f);
-        fxSteamMat = MakeLit(new Color(0.92f, 0.96f, 1.00f), 0.1f, 0f, new Color(0.40f, 0.45f, 0.52f));
-        fxSparkMat = MakeLit(new Color(0.22f, 0.92f, 1.00f), 0.4f, 0f, new Color(0.55f, 2.4f, 2.8f));
-        fxSmokeMat = MakeLit(new Color(0.32f, 0.30f, 0.29f), 0.05f, 0f);
+        terrainMat = MakeLit(new Color(0.24f, 0.16f, 0.12f), 0.10f, 0f);
+        riverMat = MakeLit(new Color(0.05f, 0.18f, 0.26f), 0.78f, 0.08f);
+        roadMat = MakeLit(new Color(0.14f, 0.15f, 0.17f), 0.22f, 0.05f);
+        convoyBlueMat = MakeLit(new Color(0.22f, 0.50f, 0.80f), 0.42f, 0.25f);
+        convoyGoldMat = MakeLit(new Color(0.82f, 0.56f, 0.22f), 0.35f, 0.20f);
+        windmillBladeMat = MakeLit(new Color(0.68f, 0.48f, 0.24f), 0.45f, 0.65f);
+        fxSparkMat = MakeLit(new Color(0.22f, 0.92f, 1.00f), 0.4f, 0f, new Color(0.65f, 2.5f, 2.9f));
         fxTracerMat = MakeLit(new Color(1.0f, 0.68f, 0.20f), 0.3f, 0f, new Color(2.4f, 1.2f, 0.2f));
+
+        Shader smokeSh = Resources.Load<Shader>("Stage14_SoftSmoke") ?? Shader.Find("Stage14/SoftSmoke");
+        Material MakeSmoke(Color baseC, Color warmRim)
+        {
+            var m = new Material(smokeSh != null ? smokeSh : litSh);
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", baseC);
+            if (m.HasProperty("_WarmRim")) m.SetColor("_WarmRim", warmRim);
+            return m;
+        }
+        fxChimneySmokeMat = MakeSmoke(new Color(0.76f, 0.68f, 0.62f, 1f), new Color(1.00f, 0.76f, 0.52f, 1f));
+        fxSteamMat        = MakeSmoke(new Color(0.92f, 0.95f, 0.98f, 1f), new Color(0.75f, 0.86f, 1.00f, 1f));
+        fxBlastSmokeMat   = MakeSmoke(new Color(0.38f, 0.32f, 0.28f, 1f), new Color(0.92f, 0.52f, 0.22f, 1f));
+    }
+
+    void ApplyLabLighting()
+    {
+        if (bootstrap != null && bootstrap.stage8Controller != null)
+            bootstrap.stage8Controller.SetState(useAuroraDusk ? "aurora" : "noon");
+
+        if (terrainMat != null)
+        {
+            Color tc = useAuroraDusk ? new Color(0.26f, 0.17f, 0.13f) : new Color(0.46f, 0.35f, 0.25f);
+            terrainMat.color = tc;
+            if (terrainMat.HasProperty("_BaseColor")) terrainMat.SetColor("_BaseColor", tc);
+        }
+        if (roadMat != null)
+        {
+            Color rc = useAuroraDusk ? new Color(0.14f, 0.15f, 0.17f) : new Color(0.22f, 0.23f, 0.26f);
+            roadMat.color = rc;
+            if (roadMat.HasProperty("_BaseColor")) roadMat.SetColor("_BaseColor", rc);
+        }
+        if (riverMat != null)
+        {
+            Color wc = useAuroraDusk ? new Color(0.05f, 0.18f, 0.26f) : new Color(0.08f, 0.30f, 0.40f);
+            riverMat.color = wc;
+            if (riverMat.HasProperty("_BaseColor")) riverMat.SetColor("_BaseColor", wc);
+        }
+
+        for (int i = 0; i < warmStreetLights.Count; i++)
+        {
+            if (warmStreetLights[i] != null)
+                warmStreetLights[i].enabled = useAuroraDusk;
+        }
     }
 
     public void LoadScenario(DestructScenarioId id, uint seed)
@@ -209,14 +317,17 @@ public class Stage14DestructLabController : MonoBehaviour
         currentSeed = seed;
         isPaused = false;
         simAccum = 0f;
+        smokeEmitTimer = 0f;
         accumStepMs = 0;
         stepSamples = 0;
 
         World = new DestructibleWorld(id, seed, sandboxCyberMixPct * 10, sandboxArch);
         RebuildStageScene();
+        ApplyLabLighting();
         SetDefaultCameraForScenario(id);
         SyncAllVisuals();
         UpdateCamera();
+        PrewarmAmbientSmoke(18);
     }
 
     void SetDefaultCameraForScenario(DestructScenarioId id)
@@ -224,25 +335,25 @@ public class Stage14DestructLabController : MonoBehaviour
         switch (id)
         {
             case DestructScenarioId.CyberpunkBridge:
-                focusLocal = new Vector3(0f, 4.5f, 0f);
-                orbitYaw = 34f; orbitPitch = 22f; orbitDist = 36f;
+                focusLocal = new Vector3(0f, 5.2f, 0f);
+                orbitYaw = 32f; orbitPitch = 20f; orbitDist = 38f;
                 break;
             case DestructScenarioId.SteampunkSkyscraper:
-                focusLocal = new Vector3(0f, 12.5f, 0f);
-                orbitYaw = 36f; orbitPitch = 19f; orbitDist = 34f;
+                focusLocal = new Vector3(-2f, 13.5f, -0.5f);
+                orbitYaw = 34f; orbitPitch = 17f; orbitDist = 37f;
                 break;
             case DestructScenarioId.MixedTower10Cyber90Steam:
-                focusLocal = new Vector3(1.5f, 12.0f, -1.5f);
-                orbitYaw = 32f; orbitPitch = 18f; orbitDist = 38f;
+                focusLocal = new Vector3(1.0f, 13.5f, -1.5f);
+                orbitYaw = 24f; orbitPitch = 16f; orbitDist = 46f;
                 break;
             case DestructScenarioId.Mixed50BridgeAndTower:
-                focusLocal = new Vector3(6f, 9f, -5f);
-                orbitYaw = 28f; orbitPitch = 24f; orbitDist = 48f;
+                focusLocal = new Vector3(6f, 9.5f, -4f);
+                orbitYaw = 28f; orbitPitch = 21f; orbitDist = 48f;
                 break;
             default:
                 bool isBr = sandboxArch == StructureArchetype.Bridge;
-                focusLocal = isBr ? new Vector3(0f, 4.5f, 0f) : new Vector3(0f, 12.0f, 0f);
-                orbitYaw = 34f; orbitPitch = 20f; orbitDist = isBr ? 36f : 34f;
+                focusLocal = isBr ? new Vector3(0f, 5.2f, 0f) : new Vector3(-1f, 13.5f, 0f);
+                orbitYaw = 32f; orbitPitch = 18f; orbitDist = isBr ? 38f : 38f;
                 break;
         }
     }
@@ -253,36 +364,35 @@ public class Stage14DestructLabController : MonoBehaviour
         labRoot = new GameObject("Stage14_DestructLabRoot");
         labRoot.transform.position = new Vector3(WorldOffsetX, WorldOffsetY, WorldOffsetZ);
 
-        // Plaza / Canyon terrain aligned tightly with World geometry
+        // 1. Sculpted Low-Poly Desert Canyon / Urban Grounds (flat on convoy corridors, dunes elsewhere!)
         if (World.HasBridgeRiver)
         {
             float rMin = ToF(World.RiverMinXMm);
             float rMax = ToF(World.RiverMaxXMm);
             float rY = ToF(World.RiverFloorYMm);
+            float deckTopY = rY + 8.67f;
 
-            // West bank, East bank, river floor, water ribbon
-            float deckTopY = rY + 8.67f; // Flush with bridge deck top (gy=2 center rY+8.5 + 0.17)
-            MakeEnvBox("WestBank", new Vector3(rMin - 24f, rY + 5.3f, 0f), new Vector3(48f, 6.6f, 92f), terrainMat);
-            MakeEnvBox("EastBank", new Vector3(rMax + 24f, rY + 5.3f, 0f), new Vector3(48f, 6.6f, 92f), terrainMat);
-            MakeEnvBox("WestRoad", new Vector3(rMin - 18f, deckTopY - 0.17f, 0f), new Vector3(36f, 0.34f, 8.2f), roadMat);
-            MakeEnvBox("EastRoad", new Vector3(rMax + 18f, deckTopY - 0.17f, 0f), new Vector3(36f, 0.34f, 8.2f), roadMat);
-            MakeEnvBox("RiverBed", new Vector3((rMin + rMax) * 0.5f, rY - 0.5f, 0f), new Vector3(rMax - rMin + 4f, 1.0f, 92f), terrainMat);
-            MakeEnvBox("RiverWater", new Vector3((rMin + rMax) * 0.5f, rY + 1.2f, 0f), new Vector3(rMax - rMin + 2f, 0.3f, 92f), riverMat);
+            CreateSculptedTerrainMesh("WestBank", -110f, rMin, -110f, 110f, deckTopY - 0.18f, isWestBank: true);
+            CreateSculptedTerrainMesh("EastBank", rMax, 115f, -110f, 110f, deckTopY - 0.18f, isWestBank: false);
+            MakeEnvBox("WestRoad", new Vector3(rMin - 36f, deckTopY - 0.15f, 0f), new Vector3(72f, 0.30f, 7.6f), roadMat);
+            MakeEnvBox("EastRoad", new Vector3(rMax + 36f, deckTopY - 0.15f, 0f), new Vector3(72f, 0.30f, 7.6f), roadMat);
+            MakeEnvBox("WestCanyonWall", new Vector3(rMin - 1.0f, rY + 4.1f, 0f), new Vector3(2.4f, 8.6f, 220f), terrainMat);
+            MakeEnvBox("EastCanyonWall", new Vector3(rMax + 1.0f, rY + 4.1f, 0f), new Vector3(2.4f, 8.6f, 220f), terrainMat);
+            MakeEnvBox("RiverBed", new Vector3((rMin + rMax) * 0.5f, rY - 0.5f, 0f), new Vector3(rMax - rMin + 4f, 1.0f, 220f), terrainMat);
+            MakeEnvBox("RiverWater", new Vector3((rMin + rMax) * 0.5f, rY + 1.2f, 0f), new Vector3(rMax - rMin + 2f, 0.3f, 220f), riverMat, withCollider: false);
             if (CurrentScenario == DestructScenarioId.Mixed50BridgeAndTower)
-            {
-                MakeEnvBox("PlazaTowerPad", new Vector3(28f, 0f, -16f), new Vector3(26f, 0.6f, 26f), roadMat);
-            }
+                MakeEnvBox("PlazaTowerPad", new Vector3(28f, 0f, -16f), new Vector3(28f, 0.6f, 28f), roadMat, withCollider: false);
         }
         else
         {
-            MakeEnvBox("PlazaGround", new Vector3(0f, -0.5f, 0f), new Vector3(115f, 1.0f, 95f), terrainMat);
-            MakeEnvBox("MainAvenueS", new Vector3(0f, 0.04f, -8.5f), new Vector3(88f, 0.12f, 6.2f), roadMat);
-            MakeEnvBox("DetourAvenueOuterS", new Vector3(0f, 0.04f, -16.5f), new Vector3(88f, 0.12f, 5.2f), roadMat);
-            MakeEnvBox("MainAvenueN", new Vector3(0f, 0.04f, 13.0f), new Vector3(88f, 0.12f, 5.8f), roadMat);
-            MakeEnvBox("PlazaFoundation", new Vector3(0f, 0.06f, 0f), new Vector3(44f, 0.16f, 16f), roadMat);
+            CreateSculptedTerrainMesh("DesertPlaza", -78f, 78f, -64f, 76f, 0f, isWestBank: false);
+            MakeEnvBox("MainAvenueS", new Vector3(0f, 0.04f, -8.5f), new Vector3(110f, 0.10f, 5.6f), roadMat, withCollider: false);
+            MakeEnvBox("DetourAvenueOuterS", new Vector3(0f, 0.04f, -15.5f), new Vector3(110f, 0.10f, 4.8f), roadMat, withCollider: false);
+            MakeEnvBox("MainAvenueN", new Vector3(0f, 0.04f, 13.0f), new Vector3(110f, 0.10f, 5.4f), roadMat, withCollider: false);
+            MakeEnvBox("PlazaFoundation", new Vector3(0f, 0.05f, 0f), new Vector3(48f, 0.12f, 16.5f), roadMat, withCollider: false);
         }
 
-        // Structures container
+        // 2. Primary Destructible Structures
         for (int i = 0; i < World.Structures.Count; i++)
         {
             var st = World.Structures[i];
@@ -297,18 +407,165 @@ public class Stage14DestructLabController : MonoBehaviour
             structVisuals[st.Id] = new StructVisual { StructId = st.Id, Go = go, Mf = mf, Mc = mc, Mesh = mesh };
         }
 
+        // 3. Rubble Container
         rubbleGroupGo = new GameObject("Stage14_RubblePiles");
         rubbleGroupGo.transform.SetParent(labRoot.transform, false);
         var rMf = rubbleGroupGo.AddComponent<MeshFilter>();
         rubbleGroupGo.AddComponent<MeshRenderer>().sharedMaterial = structMat;
         rubbleMesh = new Mesh { name = "Stage14_RubbleMesh", indexFormat = IndexFormat.UInt32 };
         rMf.sharedMesh = rubbleMesh;
+
+        // 4. Distant Monument-Valley City Horizon + Utility Poles + Warm Street Lamps (Non-colliding background atmosphere!)
+        BuildCityHorizonAndUtilityPoles();
     }
 
-    GameObject MakeEnvBox(string nm, Vector3 lp, Vector3 ls, Material mat)
+    void CreateSculptedTerrainMesh(string nm, float xMin, float xMax, float zMin, float zMax, float baseY, bool isWestBank)
+    {
+        const int nx = 28;
+        const int nz = 24;
+        var verts = new List<Vector3>(nx * nz * 6);
+        float dx = (xMax - xMin) / nx;
+        float dz = (zMax - zMin) / nz;
+
+        float SampleH(float x, float z)
+        {
+            // Keep road strips & building footprints dead flat; undulate outer desert dunes cleanly
+            if (!World.HasBridgeRiver && Mathf.Abs(z) < 20f && Mathf.Abs(x) < 48f)
+                return baseY;
+            if (World.HasBridgeRiver && Mathf.Abs(z) < 8f)
+                return baseY;
+            if (CurrentScenario == DestructScenarioId.Mixed50BridgeAndTower && Vector2.Distance(new Vector2(x, z), new Vector2(28f, -16f)) < 16f)
+                return 0f;
+
+            float n = Mathf.Sin(x * 0.085f + 0.7f) * Mathf.Cos(z * 0.095f - 0.3f) * 1.45f
+                    + Mathf.Sin((x + z) * 0.045f) * 1.15f;
+            float ridge = Mathf.Abs(Mathf.Sin(x * 0.04f - z * 0.03f)) * 1.35f;
+            float distFade = World.HasBridgeRiver ? Mathf.Clamp01((Mathf.Abs(z) - 8f) / 14f) : Mathf.Clamp01((Mathf.Max(Mathf.Abs(x) - 36f, Mathf.Abs(z) - 18f)) / 14f);
+            float h = baseY + (n + ridge) * distFade;
+            if (World.HasBridgeRiver && !isWestBank && CurrentScenario == DestructScenarioId.Mixed50BridgeAndTower && x > 20f)
+                h = Mathf.Lerp(baseY, 0f, Mathf.Clamp01((x - 16f) / 14f));
+            return h;
+        }
+
+        for (int iz = 0; iz < nz; iz++)
+        {
+            for (int ix = 0; ix < nx; ix++)
+            {
+                float x0 = xMin + ix * dx, x1 = x0 + dx;
+                float z0 = zMin + iz * dz, z1 = z0 + dz;
+                Vector3 p00 = new Vector3(x0, SampleH(x0, z0), z0);
+                Vector3 p10 = new Vector3(x1, SampleH(x1, z0), z0);
+                Vector3 p01 = new Vector3(x0, SampleH(x0, z1), z1);
+                Vector3 p11 = new Vector3(x1, SampleH(x1, z1), z1);
+
+                // Flat-shaded low-poly facets!
+                verts.Add(p00); verts.Add(p01); verts.Add(p11);
+                verts.Add(p00); verts.Add(p11); verts.Add(p10);
+            }
+        }
+
+        var tris = new int[verts.Count];
+        for (int i = 0; i < tris.Length; i++) tris[i] = i;
+
+        var m = new Mesh { name = $"Terrain_{nm}" };
+        m.SetVertices(verts);
+        m.SetTriangles(tris, 0);
+        m.RecalculateNormals();
+        m.RecalculateBounds();
+        envMeshes.Add(m);
+
+        var go = new GameObject(nm);
+        go.transform.SetParent(labRoot.transform, false);
+        go.AddComponent<MeshFilter>().sharedMesh = m;
+        go.AddComponent<MeshRenderer>().sharedMaterial = terrainMat;
+        go.AddComponent<MeshCollider>().sharedMesh = m;
+    }
+
+    void BuildCityHorizonAndUtilityPoles()
+    {
+        // Spawn 3 non-colliding background silhouette towers on North horizon matching active scenario's style!
+        int avgMix = World.Structures.Count > 0 ? World.Structures[0].CyberMixPermille : 500;
+        var bgDefs = World.HasBridgeRiver
+            ? new[]
+            {
+                new Vector4(-42f, 36f, 0f, avgMix),
+                new Vector4( 38f, 34f, 0f, avgMix),
+                new Vector4(-36f, -38f, 0f, avgMix)
+            }
+            : new[]
+            {
+                new Vector4(-34f, 34f, 0f, avgMix),
+                new Vector4( -2f, 44f, 0f, avgMix == 100 ? 500 : avgMix),
+                new Vector4( 32f, 34f, 0f, World.Structures.Count > 1 ? World.Structures[1].CyberMixPermille : avgMix)
+            };
+
+        var dummyWorld = new DestructibleWorld(DestructScenarioId.FreeBlendSandbox, currentSeed + 700u, avgMix, StructureArchetype.Skyscraper);
+        float baseH = World.HasBridgeRiver ? (ToF(World.RiverFloorYMm) + 8.4f) : 0f;
+
+        for (int i = 0; i < bgDefs.Length; i++)
+        {
+            dummyWorld.Structures.Clear();
+            var bgSt = dummyWorld.AddSkyscraper(200 + i, 0, 0, Mathf.RoundToInt(bgDefs[i].w), currentSeed + 900u + (uint)i * 31u);
+            var bgSmoke = new List<Stage14ArchitectureMeshBuilder.SmokeEmitterPoint>();
+            Mesh bgMesh = archBuilder.BuildStructureMesh(bgSt, bgSmoke, null);
+            envMeshes.Add(bgMesh);
+
+            var go = new GameObject($"BgSkyline_{i}");
+            go.transform.SetParent(labRoot.transform, false);
+            go.transform.localPosition = new Vector3(bgDefs[i].x, baseH, bgDefs[i].y);
+            go.transform.localRotation = Quaternion.Euler(0f, (i - 1) * 16f, 0f);
+            go.transform.localScale = Vector3.one * (0.85f + i * 0.08f);
+            go.AddComponent<MeshFilter>().sharedMesh = bgMesh;
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = structMat;
+            mr.shadowCastingMode = ShadowCastingMode.On;
+        }
+
+        // Utility Poles + Warm Streetlamps (positioned strictly outside convoy lanes z=-8 & z=-15!)
+        Vector3[] polePos = World.HasBridgeRiver
+            ? new[]
+            {
+                new Vector3(-30f, baseH, -5.2f),
+                new Vector3( 30f, baseH, -5.2f)
+            }
+            : (World.Structures.Count >= 2
+                ? new[]
+                {
+                    new Vector3( 1.2f, 0f, -5.6f), // Between Hero Tower #0 and Wingman #1
+                    new Vector3(-24.5f, 0f, -5.6f),
+                    new Vector3( 26.0f, 0f, -5.6f)
+                }
+                : new[]
+                {
+                    new Vector3(-13.5f, 0f, -5.4f),
+                    new Vector3( 13.5f, 0f, -5.4f)
+                });
+
+        for (int p = 0; p < polePos.Length; p++)
+        {
+            Vector3 pp = polePos[p];
+            MakeEnvBox($"PoleMast_{p}", pp + Vector3.up * 4.2f, new Vector3(0.24f, 8.4f, 0.24f), roadMat, withCollider: false);
+            MakeEnvBox($"PoleCross_{p}", pp + Vector3.up * 7.8f, new Vector3(1.9f, 0.16f, 0.16f), roadMat, withCollider: false);
+
+            var lampGo = new GameObject($"StreetLamp_{p}");
+            lampGo.transform.SetParent(labRoot.transform, false);
+            lampGo.transform.localPosition = pp + new Vector3(0f, 6.8f, -0.45f);
+            var lt = lampGo.AddComponent<Light>();
+            lt.type = LightType.Point;
+            lt.color = new Color(1.0f, 0.62f, 0.28f);
+            lt.intensity = 22f;
+            lt.range = 24f;
+            lt.shadows = LightShadows.None;
+            lt.enabled = useAuroraDusk;
+            warmStreetLights.Add(lt);
+        }
+    }
+
+    GameObject MakeEnvBox(string nm, Vector3 lp, Vector3 ls, Material mat, bool withCollider = true)
     {
         var g = GameObject.CreatePrimitive(PrimitiveType.Cube);
         g.name = nm;
+        if (!withCollider) Destroy(g.GetComponent<Collider>());
         g.transform.SetParent(labRoot.transform, false);
         g.transform.localPosition = lp;
         g.transform.localScale = ls;
@@ -316,284 +573,59 @@ public class Stage14DestructLabController : MonoBehaviour
         return g;
     }
 
-    // -------------------------------------------------------------------------
-    // Procedural Per-Bay Low-Poly Mesh Builder (with exposed damaged skeletons!)
-    // -------------------------------------------------------------------------
-    static void AddBox(List<Vector3> verts, List<Color> cols, List<Vector2> uv0, List<Vector2> uv1, List<int> tris,
-        Vector3 center, Vector3 size, Color col, float emissive, float scorch, float metallic, Quaternion? rot = null)
-    {
-        Vector3 hx = new Vector3(size.x * 0.5f, 0f, 0f);
-        Vector3 hy = new Vector3(0f, size.y * 0.5f, 0f);
-        Vector3 hz = new Vector3(0f, 0f, size.z * 0.5f);
-        Quaternion q = rot ?? Quaternion.identity;
-
-        Vector3[] c =
-        {
-            center + q * (-hx - hy - hz), center + q * ( hx - hy - hz),
-            center + q * ( hx + hy - hz), center + q * (-hx + hy - hz),
-            center + q * (-hx - hy + hz), center + q * ( hx - hy + hz),
-            center + q * ( hx + hy + hz), center + q * (-hx + hy + hz)
-        };
-
-        int[,] faces =
-        {
-            {0,3,2,1}, // -Z
-            {5,6,7,4}, // +Z
-            {4,7,3,0}, // -X
-            {1,2,6,5}, // +X
-            {3,7,6,2}, // +Y
-            {4,0,1,5}  // -Y
-        };
-
-        Vector2 u0 = new Vector2(emissive, scorch);
-        Vector2 u1 = new Vector2(metallic, 0f);
-
-        for (int f = 0; f < 6; f++)
-        {
-            int bi = verts.Count;
-            verts.Add(c[faces[f, 0]]); verts.Add(c[faces[f, 1]]);
-            verts.Add(c[faces[f, 2]]); verts.Add(c[faces[f, 3]]);
-            for (int k = 0; k < 4; k++)
-            {
-                cols.Add(col);
-                uv0.Add(u0);
-                uv1.Add(u1);
-            }
-            tris.Add(bi); tris.Add(bi + 1); tris.Add(bi + 2);
-            tris.Add(bi); tris.Add(bi + 2); tris.Add(bi + 3);
-        }
-    }
-
-    static float BayHash(uint seed, int salt)
-    {
-        uint x = seed ^ (uint)(salt * 374761393);
-        x ^= x >> 13;
-        x *= 1274126177u;
-        return ((x & 0xFFFFu) / 32767.5f) - 1f;
-    }
-
-    void AppendBayGeometry(in StructureBay b, Vector3 centerLocal, List<Vector3> verts, List<Color> cols, List<Vector2> uv0, List<Vector2> uv1, List<int> tris)
-    {
-        float sx = ToF(b.HalfXMm) * 2f;
-        float sy = ToF(b.HalfYMm) * 2f;
-        float sz = ToF(b.HalfZMm) * 2f;
-        float scorch = b.ScorchPermille / 255f;
-        bool isCyber = b.PrimaryStyle == StructureStyle.Cyberpunk;
-        bool propCyber = b.PropStyle == StructureStyle.Cyberpunk;
-
-        // Style color palettes (high-contrast Steampunk terracotta brick + dark iron vs Cyber slate + framed neon)
-        Color steamBrick = new Color(0.48f, 0.23f, 0.15f) * (1f + BayHash(b.VariantSeed, 1) * 0.10f);
-        Color steamStone = new Color(0.42f, 0.37f, 0.30f);
-        Color steamIron  = new Color(0.13f, 0.14f, 0.16f);
-        Color steamBrass = new Color(0.78f, 0.54f, 0.20f);
-        Color warmGlow   = new Color(1.00f, 0.68f, 0.24f);
-
-        Color cyberSlate = new Color(0.11f, 0.13f, 0.18f) * (1f + BayHash(b.VariantSeed, 2) * 0.10f);
-        Color cyberRib   = new Color(0.06f, 0.08f, 0.11f);
-        Color cyberGlass = new Color(0.08f, 0.34f, 0.48f);
-        Color neonCyan   = new Color(0.12f, 0.92f, 1.00f);
-        Color neonMag    = new Color(0.96f, 0.18f, 0.58f);
-
-        if (b.Damage == BayDamageState.Breached)
-        {
-            // Exposed internal structural skeleton + broken jagged masonry/panel teeth!
-            Color beamCol = isCyber ? new Color(0.22f, 0.25f, 0.30f) : steamIron;
-            // Corner structural frame stubs + diagonal X-brace truss
-            AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(-sx * 0.42f, 0f, -sz * 0.42f), new Vector3(0.32f, sy, 0.32f), beamCol, 0f, scorch, 0.75f);
-            AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3( sx * 0.42f, 0f,  sz * 0.42f), new Vector3(0.32f, sy, 0.32f), beamCol, 0f, scorch, 0.75f);
-            AddBox(verts, cols, uv0, uv1, tris, centerLocal, new Vector3(sx * 0.92f, 0.34f, sz * 0.92f), beamCol, 0f, scorch, 0.70f);
-            AddBox(verts, cols, uv0, uv1, tris, centerLocal, new Vector3(0.24f, sy * 1.12f, 0.24f), beamCol, 0f, scorch, 0.80f, Quaternion.Euler(0f, 0f, 42f));
-            AddBox(verts, cols, uv0, uv1, tris, centerLocal, new Vector3(0.24f, sy * 1.12f, 0.24f), beamCol, 0f, scorch, 0.80f, Quaternion.Euler(42f, 0f, 0f));
-
-            // Jagged outer wall shards hanging on rim + severed prop stub
-            Color rimCol = isCyber ? cyberSlate : steamBrick;
-            AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0f, -sy * 0.38f, -sz * 0.44f), new Vector3(sx * 0.68f, sy * 0.26f, 0.38f), rimCol, 0f, scorch, 0.15f, Quaternion.Euler(8f, 0f, -6f));
-            AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(-sx * 0.36f, sy * 0.28f, -sz * 0.44f), new Vector3(sx * 0.26f, sy * 0.36f, 0.38f), rimCol, 0f, scorch, 0.15f, Quaternion.Euler(0f, 0f, 12f));
-
-            if (propCyber)
-            {
-                // Sparkling bent conduit / cracked cyan sign hanging crooked
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0.3f, 0.2f, -sz * 0.50f), new Vector3(sx * 0.52f, 0.45f, 0.22f), neonCyan, 1.4f, scorch * 0.4f, 0.2f, Quaternion.Euler(14f, 0f, -24f));
-            }
-            else
-            {
-                // Snapped brass steam pipe elbow leaking at fracture
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(-sx * 0.25f, 0.1f, -sz * 0.48f), new Vector3(0.32f, sy * 0.48f, 0.32f), steamBrass, 0f, scorch * 0.6f, 0.85f, Quaternion.Euler(18f, 0f, 22f));
-            }
-            return;
-        }
-
-        float dmgJit = b.Damage == BayDamageState.Damaged ? 1f : 0f;
-        Quaternion tilt = dmgJit > 0.5f ? Quaternion.Euler(BayHash(b.VariantSeed, 9) * 4.5f, 0f, BayHash(b.VariantSeed, 10) * 4.5f) : Quaternion.identity;
-
-        // Main Body Geometry by BayRole & Style
-        if (b.Role == BayRole.GroundAnchor || b.Role == BayRole.Pier)
-        {
-            Color pierCol = isCyber ? cyberRib : steamStone;
-            AddBox(verts, cols, uv0, uv1, tris, centerLocal, new Vector3(sx * 0.90f, sy, sz * 0.90f), pierCol, 0f, scorch, isCyber ? 0.25f : 0.05f, tilt);
-            if (!isCyber)
-            {
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal, new Vector3(sx * 0.96f, sy * 0.22f, sz * 0.96f), steamIron, 0f, scorch, 0.72f, tilt);
-            }
-            else
-            {
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0f, 0f, -sz * 0.46f), new Vector3(0.26f, sy * 0.88f, 0.14f), neonCyan, 1.6f, scorch, 0.1f, tilt);
-            }
-        }
-        else if (b.Role == BayRole.Deck || b.Role == BayRole.Beam)
-        {
-            float deckH = b.Role == BayRole.Deck ? sy * 0.46f : sy * 0.62f;
-            float deckOffY = b.Role == BayRole.Deck ? -sy * 0.18f : 0f;
-            Color deckCol = isCyber ? cyberSlate : steamIron;
-            AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0f, deckOffY, 0f), new Vector3(sx * 0.98f, deckH, sz * 0.96f), deckCol, 0f, scorch, 0.35f, tilt);
-            if (b.Role == BayRole.Deck)
-            {
-                // Parapet rail + deck trim
-                Color railCol = isCyber ? neonCyan : steamBrass;
-                float railZ = b.Gz == 0 ? -sz * 0.46f : sz * 0.46f;
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0f, deckOffY + deckH * 0.65f, railZ),
-                    new Vector3(sx * 0.96f, 0.48f, 0.22f), isCyber ? cyberRib : steamIron, 0f, scorch, 0.65f, tilt);
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0f, deckOffY + deckH * 0.92f, railZ),
-                    new Vector3(sx * 0.96f, 0.18f, 0.26f), railCol, isCyber ? 1.8f : 0.1f, scorch, 0.75f, tilt);
-            }
-        }
-        else if (b.Role == BayRole.Pylon)
-        {
-            Color pyCol = isCyber ? cyberSlate : steamIron;
-            AddBox(verts, cols, uv0, uv1, tris, centerLocal, new Vector3(sx * 0.56f, sy, sz * 0.72f), pyCol, 0f, scorch, 0.55f, tilt);
-            if (isCyber)
-            {
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0f, 0f, -sz * 0.38f), new Vector3(0.28f, sy * 0.92f, 0.16f), neonCyan, 2.0f, scorch, 0.1f, tilt);
-            }
-            else
-            {
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal, new Vector3(sx * 0.68f, sy * 0.22f, sz * 0.80f), steamBrass, 0f, scorch, 0.82f, tilt);
-            }
-        }
-        else if (b.Role == BayRole.Roof)
-        {
-            if (isCyber)
-            {
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal - new Vector3(0f, sy * 0.2f, 0f), new Vector3(sx * 0.92f, sy * 0.55f, sz * 0.92f), cyberSlate, 0f, scorch, 0.45f, tilt);
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0f, sy * 0.38f, 0f), new Vector3(0.32f, sy * 1.45f, 0.32f), neonMag, 1.9f, scorch, 0.2f, tilt);
-            }
-            else
-            {
-                // Steampunk copper-bronze clock cupola + brass dome crown
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal - new Vector3(0f, sy * 0.15f, 0f), new Vector3(sx * 0.88f, sy * 0.70f, sz * 0.88f), new Color(0.24f, 0.44f, 0.38f), 0f, scorch, 0.35f, tilt);
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0f, sy * 0.35f, 0f), new Vector3(sx * 0.44f, sy * 0.62f, sz * 0.44f), steamBrass, 0f, scorch, 0.82f, tilt);
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0f, 0f, -sz * 0.45f), new Vector3(sx * 0.45f, sy * 0.45f, 0.12f), warmGlow, 1.5f, scorch, 0.1f, tilt);
-            }
-        }
-        else
-        {
-            // Skyscraper Column / Core / Wall
-            Color bodyCol = isCyber ? cyberSlate : (b.Gy <= 1 ? steamStone : steamBrick);
-            float inset = (b.Role == BayRole.Column || b.Role == BayRole.Core) ? 0.96f : 0.92f;
-            AddBox(verts, cols, uv0, uv1, tris, centerLocal, new Vector3(sx * inset, sy * 0.96f, sz * inset), bodyCol, 0f, scorch, isCyber ? 0.30f : 0.08f, tilt);
-
-            if (isCyber)
-            {
-                // Horizontal illuminated cyber glass slit + dark vertical fins
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal, new Vector3(sx * 0.95f, sy * 0.32f, sz * 0.95f), cyberGlass, 0.70f, scorch, 0.25f, tilt);
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(-sx * 0.46f, 0f, -sz * 0.46f), new Vector3(0.32f, sy, 0.32f), cyberRib, 0f, scorch, 0.70f, tilt);
-            }
-            else
-            {
-                // Steampunk riveted iron frame ribs + recessed dark iron window frame + warm glowing amber panes
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal - new Vector3(0f, sy * 0.42f, 0f), new Vector3(sx * 0.99f, 0.30f, sz * 0.99f), steamIron, 0f, scorch, 0.75f, tilt);
-                if (b.Role == BayRole.Column)
-                    AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(-sx * 0.45f, 0f, -sz * 0.45f), new Vector3(0.42f, sy, 0.42f), steamIron, 0f, scorch, 0.78f, tilt);
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0f, 0.08f, 0f), new Vector3(sx * 0.50f, sy * 0.50f, sz * 0.94f), steamIron, 0f, scorch, 0.5f, tilt);
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0f, 0.08f, 0f), new Vector3(sx * 0.94f, sy * 0.50f, sz * 0.50f), steamIron, 0f, scorch, 0.5f, tilt);
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0f, 0.08f, 0f), new Vector3(sx * 0.36f, sy * 0.36f, sz * 0.96f), warmGlow, 0.85f, scorch, 0.1f, tilt);
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0f, 0.08f, 0f), new Vector3(sx * 0.96f, sy * 0.36f, sz * 0.36f), warmGlow, 0.85f, scorch, 0.1f, tilt);
-            }
-        }
-
-        // Damaged surface fracture crack wedge
-        if (b.Damage == BayDamageState.Damaged)
-        {
-            AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(0f, 0f, -sz * 0.48f), new Vector3(sx * 0.52f, sy * 0.28f, 0.24f), new Color(0.06f, 0.06f, 0.06f), 0f, 1.0f, 0f, Quaternion.Euler(0f, 0f, 24f));
-        }
-
-        // L3 Add-on Props (this makes 10% Cyber / 90% Steampunk shine cleanly!)
-        Vector3 frontDir = (b.Gz == 0) ? new Vector3(0f, 0f, -sz * 0.52f) : (b.Gx == 0 ? new Vector3(-sx * 0.52f, 0f, 0f) : new Vector3(sx * 0.52f, 0f, 0f));
-        switch (b.Prop)
-        {
-            case BayPropKind.BrassSteamPipe:
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + frontDir, new Vector3(0.42f, sy * 1.02f, 0.42f), steamBrass, 0f, scorch, 0.85f);
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + frontDir * 0.95f + new Vector3(0f, sy * 0.25f, 0f), new Vector3(0.58f, 0.24f, 0.58f), steamBrass, 0f, scorch, 0.85f);
-                break;
-
-            case BayPropKind.GearCluster:
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + frontDir, new Vector3(1.55f, 1.55f, 0.36f), steamBrass, 0f, scorch, 0.82f);
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + frontDir, new Vector3(1.55f, 1.55f, 0.36f), steamBrass, 0f, scorch, 0.82f, Quaternion.Euler(0f, 0f, 45f));
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + frontDir * 1.08f, new Vector3(0.52f, 0.52f, 0.48f), steamIron, 0f, scorch, 0.78f);
-                break;
-
-            case BayPropKind.WarmLamp:
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + frontDir + new Vector3(0f, sy * 0.25f, 0f), new Vector3(0.30f, 0.42f, 0.30f), warmGlow, 1.9f, scorch, 0.1f);
-                break;
-
-            case BayPropKind.NeonBillboard:
-                Color signCol = ((b.VariantSeed & 1u) == 0u) ? neonCyan : neonMag;
-                Vector3 backingSize = b.Gx == 0 ? new Vector3(0.28f, sy * 0.56f, sz * 0.78f) : new Vector3(sx * 0.78f, sy * 0.56f, 0.28f);
-                Vector3 signSize = b.Gx == 0 ? new Vector3(0.32f, sy * 0.40f, sz * 0.64f) : new Vector3(sx * 0.64f, sy * 0.40f, 0.32f);
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + frontDir * 1.09f, backingSize, cyberRib, 0f, scorch, 0.7f);
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + frontDir * 1.12f, signSize, signCol, 2.2f, scorch, 0.1f);
-                break;
-
-            case BayPropKind.OpticConduit:
-                Color cCol = ((b.VariantSeed & 2u) == 0u) ? neonCyan : new Color(1.0f, 0.48f, 0.12f);
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + frontDir * 1.03f, new Vector3(sx * 0.90f, 0.18f, 0.18f), cCol, 1.8f, scorch, 0.1f);
-                break;
-
-            case BayPropKind.CableStay:
-                float sideX = b.Gx <= 4 ? 2.6f : -2.6f;
-                AddBox(verts, cols, uv0, uv1, tris, centerLocal + new Vector3(sideX, -2.0f, 0f), new Vector3(0.14f, 6.2f, 0.14f), neonCyan, 1.4f, scorch, 0.5f, Quaternion.Euler(0f, 0f, b.Gx <= 4 ? -36f : 36f));
-                break;
-        }
-    }
-
     void SyncAllVisuals()
     {
         if (World == null) return;
 
-        // 1. Rebuild only dirty structures
-        var verts = new List<Vector3>(4096);
-        var cols = new List<Color>(4096);
-        var uv0 = new List<Vector2>(4096);
-        var uv1 = new List<Vector2>(4096);
-        var tris = new List<int>(6144);
-
+        // 1. Rebuild only dirty structures with full Stage 9F-grade architecture
         for (int i = 0; i < World.Structures.Count; i++)
         {
             var st = World.Structures[i];
             if (!structVisuals.TryGetValue(st.Id, out var sv)) continue;
             if (sv.BuiltRevision == st.Revision) continue;
 
-            verts.Clear(); cols.Clear(); uv0.Clear(); uv1.Clear(); tris.Clear();
-            for (int bi = 0; bi < st.Bays.Length; bi++)
+            Mesh newMesh = archBuilder.BuildStructureMesh(st, sv.SmokePoints, sv.WindmillAnchors);
+            if (sv.Mesh != null) Destroy(sv.Mesh);
+            sv.Mesh = newMesh;
+            sv.Mf.sharedMesh = newMesh;
+
+            // Rebuild spinning brass windmill rotor hubs attached to intact lattice towers
+            for (int w = 0; w < sv.WindmillHubs.Count; w++)
+                if (sv.WindmillHubs[w] != null) Destroy(sv.WindmillHubs[w].gameObject);
+            sv.WindmillHubs.Clear();
+            for (int w = 0; w < sv.WindmillAnchors.Count; w++)
             {
-                ref readonly var b = ref st.Bays[bi];
-                if (b.Damage == BayDamageState.Collapsed) continue;
-                Vector3 c = new Vector3(ToF(b.CenterXMm), ToF(b.CenterYMm), ToF(b.CenterZMm));
-                AppendBayGeometry(in b, c, verts, cols, uv0, uv1, tris);
+                var wa = sv.WindmillAnchors[w];
+                var hubGo = new GameObject($"WindmillRotor_{st.Id}_{w}");
+                hubGo.transform.SetParent(sv.Go.transform, false);
+                hubGo.transform.localPosition = wa.LocalPos;
+                hubGo.transform.localRotation = Quaternion.Euler(0f, wa.YawDeg, 0f);
+                var hubCap = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                Destroy(hubCap.GetComponent<Collider>());
+                hubCap.transform.SetParent(hubGo.transform, false);
+                hubCap.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+                hubCap.transform.localScale = new Vector3(0.55f, 0.24f, 0.55f);
+                hubCap.GetComponent<MeshRenderer>().sharedMaterial = windmillBladeMat;
+                for (int b = 0; b < 4; b++)
+                {
+                    var bladePivot = new GameObject($"Blade_{b}");
+                    bladePivot.transform.SetParent(hubGo.transform, false);
+                    bladePivot.transform.localRotation = Quaternion.Euler(0f, 0f, b * 90f);
+                    var quad = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    Destroy(quad.GetComponent<Collider>());
+                    quad.transform.SetParent(bladePivot.transform, false);
+                    quad.transform.localPosition = new Vector3(0f, wa.BladeRadius * 0.54f, 0f);
+                    quad.transform.localRotation = Quaternion.Euler(0f, 18f, 0f);
+                    quad.transform.localScale = new Vector3(0.46f, wa.BladeRadius * 0.92f, 0.06f);
+                    quad.GetComponent<MeshRenderer>().sharedMaterial = windmillBladeMat;
+                }
+                sv.WindmillHubs.Add(hubGo.transform);
             }
 
-            sv.Mesh.Clear();
-            if (verts.Count > 0)
+            if (newMesh.vertexCount > 0)
             {
-                sv.Mesh.SetVertices(verts);
-                sv.Mesh.SetColors(cols);
-                sv.Mesh.SetUVs(0, uv0);
-                sv.Mesh.SetUVs(1, uv1);
-                sv.Mesh.SetTriangles(tris, 0);
-                sv.Mesh.RecalculateNormals();
-                sv.Mesh.RecalculateBounds();
                 sv.Mc.sharedMesh = null;
-                sv.Mc.sharedMesh = sv.Mesh;
+                sv.Mc.sharedMesh = newMesh;
                 sv.Mc.enabled = true;
             }
             else
@@ -611,28 +643,9 @@ public class Stage14DestructLabController : MonoBehaviour
             seenChunks.Add(ch.ChunkId);
             if (!chunkVisuals.TryGetValue(ch.ChunkId, out var cv))
             {
-                var cVerts = new List<Vector3>(512);
-                var cCols = new List<Color>(512);
-                var cUv0 = new List<Vector2>(512);
-                var cUv1 = new List<Vector2>(512);
-                var cTris = new List<int>(768);
-                foreach (var lb in ch.Bays)
-                {
-                    var fake = new StructureBay
-                    {
-                        HalfXMm = lb.HalfXMm, HalfYMm = lb.HalfYMm, HalfZMm = lb.HalfZMm,
-                        Role = lb.Role, Damage = BayDamageState.Intact,
-                        PrimaryStyle = lb.PrimaryStyle, PropStyle = lb.PropStyle, Prop = lb.Prop,
-                        ScorchPermille = lb.ScorchPermille, VariantSeed = (uint)ch.ChunkId
-                    };
-                    AppendBayGeometry(in fake, new Vector3(ToF(lb.RelXMm), ToF(lb.RelYMm), ToF(lb.RelZMm)),
-                        cVerts, cCols, cUv0, cUv1, cTris);
-                }
+                var cMesh = archBuilder.BuildFallingChunkMesh(ch);
                 var cGo = new GameObject($"FallingChunk_{ch.ChunkId}");
                 cGo.transform.SetParent(labRoot.transform, false);
-                var cMesh = new Mesh { name = $"ChunkMesh_{ch.ChunkId}", indexFormat = IndexFormat.UInt32 };
-                cMesh.SetVertices(cVerts); cMesh.SetColors(cCols); cMesh.SetUVs(0, cUv0); cMesh.SetUVs(1, cUv1);
-                cMesh.SetTriangles(cTris, 0); cMesh.RecalculateNormals();
                 cGo.AddComponent<MeshFilter>().sharedMesh = cMesh;
                 cGo.AddComponent<MeshRenderer>().sharedMaterial = structMat;
                 cv = new ChunkVisual { ChunkId = ch.ChunkId, Go = cGo, Mesh = cMesh };
@@ -653,49 +666,39 @@ public class Stage14DestructLabController : MonoBehaviour
             chunkVisuals.Remove(id);
         }
 
-        // 3. Sync Rubble Mounds
+        // 3. Sync Rubble Mounds (multi-piece masonry + steel girders + sheared gears/neon scrap)
         if (World.RubbleMounds.Count != lastRubbleCount && rubbleMesh != null)
         {
             lastRubbleCount = World.RubbleMounds.Count;
-            verts.Clear(); cols.Clear(); uv0.Clear(); uv1.Clear(); tris.Clear();
-            for (int i = 0; i < World.RubbleMounds.Count; i++)
-            {
-                var rb = World.RubbleMounds[i];
-                Color rCol = rb.DominantStyle == StructureStyle.Cyberpunk ? new Color(0.18f, 0.21f, 0.26f) : new Color(0.46f, 0.31f, 0.23f);
-                Vector3 rp = new Vector3(ToF(rb.PosXMm), ToF(rb.PosYMm) + 0.55f, ToF(rb.PosZMm));
-                float r = ToF(rb.RadiusMm);
-                float h = ToF(rb.HeightMm);
-                Quaternion rq = Quaternion.Euler((rb.Seed % 25) - 12f, (rb.Seed * 37) % 360f, ((rb.Seed >> 3) % 25) - 12f);
-                AddBox(verts, cols, uv0, uv1, tris, rp, new Vector3(r * 1.25f, h, r * 0.95f), rCol, 0f, 0.55f, 0.2f, rq);
-                AddBox(verts, cols, uv0, uv1, tris, rp + new Vector3(0.4f, 0.35f, -0.3f), new Vector3(r * 0.65f, h * 0.7f, r * 0.65f),
-                    rb.DominantStyle == StructureStyle.Cyberpunk ? new Color(0.10f, 0.75f, 0.85f) : new Color(0.65f, 0.45f, 0.20f),
-                    rb.DominantStyle == StructureStyle.Cyberpunk ? 0.9f : 0f, 0.4f, 0.6f, Quaternion.Euler(22f, 15f, -18f));
-            }
-            rubbleMesh.Clear();
-            if (verts.Count > 0)
-            {
-                rubbleMesh.SetVertices(verts); rubbleMesh.SetColors(cols); rubbleMesh.SetUVs(0, uv0); rubbleMesh.SetUVs(1, uv1);
-                rubbleMesh.SetTriangles(tris, 0); rubbleMesh.RecalculateNormals();
-            }
+            var newRubble = archBuilder.BuildRubbleMesh(World.RubbleMounds);
+            Destroy(rubbleMesh);
+            rubbleMesh = newRubble;
+            rubbleGroupGo.GetComponent<MeshFilter>().sharedMesh = rubbleMesh;
         }
 
-        // 4. Sync Convoys
+        // 4. Sync Convoys (detailed low-poly chassis + cab + 4 wheels + glowing headlight strip!)
         while (convoyVisuals.Count < World.Convoys.Count)
         {
             var uGo = new GameObject($"Convoy_{convoyVisuals.Count}");
             uGo.transform.SetParent(labRoot.transform, false);
-            var body = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            Destroy(body.GetComponent<Collider>());
-            body.transform.SetParent(uGo.transform, false);
-            body.transform.localPosition = new Vector3(0f, 0.7f, 0f);
-            body.transform.localScale = new Vector3(3.4f, 1.1f, 1.8f);
-            body.GetComponent<MeshRenderer>().sharedMaterial = convoyVisuals.Count == 0 ? convoyBlueMat : convoyGoldMat;
-            var cab = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            Destroy(cab.GetComponent<Collider>());
-            cab.transform.SetParent(uGo.transform, false);
-            cab.transform.localPosition = new Vector3(1.1f, 1.45f, 0f);
-            cab.transform.localScale = new Vector3(1.2f, 0.8f, 1.6f);
-            cab.GetComponent<MeshRenderer>().sharedMaterial = convoyVisuals.Count == 0 ? convoyBlueMat : convoyGoldMat;
+            Material bodyMat = convoyVisuals.Count == 0 ? convoyBlueMat : convoyGoldMat;
+
+            void AddPart(Vector3 lp, Vector3 ls, Material m)
+            {
+                var p = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                Destroy(p.GetComponent<Collider>());
+                p.transform.SetParent(uGo.transform, false);
+                p.transform.localPosition = lp;
+                p.transform.localScale = ls;
+                p.GetComponent<MeshRenderer>().sharedMaterial = m;
+            }
+            AddPart(new Vector3(-0.35f, 0.72f, 0f), new Vector3(2.85f, 0.95f, 1.75f), bodyMat);
+            AddPart(new Vector3(1.15f, 0.92f, 0f), new Vector3(1.15f, 1.15f, 1.60f), bodyMat);
+            AddPart(new Vector3(1.74f, 0.65f, 0f), new Vector3(0.08f, 0.22f, 1.32f), fxTracerMat); // warm headlights
+            for (int wx = -1; wx <= 1; wx += 2)
+                for (int wz = -1; wz <= 1; wz += 2)
+                    AddPart(new Vector3(wx * 1.1f, 0.30f, wz * 0.85f), new Vector3(0.68f, 0.60f, 0.24f), roadMat);
+
             convoyVisuals.Add(uGo);
         }
         for (int i = 0; i < World.Convoys.Count; i++)
@@ -708,6 +711,42 @@ public class Stage14DestructLabController : MonoBehaviour
         }
     }
 
+    void PrewarmAmbientSmoke(int steps)
+    {
+        for (int s = 0; s < steps; s++)
+        {
+            EmitAmbientSmoke();
+            UpdateParticles(0.14f);
+        }
+    }
+
+    void EmitAmbientSmoke()
+    {
+        if (labRoot == null) return;
+        Vector3 rootPos = labRoot.transform.position;
+        foreach (var kv in structVisuals)
+        {
+            var sv = kv.Value;
+            for (int i = 0; i < sv.SmokePoints.Count; i++)
+            {
+                var sp = sv.SmokePoints[i];
+                Vector3 wp = rootPos + sp.LocalPos;
+                if (sp.IsSteamLeak)
+                {
+                    SpawnSoftSmokePuff(wp + UnityEngine.Random.insideUnitSphere * 0.2f,
+                        new Vector3(UnityEngine.Random.Range(-0.4f, 0.4f), UnityEngine.Random.Range(2.4f, 3.8f), UnityEngine.Random.Range(-0.8f, -0.1f)),
+                        0.9f * sp.Scale, 2.2f * sp.Scale, 1.35f, 0.48f, fxSteamMat);
+                }
+                else
+                {
+                    SpawnSoftSmokePuff(wp + new Vector3(UnityEngine.Random.Range(-0.15f, 0.15f), 0f, UnityEngine.Random.Range(-0.15f, 0.15f)),
+                        new Vector3(UnityEngine.Random.Range(-0.35f, -0.05f), UnityEngine.Random.Range(1.65f, 2.45f), UnityEngine.Random.Range(-0.20f, 0.20f)),
+                        1.1f * sp.Scale, 4.4f * sp.Scale, 2.8f, 0.42f, fxChimneySmokeMat);
+                }
+            }
+        }
+    }
+
     void SpawnEventParticles()
     {
         World.DrainEvents(evScratch);
@@ -717,39 +756,59 @@ public class Stage14DestructLabController : MonoBehaviour
             Vector3 p = new Vector3(WorldOffsetX + ToF(e.PosXMm), WorldOffsetY + ToF(e.PosYMm), WorldOffsetZ + ToF(e.PosZMm));
             if (e.Type == DestructEventType.SteamPipeBurst)
             {
-                for (int k = 0; k < 5; k++)
+                for (int k = 0; k < 6; k++)
                 {
-                    SpawnParticle(p + UnityEngine.Random.insideUnitSphere * 0.45f,
-                        new Vector3(UnityEngine.Random.Range(-0.55f, 0.55f), UnityEngine.Random.Range(4.2f, 7.2f), UnityEngine.Random.Range(-0.55f, 0.55f)),
-                        0.32f, 0.95f, fxSteamMat, false, 0.35f);
+                    SpawnSoftSmokePuff(p + UnityEngine.Random.insideUnitSphere * 0.45f,
+                        new Vector3(UnityEngine.Random.Range(-0.6f, 0.6f), UnityEngine.Random.Range(3.2f, 5.8f), UnityEngine.Random.Range(-0.6f, 0.6f)),
+                        1.1f, 3.6f, 1.45f, 0.54f, fxSteamMat);
                 }
             }
             else if (e.Type == DestructEventType.NeonShortCircuit)
             {
-                for (int k = 0; k < 7; k++)
+                for (int k = 0; k < 8; k++)
                 {
-                    SpawnParticle(p + UnityEngine.Random.insideUnitSphere * 0.35f,
-                        new Vector3(UnityEngine.Random.Range(-5.5f, 5.5f), UnityEngine.Random.Range(1.5f, 6.0f), UnityEngine.Random.Range(-5.5f, 5.5f)),
-                        0.18f, 0.55f, fxSparkMat, true, -0.05f);
+                    SpawnFxPiece(p + UnityEngine.Random.insideUnitSphere * 0.3f,
+                        new Vector3(UnityEngine.Random.Range(-5.5f, 5.5f), UnityEngine.Random.Range(1.8f, 6.0f), UnityEngine.Random.Range(-5.5f, 5.5f)),
+                        0.15f, 0.55f, fxSparkMat, true);
                 }
-                SpawnParticle(p, new Vector3(0f, 3.0f, 0f), 0.42f, 0.90f, fxSmokeMat, false, 0.25f);
+                SpawnSoftSmokePuff(p, new Vector3(0f, 2.4f, 0f), 1.4f, 3.8f, 1.3f, 0.44f, fxBlastSmokeMat);
             }
             else if (e.Type == DestructEventType.ArtilleryImpact || e.Type == DestructEventType.ChunkGroundImpact)
             {
-                int cnt = e.Type == DestructEventType.ChunkGroundImpact ? 4 : 3;
+                int cnt = e.Type == DestructEventType.ChunkGroundImpact ? 5 : 4;
                 for (int k = 0; k < cnt; k++)
                 {
-                    SpawnParticle(p + UnityEngine.Random.insideUnitSphere * 0.55f,
-                        new Vector3(UnityEngine.Random.Range(-1.8f, 1.8f), UnityEngine.Random.Range(2.0f, 4.2f), UnityEngine.Random.Range(-1.8f, 1.8f)),
-                        0.30f, 0.65f, fxSmokeMat, false, 0.16f);
+                    SpawnSoftSmokePuff(p + UnityEngine.Random.insideUnitSphere * 0.65f,
+                        new Vector3(UnityEngine.Random.Range(-1.4f, 1.4f), UnityEngine.Random.Range(1.6f, 3.4f), UnityEngine.Random.Range(-1.4f, 1.4f)),
+                        1.4f, 4.2f, 1.55f, 0.48f, fxBlastSmokeMat);
                 }
             }
         }
     }
 
-    void SpawnParticle(Vector3 worldPos, Vector3 vel, float scale, float life, Material mat, bool grav, float growRate)
+    void SpawnSoftSmokePuff(Vector3 worldPos, Vector3 vel, float startScale, float endScale, float life, float maxAlpha, Material mat)
     {
-        if (activeFx.Count > 120) return;
+        if (activeSmoke.Count >= 165 || labRoot == null) return;
+        var g = new GameObject("SoftSmokePuff");
+        g.transform.SetParent(labRoot.transform, false);
+        g.transform.position = worldPos;
+        g.transform.localScale = Vector3.one * startScale;
+        g.AddComponent<MeshFilter>().sharedMesh = smokeQuadMesh;
+        var mr = g.AddComponent<MeshRenderer>();
+        mr.sharedMaterial = mat;
+        mr.shadowCastingMode = ShadowCastingMode.Off;
+        mr.receiveShadows = false;
+        activeSmoke.Add(new ActiveSmokePuff
+        {
+            Go = g, Mr = mr, Vel = vel, Age = 0f, MaxLife = life,
+            StartScale = startScale, EndScale = endScale, MaxAlpha = maxAlpha,
+            Seed = UnityEngine.Random.Range(0f, 100f)
+        });
+    }
+
+    void SpawnFxPiece(Vector3 worldPos, Vector3 vel, float scale, float life, Material mat, bool grav)
+    {
+        if (activeFx.Count >= 80 || labRoot == null) return;
         var g = GameObject.CreatePrimitive(PrimitiveType.Cube);
         Destroy(g.GetComponent<Collider>());
         g.transform.SetParent(labRoot.transform, false);
@@ -757,24 +816,53 @@ public class Stage14DestructLabController : MonoBehaviour
         g.transform.localScale = Vector3.one * scale;
         g.transform.rotation = UnityEngine.Random.rotation;
         g.GetComponent<MeshRenderer>().sharedMaterial = mat;
-        activeFx.Add(new ActiveParticle { Go = g, Vel = vel, ExpireAt = Time.time + life, Gravity = grav, GrowRate = growRate });
+        activeFx.Add(new ActiveFxPiece { Go = g, Vel = vel, ExpireAt = Time.time + life, Gravity = grav });
     }
 
     void SpawnShotTracer(Vector3 hitWorld)
     {
+        if (labRoot == null) return;
         Vector3 startW = hitWorld + new Vector3(-28f, 24f, -32f);
         var tr = GameObject.CreatePrimitive(PrimitiveType.Cube);
         Destroy(tr.GetComponent<Collider>());
         tr.transform.SetParent(labRoot.transform, false);
         tr.transform.position = (startW + hitWorld) * 0.5f;
         tr.transform.rotation = Quaternion.LookRotation((hitWorld - startW).normalized);
-        tr.transform.localScale = new Vector3(0.28f, 0.28f, Vector3.Distance(startW, hitWorld));
+        tr.transform.localScale = new Vector3(0.24f, 0.24f, Vector3.Distance(startW, hitWorld));
         tr.GetComponent<MeshRenderer>().sharedMaterial = fxTracerMat;
-        activeFx.Add(new ActiveParticle { Go = tr, Vel = Vector3.zero, ExpireAt = Time.time + 0.14f, GrowRate = 0f });
+        activeFx.Add(new ActiveFxPiece { Go = tr, Vel = Vector3.zero, ExpireAt = Time.time + 0.14f, Gravity = false });
     }
 
     void UpdateParticles(float dt)
     {
+        Transform camTr = bootstrap?.cameraController?.cam != null ? bootstrap.cameraController.cam.transform : null;
+        Quaternion billboardRot = camTr != null ? camTr.rotation : Quaternion.identity;
+
+        for (int i = activeSmoke.Count - 1; i >= 0; i--)
+        {
+            var s = activeSmoke[i];
+            s.Age += dt;
+            if (s.Age >= s.MaxLife || s.Go == null)
+            {
+                if (s.Go != null) Destroy(s.Go);
+                activeSmoke.RemoveAt(i);
+                continue;
+            }
+            float t = Mathf.Clamp01(s.Age / s.MaxLife);
+            s.Go.transform.position += s.Vel * dt;
+            s.Go.transform.rotation = billboardRot;
+            float sc = Mathf.Lerp(s.StartScale, s.EndScale, Mathf.Sqrt(t));
+            s.Go.transform.localScale = Vector3.one * sc;
+
+            // Smooth fade-in then feather-out alpha!
+            float fadeIn = Mathf.Clamp01(t / 0.14f);
+            float fadeOut = 1f - Mathf.SmoothStep(0.30f, 1.0f, t);
+            float a = s.MaxAlpha * fadeIn * fadeOut;
+            smokeMpb.SetFloat("_Alpha", a);
+            smokeMpb.SetFloat("_Seed", s.Seed);
+            s.Mr.SetPropertyBlock(smokeMpb);
+        }
+
         for (int i = activeFx.Count - 1; i >= 0; i--)
         {
             var p = activeFx[i];
@@ -786,10 +874,18 @@ public class Stage14DestructLabController : MonoBehaviour
             }
             if (p.Gravity) p.Vel.y -= 14f * dt;
             p.Go.transform.position += p.Vel * dt;
-            if (Mathf.Abs(p.GrowRate) > 0.01f)
+        }
+    }
+
+    void RotateWindmills(float dt)
+    {
+        foreach (var kv in structVisuals)
+        {
+            var hubs = kv.Value.WindmillHubs;
+            for (int i = 0; i < hubs.Count; i++)
             {
-                float s = Mathf.Max(0.15f, p.Go.transform.localScale.x + p.GrowRate * dt);
-                p.Go.transform.localScale = Vector3.one * s;
+                if (hubs[i] != null)
+                    hubs[i].Rotate(0f, 0f, 92f * dt, Space.Self);
             }
         }
     }
@@ -812,6 +908,7 @@ public class Stage14DestructLabController : MonoBehaviour
                 if (kb.qKey.wasPressedThisFrame) weaponMode = 0;
                 if (kb.wKey.wasPressedThisFrame) weaponMode = 1;
                 if (kb.eKey.wasPressedThisFrame) weaponMode = 2;
+                if (kb.lKey.wasPressedThisFrame) { useAuroraDusk = !useAuroraDusk; ApplyLabLighting(); }
                 if (kb.pKey.wasPressedThisFrame) isPaused = !isPaused;
                 if (kb.rKey.wasPressedThisFrame) LoadScenario(CurrentScenario, currentSeed);
             }
@@ -835,6 +932,14 @@ public class Stage14DestructLabController : MonoBehaviour
             }
         }
 
+        smokeEmitTimer += Time.deltaTime;
+        if (smokeEmitTimer >= 0.28f)
+        {
+            smokeEmitTimer = 0f;
+            EmitAmbientSmoke();
+        }
+
+        RotateWindmills(Time.deltaTime);
         UpdateParticles(Time.deltaTime);
         SpawnEventParticles();
         SyncAllVisuals();
@@ -874,11 +979,11 @@ public class Stage14DestructLabController : MonoBehaviour
             Vector2 d = sp - rmbLastPos;
             rmbLastPos = sp;
             orbitYaw += d.x * 0.35f;
-            orbitPitch = Mathf.Clamp(orbitPitch - d.y * 0.25f, 8f, 70f);
+            orbitPitch = Mathf.Clamp(orbitPitch - d.y * 0.25f, 6f, 70f);
         }
         float scroll = mouse.scroll.ReadValue().y;
         if (Mathf.Abs(scroll) > 0.01f && !overGui)
-            orbitDist = Mathf.Clamp(orbitDist - scroll * 0.03f, 16f, 85f);
+            orbitDist = Mathf.Clamp(orbitDist - scroll * 0.03f, 16f, 88f);
     }
 
     void UpdateCamera()
@@ -919,8 +1024,7 @@ public class Stage14DestructLabController : MonoBehaviour
         EnsureGuiStyles();
         float s = GetUiScale();
 
-        // Top scenario strip
-        topBarRect = new Rect(12f * s, 8f * s, 1140f * s, 38f * s);
+        topBarRect = new Rect(12f * s, 8f * s, 1280f * s, 38f * s);
         GUI.color = new Color(0.06f, 0.09f, 0.14f, 0.92f);
         GUI.DrawTexture(topBarRect, whiteTex);
         GUI.color = Color.white;
@@ -934,12 +1038,17 @@ public class Stage14DestructLabController : MonoBehaviour
             if (GUI.Button(r, labels[i], btnStyle)) LoadScenario((DestructScenarioId)i, currentSeed);
             bx += 154f * s;
         }
+        GUI.color = useAuroraDusk ? new Color(0.55f, 0.85f, 1.0f) : new Color(1.0f, 0.86f, 0.45f);
+        if (GUI.Button(new Rect(bx + 4f * s, 13f * s, 132f * s, 28f * s), useAuroraDusk ? "光照[L]:黄昏极光" : "光照[L]:正午晴日", btnStyle))
+        {
+            useAuroraDusk = !useAuroraDusk;
+            ApplyLabLighting();
+        }
         GUI.color = Color.white;
-        if (GUI.Button(new Rect(bx + 6f * s, 13f * s, 96f * s, 28f * s), isPaused ? "继续[P]" : "暂停[P]", btnStyle)) isPaused = !isPaused;
-        if (GUI.Button(new Rect(bx + 108f * s, 13f * s, 96f * s, 28f * s), "重来[R]", btnStyle)) LoadScenario(CurrentScenario, currentSeed);
-        if (GUI.Button(new Rect(bx + 210f * s, 13f * s, 116f * s, 28f * s), "退出[F12]", btnStyle)) ExitLab();
+        if (GUI.Button(new Rect(bx + 142f * s, 13f * s, 96f * s, 28f * s), isPaused ? "继续[P]" : "暂停[P]", btnStyle)) isPaused = !isPaused;
+        if (GUI.Button(new Rect(bx + 244f * s, 13f * s, 96f * s, 28f * s), "重来[R]", btnStyle)) LoadScenario(CurrentScenario, currentSeed);
+        if (GUI.Button(new Rect(bx + 346f * s, 13f * s, 114f * s, 28f * s), "退出[F12]", btnStyle)) ExitLab();
 
-        // Right control & telemetry panel
         float pw = 376f * s;
         float px = Screen.width - pw - 12f * s;
         float py = 54f * s;
@@ -963,11 +1072,9 @@ public class Stage14DestructLabController : MonoBehaviour
         GUI.color = Color.white;
         y += 6f * s;
 
-        // Live structure metrics
         for (int i = 0; i < World.Structures.Count; i++)
         {
             var st = World.Structures[i];
-            int pct = st.Bays.Length > 0 ? (st.CyberBayCount * 100) / st.Bays.Length : 0;
             GUI.Label(new Rect(x, y, cw, 44f * s),
                 $"<b>#{st.Id} {(st.Archetype == StructureArchetype.Bridge ? "桥梁" : "摩天楼")}</b> (设定:{st.CyberMixPermille / 10}%赛博/{100 - st.CyberMixPermille / 10}%蒸汽 | 外挂赛博件:{st.CyberPropCount})\n" +
                 $"完好:<color=#7CFF9B>{st.IntactCount}</color> 损伤:{st.DamagedCount} 破口:{st.BreachedCount} 塌落:<color=#FF6B6B>{st.CollapsedCount}</color>",
@@ -1019,16 +1126,15 @@ public class Stage14DestructLabController : MonoBehaviour
         else
         {
             GUI.Label(new Rect(x, y, cw, 44f * s),
-                "提示：切至<b>「5.自由混搭沙盘」</b>可拖动 0%↔100% 赛博/蒸汽四层实时混搭滑条与换种子验证。", smallStyle);
+                "提示：切至<b>「5.自由混搭沙盘」</b>可拖动 0%↔100% 赛博/蒸汽四层实时混搭滑条；按<b>[L]</b>切黄昏极光/正午晴日。", smallStyle);
         }
 
-        // Bottom bar
         GUI.color = new Color(0.05f, 0.08f, 0.12f, 0.85f);
-        GUI.DrawTexture(new Rect(12f * s, Screen.height - 34f * s, 1080f * s, 26f * s), whiteTex);
+        GUI.DrawTexture(new Rect(12f * s, Screen.height - 34f * s, 1140f * s, 26f * s), whiteTex);
         GUI.color = Color.white;
         double avgMs = stepSamples > 0 ? accumStepMs / stepSamples : lastStepMs;
-        GUI.Label(new Rect(20f * s, Screen.height - 31f * s, 1060f * s, 22f * s),
-            $"Stage 14 多风格局部破坏 | t={World.CurrentTick * 0.05f:0.0}s | Sim:{avgMs:0.000}ms | Hash:0x{World.LastStateHash:X12} | 左键点墙开炮 右键旋转 [Q/W/E]弹种 [1-5]场景 [F12]退出",
+        GUI.Label(new Rect(20f * s, Screen.height - 31f * s, 1120f * s, 22f * s),
+            $"Stage 14B 多风格局部破坏 | t={World.CurrentTick * 0.05f:0.0}s | Sim:{avgMs:0.000}ms | Hash:0x{World.LastStateHash:X12} | 左键点墙开炮 右键旋转 [Q/W/E]弹种 [L]光照 [1-5]场景 [F12]退出",
             smallStyle);
     }
 
@@ -1054,7 +1160,9 @@ public class Stage14DestructLabController : MonoBehaviour
         yield return null;
 
         IsActive = true;
+        useAuroraDusk = true;
         EnsureMaterials();
+        ApplyLabLighting();
 
         bool allPassed = true;
         double totalRenderSec = 0;
@@ -1067,6 +1175,7 @@ public class Stage14DestructLabController : MonoBehaviour
         {
             SyncAllVisuals();
             UpdateCamera();
+            UpdateParticles(0.001f);
             yield return null;
             if (captureShots)
             {
@@ -1087,7 +1196,7 @@ public class Stage14DestructLabController : MonoBehaviour
         World.FireArtillery(br.Bays[dIdx].CenterXMm, br.Bays[dIdx].CenterYMm, br.Bays[dIdx].CenterZMm, 2600, 260, 40);
         for (int t = 0; t < 15; t++) { World.Step(); UpdateParticles(0.05f); SpawnEventParticles(); }
         bool ok1Local = br.BreachedCount >= 1 && br.CollapsedCount == 0;
-        orbitYaw = 28f; orbitPitch = 19f; orbitDist = 30f; focusLocal = new Vector3(0f, 4.5f, 0f);
+        orbitYaw = 28f; orbitPitch = 19f; orbitDist = 33f; focusLocal = new Vector3(0f, 5.2f, 0f);
         yield return Capture("s14_01a_cyber_bridge_localhit.png");
 
         for (int gy = 0; gy <= 1; gy++)
@@ -1102,27 +1211,23 @@ public class Stage14DestructLabController : MonoBehaviour
             World.Step(); UpdateParticles(0.05f); SpawnEventParticles();
             if (t % 3 == 0) { frameSw.Restart(); SyncAllVisuals(); yield return null; frameSw.Stop(); totalRenderSec += frameSw.Elapsed.TotalSeconds; totalFrames++; }
             foreach (var u in World.Convoys) if (u.State == ConvoyMotionState.StoppedBeforeGap) sawGapStop = true;
-            if (t == 18)
-            {
-                // Mid-collapse shot is super dramatic? Or post-landing rubble + gap stop! Capture slightly earlier at t=18 OR capture landed! Let's capture at t=22 mid-fall/tilt OR t=95? Wait: at t=22 bridge section is visibly tilting/plunging AND gap is obvious!
-            }
         }
         bool ok1Col = ok1Local && br.CollapsedCount >= 10 && sawGapStop;
         if (!ok1Col) allPassed = false;
-        orbitYaw = 30f; orbitPitch = 25f; orbitDist = 42f; focusLocal = new Vector3(-2f, 3.5f, 0f);
+        orbitYaw = 30f; orbitPitch = 23f; orbitDist = 42f; focusLocal = new Vector3(-2f, 4.0f, 0f);
         yield return Capture("s14_01b_cyber_bridge_collapse.png");
         jsonSb.Append($"    {{\"id\": 1, \"pass\": {(ok1Col ? "true" : "false")}, \"detail\": \"breachedLocal={ok1Local}, collapsed={br.CollapsedCount}, gapStop={sawGapStop}\"}},\n");
 
-        // 2. Steampunk Skyscraper: local crater with exposed iron skeleton -> 2a, lower column collapse & convoy reroute -> 2b
+        // 2. Steampunk Skyscraper (dusk aurora matching J's 2nd image): local craters -> 2a, lower column collapse -> 2b
         LoadScenario(DestructScenarioId.SteampunkSkyscraper, 14002u);
         var st2 = World.Structures[0];
-        int wIdx = st2.GetBayIndex(1, 4, 0);
+        int wIdx = st2.GetBayIndex(1, 3, 0);
         World.FireArtillery(st2.Bays[wIdx].CenterXMm, st2.Bays[wIdx].CenterYMm, st2.Bays[wIdx].CenterZMm - 1800, 2900, 240, 50);
-        int wIdx2 = st2.GetBayIndex(2, 6, 0);
+        int wIdx2 = st2.GetBayIndex(2, 5, 0);
         World.FireArtillery(st2.Bays[wIdx2].CenterXMm, st2.Bays[wIdx2].CenterYMm, st2.Bays[wIdx2].CenterZMm - 1800, 2600, 240, 50);
-        for (int t = 0; t < 12; t++) { World.Step(); UpdateParticles(0.05f); SpawnEventParticles(); }
+        for (int t = 0; t < 16; t++) { World.Step(); UpdateParticles(0.05f); SpawnEventParticles(); RotateWindmills(0.05f); if (t % 4 == 0) EmitAmbientSmoke(); }
         bool ok2Local = st2.BreachedCount >= 2 && st2.CollapsedCount == 0 && st2.IntactCount > st2.Bays.Length * 0.8f;
-        orbitYaw = 26f; orbitPitch = 16f; orbitDist = 33f; focusLocal = new Vector3(0f, 15.0f, -2f);
+        orbitYaw = 28f; orbitPitch = 15f; orbitDist = 47f; focusLocal = new Vector3(-2.0f, 15.5f, -1.5f);
         yield return Capture("s14_02a_steam_tower_localhit.png");
 
         for (int gx = 0; gx < 4; gx += 3)
@@ -1140,12 +1245,12 @@ public class Stage14DestructLabController : MonoBehaviour
         bool sawReroute = false;
         for (int t = 0; t < 140; t++)
         {
-            World.Step(); UpdateParticles(0.05f); SpawnEventParticles();
+            World.Step(); UpdateParticles(0.05f); SpawnEventParticles(); RotateWindmills(0.05f);
             if (t % 3 == 0) { frameSw.Restart(); SyncAllVisuals(); yield return null; frameSw.Stop(); totalRenderSec += frameSw.Elapsed.TotalSeconds; totalFrames++; }
             foreach (var u in World.Convoys) if (u.State == ConvoyMotionState.ReroutedAroundRubble) sawReroute = true;
             if (t == 14)
             {
-                orbitYaw = 38f; orbitPitch = 20f; orbitDist = 40f; focusLocal = new Vector3(0f, 12f, 0f);
+                orbitYaw = 36f; orbitPitch = 19f; orbitDist = 42f; focusLocal = new Vector3(-1f, 12.5f, 0f);
                 yield return Capture("s14_02b_steam_tower_collapse.png");
             }
         }
@@ -1153,40 +1258,51 @@ public class Stage14DestructLabController : MonoBehaviour
         if (!ok2Col) allPassed = false;
         jsonSb.Append($"    {{\"id\": 2, \"pass\": {(ok2Col ? "true" : "false")}, \"detail\": \"local={ok2Local}, collapsed={st2.CollapsedCount}, rubble={World.RubbleMounds.Count}, reroute={sawReroute}\"}},\n");
 
-        // 3. Mixed 10% Cyber + 90% Steampunk Hero Tower (plus 90% Cyber wingman)
+        // 3. Mixed 10% Cyber + 90% Steampunk Hero Tower vs 90% Cyber + 10% Steam Wingman (Aurora Dusk)
         LoadScenario(DestructScenarioId.MixedTower10Cyber90Steam, 14003u);
         var m10 = World.Structures[0];
         int hb = m10.GetBayIndex(1, 3, 0);
         World.FireArtillery(m10.Bays[hb].CenterXMm, m10.Bays[hb].CenterYMm, m10.Bays[hb].CenterZMm - 1800, 2900, 240, 50);
-        for (int t = 0; t < 14; t++) { World.Step(); UpdateParticles(0.05f); SpawnEventParticles(); }
+        for (int t = 0; t < 16; t++) { World.Step(); UpdateParticles(0.05f); SpawnEventParticles(); RotateWindmills(0.05f); if (t % 4 == 0) EmitAmbientSmoke(); }
         bool ok3 = m10.MacroSilhouetteStyle == StructureStyle.Steampunk && m10.CyberPropCount >= 4 && m10.BreachedCount >= 1 && m10.CollapsedCount == 0;
         if (!ok3) allPassed = false;
-        orbitYaw = 20f; orbitPitch = 16f; orbitDist = 44f; focusLocal = new Vector3(2f, 14.5f, -1.5f);
+        orbitYaw = 18f; orbitPitch = 14f; orbitDist = 57f; focusLocal = new Vector3(1.0f, 15.2f, -1.5f);
         yield return Capture("s14_03_mix10cyber_90steam.png");
         jsonSb.Append($"    {{\"id\": 3, \"pass\": {(ok3 ? "true" : "false")}, \"detail\": \"steamBays={m10.SteamBayCount}, cyberRetrofits={m10.CyberPropCount}, breached={m10.BreachedCount}\"}},\n");
 
-        // 4. 50/50 Mixed Bridge & Tower
+        // 4. 50/50 Mixed Bridge & Tower (Aurora Dusk)
         LoadScenario(DestructScenarioId.Mixed50BridgeAndTower, 14004u);
         var br4 = World.Structures[0];
         var tw4 = World.Structures[1];
         int b4d = br4.GetBayIndex(6, 2, 0);
         World.FireArtillery(br4.Bays[b4d].CenterXMm, br4.Bays[b4d].CenterYMm, br4.Bays[b4d].CenterZMm, 2600, 250, 40);
-        for (int t = 0; t < 16; t++) { World.Step(); UpdateParticles(0.05f); SpawnEventParticles(); }
+        for (int t = 0; t < 16; t++) { World.Step(); UpdateParticles(0.05f); SpawnEventParticles(); if (t % 4 == 0) EmitAmbientSmoke(); }
         bool ok4 = tw4.CyberBayCount > 20 && tw4.SteamBayCount > 20 && br4.BreachedCount >= 1;
         if (!ok4) allPassed = false;
-        orbitYaw = 28f; orbitPitch = 22f; orbitDist = 46f; focusLocal = new Vector3(6f, 9f, -5f);
+        orbitYaw = 28f; orbitPitch = 20f; orbitDist = 48f; focusLocal = new Vector3(6f, 10f, -4f);
         yield return Capture("s14_04_mix50_bridge_tower.png");
         jsonSb.Append($"    {{\"id\": 4, \"pass\": {(ok4 ? "true" : "false")}, \"detail\": \"twCyber={tw4.CyberBayCount}, twSteam={tw4.SteamBayCount}, brBreach={br4.BreachedCount}\"}},\n");
 
-        // 5. Free Blend Sandbox at 20% Cyber + 80% Steam
+        // 5. Free Blend Sandbox at 20% Cyber + 80% Steam Bridge (Aurora Dusk)
         sandboxCyberMixPct = 20;
         sandboxArch = StructureArchetype.Bridge;
         LoadScenario(DestructScenarioId.FreeBlendSandbox, 14005u);
         var st5 = World.Structures[0];
         bool ok5 = st5.CyberMixPermille == 200 && st5.Bays.Length > 40;
         if (!ok5) allPassed = false;
-        orbitYaw = 34f; orbitPitch = 20f; orbitDist = 35f;
+        orbitYaw = 32f; orbitPitch = 19f; orbitDist = 37f;
         yield return Capture("s14_05_sandbox_ui.png");
+
+        // 6. Noon daylight lighting verification on Hero 10% Cyber + 90% Steampunk vs 90% Cyber + 10% Steam
+        useAuroraDusk = false;
+        LoadScenario(DestructScenarioId.MixedTower10Cyber90Steam, 14003u);
+        ApplyLabLighting();
+        int hb6 = World.Structures[0].GetBayIndex(1, 3, 0);
+        World.FireArtillery(World.Structures[0].Bays[hb6].CenterXMm, World.Structures[0].Bays[hb6].CenterYMm, World.Structures[0].Bays[hb6].CenterZMm - 1800, 2900, 240, 50);
+        for (int t = 0; t < 12; t++) { World.Step(); UpdateParticles(0.05f); SpawnEventParticles(); }
+        orbitYaw = 18f; orbitPitch = 14f; orbitDist = 57f; focusLocal = new Vector3(1.0f, 15.2f, -1.5f);
+        yield return Capture("s14_06_noon_mix10_daylight.png");
+
         jsonSb.Append($"    {{\"id\": 5, \"pass\": {(ok5 ? "true" : "false")}, \"detail\": \"mixPct=20, bays={st5.Bays.Length}\"}}\n");
 
         double avgFps = totalRenderSec > 0.001 ? totalFrames / totalRenderSec : 60.0;
