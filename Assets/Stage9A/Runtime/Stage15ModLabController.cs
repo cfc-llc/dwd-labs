@@ -526,7 +526,7 @@ public class Stage15ModLabController : MonoBehaviour
     void NormalizeAndUpgradeGlbHierarchy(Transform holder, bool isAirRecon, Texture2D skinTex)
     {
         Shader urpLit = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
-        Material triSkinMat = skinTex != null ? CreateExternalSkinMaterial(skinTex, Vector3.zero, 1.4f, new Color(0.16f, 0.22f, 0.28f)) : null;
+        Material triSkinMat = skinTex != null ? CreateExternalSkinMaterial(skinTex, Vector3.zero, 1.0f, new Color(0.16f, 0.22f, 0.28f)) : null;
 
         // Compute normalized local bounds BEFORE upgrading materials
         var renderers = holder.GetComponentsInChildren<Renderer>(true);

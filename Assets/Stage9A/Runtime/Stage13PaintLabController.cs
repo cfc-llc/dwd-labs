@@ -379,9 +379,10 @@ public class Stage13PaintLabController : MonoBehaviour
         root.localPosition = pos;
         root.localRotation = Quaternion.Euler(0f, -135f, 0f);
 
-        Material armorMat = CreatePaintMaterial(paintSh, new Color(0.18f, 0.19f, 0.21f), true, Vector3.zero, 1.25f, false);
-        Material wheelMat = CreatePaintMaterial(paintSh, new Color(0.10f, 0.10f, 0.11f), false, Vector3.zero, 1.25f, false);
-        Material turretMat = CreatePaintMaterial(paintSh, new Color(0.18f, 0.19f, 0.21f), true, new Vector3(0f, 1.55f, -0.15f), 1.25f, false);
+        Material lowerMat = CreatePaintMaterial(paintSh, new Color(0.18f, 0.19f, 0.21f), true, new Vector3(0f, 0.82f, 0f), 1.0f, false);
+        Material glacisMat = CreatePaintMaterial(paintSh, new Color(0.18f, 0.19f, 0.21f), true, new Vector3(0f, 1.15f, 1.15f), 1.0f, false);
+        Material wheelMat = CreatePaintMaterial(paintSh, new Color(0.10f, 0.10f, 0.11f), false, Vector3.zero, 1.0f, false);
+        Material turretMat = CreatePaintMaterial(paintSh, new Color(0.18f, 0.19f, 0.21f), true, new Vector3(0f, 1.55f, -0.15f), 1.0f, false);
 
         // Sloped Low-Poly chassis wedge
         var lower = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -389,7 +390,7 @@ public class Stage13PaintLabController : MonoBehaviour
         lower.transform.SetParent(root, false);
         lower.transform.localPosition = new Vector3(0f, 0.82f, 0f);
         lower.transform.localScale = new Vector3(2.15f, 0.78f, 4.1f);
-        lower.GetComponent<MeshRenderer>().sharedMaterial = armorMat;
+        lower.GetComponent<MeshRenderer>().sharedMaterial = lowerMat;
 
         var glacis = GameObject.CreatePrimitive(PrimitiveType.Cube);
         Destroy(glacis.GetComponent<Collider>());
@@ -397,7 +398,7 @@ public class Stage13PaintLabController : MonoBehaviour
         glacis.transform.localPosition = new Vector3(0f, 1.15f, 1.15f);
         glacis.transform.localRotation = Quaternion.Euler(28f, 0f, 0f);
         glacis.transform.localScale = new Vector3(2.0f, 0.55f, 1.75f);
-        glacis.GetComponent<MeshRenderer>().sharedMaterial = armorMat;
+        glacis.GetComponent<MeshRenderer>().sharedMaterial = glacisMat;
 
         var tur = GameObject.CreatePrimitive(PrimitiveType.Cube);
         Destroy(tur.GetComponent<Collider>());
@@ -439,13 +440,14 @@ public class Stage13PaintLabController : MonoBehaviour
         root.localPosition = pos;
         root.localRotation = Quaternion.Euler(0f, 25f, 0f);
 
-        Material mat = CreatePaintMaterial(paintSh, Color.gray, true, Vector3.zero, 1.2f, false);
+        Material matBox = CreatePaintMaterial(paintSh, Color.gray, true, new Vector3(0f, 0.85f, 0f), 1.0f, false);
+        Material matSlope = CreatePaintMaterial(paintSh, Color.gray, true, new Vector3(1.25f, 0.65f, 0f), 1.0f, false);
         var b = GameObject.CreatePrimitive(PrimitiveType.Cube);
         Destroy(b.GetComponent<Collider>());
         b.transform.SetParent(root, false);
         b.transform.localPosition = new Vector3(0f, 0.85f, 0f);
         b.transform.localScale = new Vector3(1.7f, 1.7f, 1.7f);
-        b.GetComponent<MeshRenderer>().sharedMaterial = mat;
+        b.GetComponent<MeshRenderer>().sharedMaterial = matBox;
 
         var slope = GameObject.CreatePrimitive(PrimitiveType.Cube);
         Destroy(slope.GetComponent<Collider>());
@@ -453,7 +455,7 @@ public class Stage13PaintLabController : MonoBehaviour
         slope.transform.localPosition = new Vector3(1.25f, 0.65f, 0f);
         slope.transform.localRotation = Quaternion.Euler(0f, 0f, -45f);
         slope.transform.localScale = new Vector3(1.45f, 1.45f, 1.68f);
-        slope.GetComponent<MeshRenderer>().sharedMaterial = mat;
+        slope.GetComponent<MeshRenderer>().sharedMaterial = matSlope;
     }
 
     void SyncShaderUniforms()
@@ -942,7 +944,8 @@ public class Stage13PaintLabController : MonoBehaviour
             ("s13_02_triplanar_tank_closeup.png", PaintPreset.DiagonalStripes, 0, true, CamViewMode.TankCloseUp, 0.48f, 218f, 18f, 6.0f, false),
             ("s13_03_triplanar_infantry_closeup.png", PaintPreset.DragonEmblem, 0, true, CamViewMode.InfantryCloseUp, 0.68f, 24f, 24f, 5.1f, true),
             ("s13_04_wrap_overview.png", PaintPreset.DiagonalStripes, 1, true, CamViewMode.Overview, 0.52f, 34f, 22f, 12.4f, false),
-            ("s13_05_rawuv_control.png", PaintPreset.CheckerGrid, 2, true, CamViewMode.Overview, 0.55f, 34f, 22f, 12.4f, false)
+            ("s13_05_rawuv_control.png", PaintPreset.CheckerGrid, 2, true, CamViewMode.Overview, 0.55f, 34f, 22f, 12.4f, false),
+            ("s13_06_wheeled_side_closeup.png", PaintPreset.CheckerGrid, 0, true, CamViewMode.Overview, 0.62f, 44f, 14f, 8.2f, true)
         };
 
         double totalSec = 0;

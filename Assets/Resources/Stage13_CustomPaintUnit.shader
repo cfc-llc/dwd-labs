@@ -127,8 +127,15 @@ Shader "Stage13/CustomPaintUnit"
                 }
                 else
                 {
-                    o.bindPos = (input.positionOS.xyz + _PartBindOffset.xyz) * _UnitSpan;
-                    o.bindNormal = SafeNormalize(input.normalOS);
+                    float3 objScale = float3(
+                        length(float3(UNITY_MATRIX_M[0].x, UNITY_MATRIX_M[1].x, UNITY_MATRIX_M[2].x)),
+                        length(float3(UNITY_MATRIX_M[0].y, UNITY_MATRIX_M[1].y, UNITY_MATRIX_M[2].y)),
+                        length(float3(UNITY_MATRIX_M[0].z, UNITY_MATRIX_M[1].z, UNITY_MATRIX_M[2].z))
+                    );
+                    float3 scaledOS = input.positionOS.xyz * objScale;
+                    float3 metricNormOS = SafeNormalize(input.normalOS / max(objScale, 1e-4));
+                    o.bindPos = (scaledOS + _PartBindOffset.xyz) * _UnitSpan;
+                    o.bindNormal = metricNormOS;
                 }
 
                 o.rawUv = input.uv0;
