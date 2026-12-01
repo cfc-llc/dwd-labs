@@ -8,7 +8,7 @@ namespace Dwd.SimCore
         MediumHull = 1,
         HeavyTankHull = 2,
         UtilityTruckHull = 3,
-        BioPod = 4
+        ReconDronePod = 4
     }
 
     public enum MobilityModuleId : byte
@@ -25,7 +25,7 @@ namespace Dwd.SimCore
         CompactGas = 0,
         TurboDiesel = 1,
         HeavyTurbine = 2,
-        BioMetabolism = 3
+        CompactElectric = 3
     }
 
     public enum TurretWeaponModuleId : byte
@@ -49,7 +49,7 @@ namespace Dwd.SimCore
         HeavyRHA = 2,
         CeramicMBT = 3,
         InfantryKevlar = 4,
-        JellyAlien = 5
+        ReflectivePolymer = 5
     }
 
     public struct ChassisSpec
@@ -235,10 +235,10 @@ namespace Dwd.SimCore
                         BaseCoGHeightCm = 125, WindAreaDm2 = 1550, SurfaceAreaDm2 = 1400,
                         AmmoCap = 300, FuelCapMilli = 450000, RepairPartsCap = 600, CoolantCapMilli = 18000
                     };
-                default: // BioPod
+                default: // ReconDronePod
                     return new ChassisSpec
                     {
-                        Id = id, NameCn = "低重心生物/胶体",
+                        Id = id, NameCn = "轻型球形无人舱",
                         BaseMassKg = 420, LengthCm = 260, WidthCm = 240, HeightCm = 140,
                         BaseCoGHeightCm = 65, WindAreaDm2 = 420, SurfaceAreaDm2 = 1200,
                         AmmoCap = 60, FuelCapMilli = 40000, RepairPartsCap = 0, CoolantCapMilli = 0
@@ -321,10 +321,10 @@ namespace Dwd.SimCore
                         OverheatStartDeciC = 1450, CriticalTempDeciC = 2400,
                         CoolingRateDeciCPerTick = 18, FuelBurnPerTickMilli = 110
                     };
-                default: // BioMetabolism
+                default: // CompactElectric
                     return new EngineSpec
                     {
-                        Id = id, NameCn = "生物/胶体蠕动",
+                        Id = id, NameCn = "微型静音电驱",
                         MassKg = 80, MaxTorqueN = 14000,
                         OverheatStartDeciC = 950, CriticalTempDeciC = 1400,
                         CoolingRateDeciCPerTick = 10, FuelBurnPerTickMilli = 5
@@ -419,6 +419,19 @@ namespace Dwd.SimCore
             }
         }
 
+        public static string GetArmorPresetNameCn(ArmorPresetId preset)
+        {
+            switch (preset)
+            {
+                case ArmorPresetId.LightJeep: return "轻型铝合金甲";
+                case ArmorPresetId.CompositeIFV: return "复合步战甲";
+                case ArmorPresetId.HeavyRHA: return "重型均质钢甲";
+                case ArmorPresetId.CeramicMBT: return "复合陶瓷主战甲";
+                case ArmorPresetId.InfantryKevlar: return "单兵防弹凯夫拉";
+                default: return "镜面反光外壳";
+            }
+        }
+
         public static void ApplyArmorPreset(ref VehicleBlueprint bp, ArmorPresetId preset)
         {
             switch (preset)
@@ -448,8 +461,8 @@ namespace Dwd.SimCore
                     bp.Armor1 = new LayerTemplate { Material = MaterialId.KevlarFiber, ThicknessDeciMm = 80 };
                     bp.Armor2 = new LayerTemplate { Material = MaterialId.OrganicTissue, ThicknessDeciMm = 100 };
                     break;
-                default: // JellyAlien
-                    bp.Armor0 = new LayerTemplate { Material = MaterialId.HydrogelAlien, ThicknessDeciMm = 140 };
+                default: // ReflectivePolymer
+                    bp.Armor0 = new LayerTemplate { Material = MaterialId.MirrorPolymer, ThicknessDeciMm = 140 };
                     bp.Armor1 = new LayerTemplate { Material = MaterialId.None, ThicknessDeciMm = 0 };
                     bp.Armor2 = new LayerTemplate { Material = MaterialId.OrganicTissue, ThicknessDeciMm = 120 };
                     break;

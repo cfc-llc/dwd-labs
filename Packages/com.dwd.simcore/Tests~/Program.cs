@@ -79,7 +79,7 @@ namespace Dwd.SimCore.Tests
                 TestStage11TerramechanicsAndModularSwap();
                 Console.WriteLine("[24] Stage 11 Chemical-Kinetic emergence (Acid passivation + Kevlar stripping + HE Frag combo)");
                 TestStage11AcidFragEmergence();
-                Console.WriteLine("[25] Stage 11 Thermal-Optical emergence (Laser vs Hydrogel reflection vs Flame ignition + MudWater extinguish)");
+                Console.WriteLine("[25] Stage 11 Thermal-Optical emergence (Laser vs MirrorPolymer reflection vs Flame ignition + MudWater extinguish)");
                 TestStage11LaserFlameWaterEmergence();
                 Console.WriteLine("[26] Stage 11 Tornado vortex wind lift, CoG tip-over, heavy-tank stability & fall impact");
                 TestStage11TornadoVortexEmergence();
@@ -165,7 +165,7 @@ namespace Dwd.SimCore.Tests
             Console.WriteLine("[24] Stage 11 Chemical-Kinetic emergence (Acid passivation + Kevlar stripping + HE Frag combo)");
             TestStage11AcidFragEmergence();
 
-            Console.WriteLine("[25] Stage 11 Thermal-Optical emergence (Laser vs Hydrogel reflection vs Flame ignition + MudWater extinguish)");
+            Console.WriteLine("[25] Stage 11 Thermal-Optical emergence (Laser vs MirrorPolymer reflection vs Flame ignition + MudWater extinguish)");
             TestStage11LaserFlameWaterEmergence();
 
             Console.WriteLine("[26] Stage 11 Tornado vortex wind lift, CoG tip-over, heavy-tank stability & fall impact");
@@ -2173,23 +2173,23 @@ namespace Dwd.SimCore.Tests
 
         private static void TestStage11LaserFlameWaterEmergence()
         {
-            var pw = PhysicsScenarioFactory.CreateScenario(PhysicsScenarioId.LaserVsFlameAndJellyAlien);
+            var pw = PhysicsScenarioFactory.CreateScenario(PhysicsScenarioId.LaserVsFlameAndReflectiveCoat);
             for (int t = 0; t < 200; t++) pw.Step();
 
-            // 0 = Jelly vs Laser, 2 = Jelly vs Flame, 4 = Burning Escape Vehicle -> MudWater, 5 = Steel vs Laser
+            // 0 = MirrorPolymer vs Laser, 2 = MirrorPolymer vs Flame, 4 = Burning Escape Vehicle -> MudWater, 5 = Steel vs Laser
             ref readonly var jLaser = ref pw.Units[0];
             ref readonly var jFlame = ref pw.Units[2];
             ref readonly var runner = ref pw.Units[4];
             ref readonly var steel = ref pw.Units[5];
 
             Assert(jLaser.Alive != 0 && jLaser.BurningFuelMilli == 0 && jLaser.Layer0.TempDeciC < 900,
-                $"25A HydrogelAlien reflected 94% of laser heat & survived (temp={jLaser.Layer0.TempDeciC / 10.0:0.0}C)");
+                $"25A MirrorPolymer reflected 94% of laser heat & survived (temp={jLaser.Layer0.TempDeciC / 10.0:0.0}C)");
             Assert(jFlame.Alive == 0,
-                $"25B Flamethrower ignited/killed HydrogelAlien cleanly (alive={jFlame.Alive}, crew={jFlame.CrewHp}, burn={jFlame.BurningFuelMilli}mL)");
+                $"25B Flamethrower ignited/killed MirrorPolymer cleanly (alive={jFlame.Alive}, crew={jFlame.CrewHp}, burn={jFlame.BurningFuelMilli}mL)");
             Assert(runner.CurrentSurface == SurfaceType.MudWater && runner.BurningFuelMilli == 0 && runner.CoreTempDeciC < 500,
                 $"25C Burning vehicle drove into MudWater and auto-extinguished (surf={runner.CurrentSurface}, burn={runner.BurningFuelMilli}, temp={runner.CoreTempDeciC / 10.0:0.0}C)");
             Assert(steel.Layer2.TempDeciC > jLaser.Layer0.TempDeciC + 500,
-                $"25D RolledSteel absorbed laser strongly vs HydrogelAlien (steelTemp={steel.Layer2.TempDeciC / 10.0:0.0}C > jelly={jLaser.Layer0.TempDeciC / 10.0:0.0}C)");
+                $"25D RolledSteel absorbed laser strongly vs MirrorPolymer (steelTemp={steel.Layer2.TempDeciC / 10.0:0.0}C > reflective={jLaser.Layer0.TempDeciC / 10.0:0.0}C)");
         }
 
         private static void TestStage11TornadoVortexEmergence()
@@ -2296,7 +2296,7 @@ namespace Dwd.SimCore.Tests
                        : ((i % 5 == 2) ? TurretWeaponModuleId.HeFragmentation
                        : ((i % 5 == 3) ? TurretWeaponModuleId.LogisticsCrane : TurretWeaponModuleId.ApdsCannon)));
                 var ch = wp == TurretWeaponModuleId.LogisticsCrane ? ChassisModuleId.UtilityTruckHull : ChassisModuleId.MediumHull;
-                var arm = (i % 3 == 0) ? ArmorPresetId.JellyAlien : ((i % 3 == 1) ? ArmorPresetId.CompositeIFV : ArmorPresetId.CeramicMBT);
+                var arm = (i % 3 == 0) ? ArmorPresetId.ReflectivePolymer : ((i % 3 == 1) ? ArmorPresetId.CompositeIFV : ArmorPresetId.CeramicMBT);
                 int uid = pw.SpawnUnit(tm, $"U{i}", VehicleBlueprint.CreatePreset(ch, MobilityModuleId.HeavyWheels, EngineModuleId.TurboDiesel, wp, arm), FixVec2.FromInts(gx, gz), Fix32.Zero);
                 if (i >= 2) pw.SetTargetUnit(uid, tm == Team.Blue ? 1 : 0);
                 pw.SetMoveGoal(uid, FixVec2.FromInts(25, gz));

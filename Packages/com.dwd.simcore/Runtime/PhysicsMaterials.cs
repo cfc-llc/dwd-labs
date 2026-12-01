@@ -15,7 +15,7 @@ namespace Dwd.SimCore
         RolledSteel = 4,
         CeramicComposite = 5,
         OrganicTissue = 6,
-        HydrogelAlien = 7
+        MirrorPolymer = 7
     }
 
     public enum SurfaceType : byte
@@ -187,11 +187,11 @@ namespace Dwd.SimCore
                         AcidPassivation = 0,
                         StealthBonus = 10
                     };
-                case MaterialId.HydrogelAlien:
+                case MaterialId.MirrorPolymer:
                     return new MaterialSpec
                     {
                         Id = id,
-                        NameCn = "水凝胶果冻外星体",
+                        NameCn = "镜面反光聚合物",
                         DensityKgPerM3 = 1120,
                         Hardness = 25,
                         SpallStop = 620,

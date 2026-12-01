@@ -63,7 +63,7 @@ public class Stage11PhysicsLabController : MonoBehaviour
     Material matBlue;
     Material matRed;
     Material matTruck;
-    Material matJelly;
+    Material matReflectivePod;
     Material matDark;
     Material matVortex;
     Material fxLaserMat;
@@ -187,7 +187,7 @@ public class Stage11PhysicsLabController : MonoBehaviour
         // Default auto-focused unit per scenario so Inspector immediately explains the highlight!
         if (scenario == PhysicsScenarioId.SandBogAndModularSwap) selectedUnitId = 3;      // Swapped HeavySiegeTurret IFV
         else if (scenario == PhysicsScenarioId.AcidPlusFragCombo) selectedUnitId = 4;     // Target C (Acid+Frag)
-        else if (scenario == PhysicsScenarioId.LaserVsFlameAndJellyAlien) selectedUnitId = 0; // Jelly vs Laser
+        else if (scenario == PhysicsScenarioId.LaserVsFlameAndReflectiveCoat) selectedUnitId = 0; // ReflectivePolymer vs Laser
         else if (scenario == PhysicsScenarioId.TornadoVortexEmergence) selectedUnitId = 1; // Top-heavy IFV
         else if (scenario == PhysicsScenarioId.ThermalToBogAndLogisticsRescue) selectedUnitId = 0; // Rescued IFV
         else if (scenario == PhysicsScenarioId.ArmorBoundaryAndCookOff) selectedUnitId = 2; // CookOff target
@@ -229,7 +229,7 @@ public class Stage11PhysicsLabController : MonoBehaviour
                 dist = 74f;
                 yaw = 8f;
                 break;
-            case PhysicsScenarioId.LaserVsFlameAndJellyAlien:
+            case PhysicsScenarioId.LaserVsFlameAndReflectiveCoat:
                 look = new Vector3(WorldOffsetX + 32f, 0f, WorldOffsetZ - 8f);
                 dist = 86f;
                 yaw = 10f;
@@ -271,7 +271,7 @@ public class Stage11PhysicsLabController : MonoBehaviour
             if (kb.rKey.wasPressedThisFrame) { LoadScenario(CurrentScenario); return; }
             if (kb.digit1Key.wasPressedThisFrame) { LoadScenario(PhysicsScenarioId.SandBogAndModularSwap); return; }
             if (kb.digit2Key.wasPressedThisFrame) { LoadScenario(PhysicsScenarioId.AcidPlusFragCombo); return; }
-            if (kb.digit3Key.wasPressedThisFrame) { LoadScenario(PhysicsScenarioId.LaserVsFlameAndJellyAlien); return; }
+            if (kb.digit3Key.wasPressedThisFrame) { LoadScenario(PhysicsScenarioId.LaserVsFlameAndReflectiveCoat); return; }
             if (kb.digit4Key.wasPressedThisFrame) { LoadScenario(PhysicsScenarioId.TornadoVortexEmergence); return; }
             if (kb.digit5Key.wasPressedThisFrame) { LoadScenario(PhysicsScenarioId.ThermalToBogAndLogisticsRescue); return; }
             if (kb.digit6Key.wasPressedThisFrame) { LoadScenario(PhysicsScenarioId.ArmorBoundaryAndCookOff); return; }
@@ -370,8 +370,9 @@ public class Stage11PhysicsLabController : MonoBehaviour
         matBlue = new Material(lit) { color = new Color(0.20f, 0.60f, 0.92f, 1f) };
         matRed = new Material(lit) { color = new Color(0.86f, 0.28f, 0.24f, 1f) };
         matTruck = new Material(lit) { color = new Color(0.94f, 0.64f, 0.14f, 1f) };
-        matJelly = new Material(lit) { color = new Color(0.18f, 0.92f, 0.76f, 1f) };
-        matJelly.SetFloat("_Smoothness", 0.92f);
+        matReflectivePod = new Material(lit) { color = new Color(0.76f, 0.90f, 0.96f, 1f) };
+        matReflectivePod.SetFloat("_Metallic", 0.85f);
+        matReflectivePod.SetFloat("_Smoothness", 0.96f);
         matDark = new Material(lit) { color = new Color(0.16f, 0.18f, 0.21f, 1f) };
         matVortex = new Material(unlit) { color = new Color(0.76f, 0.82f, 0.88f, 0.42f), renderQueue = 3150 };
         SetupTransparentUnlit(matVortex);
@@ -530,8 +531,8 @@ public class Stage11PhysicsLabController : MonoBehaviour
         var bodyPivot = new GameObject("BodyPivot").transform;
         bodyPivot.SetParent(root.transform, false);
 
-        Material bodyMat = bp.ArmorPreset == ArmorPresetId.JellyAlien
-            ? matJelly
+        Material bodyMat = bp.ArmorPreset == ArmorPresetId.ReflectivePolymer
+            ? matReflectivePod
             : (bp.Weapon == TurretWeaponModuleId.LogisticsCrane
                 ? matTruck
                 : (u.Team == Team.Blue ? matBlue : matRed));
@@ -553,10 +554,10 @@ public class Stage11PhysicsLabController : MonoBehaviour
             return g;
         }
 
-        if (bp.ArmorPreset == ArmorPresetId.JellyAlien || bp.Chassis == ChassisModuleId.BioPod)
+        if (bp.ArmorPreset == ArmorPresetId.ReflectivePolymer || bp.Chassis == ChassisModuleId.ReconDronePod)
         {
-            AddBox("JellyBody", PrimitiveType.Sphere, bodyPivot, new Vector3(0f, 1.15f, 0f), new Vector3(2.8f, 2.2f, 2.8f), bodyMat);
-            AddBox("JellyCore", PrimitiveType.Cube, bodyPivot, new Vector3(0f, 1.15f, 0f), new Vector3(1.1f, 1.1f, 1.1f), matRed);
+            AddBox("ReflectiveShell", PrimitiveType.Sphere, bodyPivot, new Vector3(0f, 1.15f, 0f), new Vector3(2.8f, 2.2f, 2.8f), bodyMat);
+            AddBox("SensorCore", PrimitiveType.Cube, bodyPivot, new Vector3(0f, 1.15f, 0f), new Vector3(1.1f, 1.1f, 1.1f), matRed);
         }
         else if (bp.Mobility == MobilityModuleId.BipedalLegs)
         {
@@ -1081,7 +1082,7 @@ public class Stage11PhysicsLabController : MonoBehaviour
         GUI.color = Color.white;
 
         float iy = y + 8f;
-        GUI.Label(new Rect(x + 10f, iy, w - 20f, 22f), "自由模块魔改台（对 #0 车实时生效）", sectionStyle);
+        GUI.Label(new Rect(x + 10f, iy, w - 20f, 22f), "自由模块改装台（对 #0 车实时生效）", sectionStyle);
         iy += 24f;
 
         GUI.backgroundColor = new Color(0.24f, 0.36f, 0.50f, 1f);
@@ -1101,7 +1102,7 @@ public class Stage11PhysicsLabController : MonoBehaviour
         }
         iy += 28f;
 
-        if (GUI.Button(new Rect(x + 10f, iy, w - 20f, 24f), $"装甲方案: {sbArmor} (点击切换)", btnStyle))
+        if (GUI.Button(new Rect(x + 10f, iy, w - 20f, 24f), $"装甲方案: {PhysicsModuleRegistry.GetArmorPresetNameCn(sbArmor)} (点击切换)", btnStyle))
         {
             sbArmor = (ArmorPresetId)(((int)sbArmor + 1) % 6);
             PhysicsWorld.SwapUnitModule(0, newArmor: sbArmor);
@@ -1116,7 +1117,7 @@ public class Stage11PhysicsLabController : MonoBehaviour
 
         if (GUI.Button(new Rect(x + 10f, iy, (w - 26f) * 0.5f, 26f), "[靶] 攻打 #2 复合靶", btnStyle))
             PhysicsWorld.SetTargetUnit(0, 2);
-        if (GUI.Button(new Rect(x + 16f + (w - 26f) * 0.5f, iy, (w - 26f) * 0.5f, 26f), "[靶] 攻打 #3 果冻靶", btnStyle))
+        if (GUI.Button(new Rect(x + 16f + (w - 26f) * 0.5f, iy, (w - 26f) * 0.5f, 26f), "[靶] 攻打 #3 反光靶", btnStyle))
             PhysicsWorld.SetTargetUnit(0, 3);
         iy += 30f;
 
@@ -1189,7 +1190,7 @@ public class Stage11PhysicsLabController : MonoBehaviour
         {
             (PhysicsScenarioId.SandBogAndModularSwap, "s11_01_sand_bog.png", 180, 125, 3),
             (PhysicsScenarioId.AcidPlusFragCombo, "s11_02_acid_frag.png", 180, 175, 4),
-            (PhysicsScenarioId.LaserVsFlameAndJellyAlien, "s11_03_laser_flame.png", 150, 145, 2),
+            (PhysicsScenarioId.LaserVsFlameAndReflectiveCoat, "s11_03_laser_flame.png", 150, 145, 2),
             (PhysicsScenarioId.TornadoVortexEmergence, "s11_04_tornado.png", 76, 72, 0),
             (PhysicsScenarioId.ThermalToBogAndLogisticsRescue, "s11_05_logistics_rescue.png", 150, 86, 0),
             (PhysicsScenarioId.ArmorBoundaryAndCookOff, "s11_06_cookoff.png", 120, 118, 2),
@@ -1305,11 +1306,11 @@ public class Stage11PhysicsLabController : MonoBehaviour
                 detail = $"HE_only_alive={PhysicsWorld.Units[0].Alive}, Acid_passivated={PhysicsWorld.Units[2].Layer2.Passivated}, Combo_crew={PhysicsWorld.Units[4].CrewHp}";
                 return ok2;
 
-            case PhysicsScenarioId.LaserVsFlameAndJellyAlien:
+            case PhysicsScenarioId.LaserVsFlameAndReflectiveCoat:
                 bool ok3 = PhysicsWorld.Units[0].Alive != 0 &&
                            PhysicsWorld.Units[2].Alive == 0 &&
                            PhysicsWorld.Units[4].BurningFuelMilli == 0;
-                detail = $"JellyVsLaser_alive={PhysicsWorld.Units[0].Alive}, JellyVsFlame_alive={PhysicsWorld.Units[2].Alive}, WaterBurn={PhysicsWorld.Units[4].BurningFuelMilli}";
+                detail = $"ReflectiveVsLaser_alive={PhysicsWorld.Units[0].Alive}, ReflectiveVsFlame_alive={PhysicsWorld.Units[2].Alive}, WaterBurn={PhysicsWorld.Units[4].BurningFuelMilli}";
                 return ok3;
 
             case PhysicsScenarioId.TornadoVortexEmergence:

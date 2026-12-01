@@ -6,7 +6,7 @@ namespace Dwd.SimCore
     {
         SandBogAndModularSwap = 0,
         AcidPlusFragCombo = 1,
-        LaserVsFlameAndJellyAlien = 2,
+        LaserVsFlameAndReflectiveCoat = 2,
         TornadoVortexEmergence = 3,
         ThermalToBogAndLogisticsRescue = 4,
         ArmorBoundaryAndCookOff = 5,
@@ -19,9 +19,9 @@ namespace Dwd.SimCore
         {
             switch (id)
             {
-                case PhysicsScenarioId.SandBogAndModularSwap: return "1.流沙陷车与模块魔改";
-                case PhysicsScenarioId.AcidPlusFragCombo: return "2.浓酸+高爆二连涌现";
-                case PhysicsScenarioId.LaserVsFlameAndJellyAlien: return "3.激光/喷火/果冻/灭火";
+                case PhysicsScenarioId.SandBogAndModularSwap: return "1.流沙陷车与模块换装";
+                case PhysicsScenarioId.AcidPlusFragCombo: return "2.浓酸+高爆协同击杀";
+                case PhysicsScenarioId.LaserVsFlameAndReflectiveCoat: return "3.激光/喷火/反光甲/灭火";
                 case PhysicsScenarioId.TornadoVortexEmergence: return "4.龙卷风卷飞与侧翻";
                 case PhysicsScenarioId.ThermalToBogAndLogisticsRescue: return "5.过热陷沙与后勤救援";
                 case PhysicsScenarioId.ArmorBoundaryAndCookOff: return "6.硬甲界限与弹药殉爆";
@@ -39,7 +39,7 @@ namespace Dwd.SimCore
                 tf.PaintRect(Fix32.FromInt(10), Fix32.FromInt(-55), Fix32.FromInt(44), Fix32.FromInt(35), SurfaceType.SoftSand);
                 tf.PaintRect(Fix32.FromInt(-55), Fix32.FromInt(-50), Fix32.FromInt(0), Fix32.FromInt(-38), SurfaceType.HardRoad);
             }
-            else if (id == PhysicsScenarioId.LaserVsFlameAndJellyAlien)
+            else if (id == PhysicsScenarioId.LaserVsFlameAndReflectiveCoat)
             {
                 // MudWater extinguishing pond to the east X in [42, 76], Z in [-25, 25]
                 tf.PaintCircle(FixVec2.FromInts(58, 0), Fix32.FromInt(16), SurfaceType.MudWater);
@@ -81,7 +81,7 @@ namespace Dwd.SimCore
                     w.SetMoveGoal(uIfvBase, FixVec2.FromInts(64, 6));
 
                     // D: Exact SAME IFV chassis+wheels+engine with ONLY Turret swapped to HeavySiegeTurret (+14t!) -> 154 kPa -> BOGS!
-                    int uIfvMod = w.SpawnUnit(Team.Red, "魔改重炮轮步战",
+                    int uIfvMod = w.SpawnUnit(Team.Red, "换装重炮轮式步战",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.MediumHull, MobilityModuleId.HeavyWheels, EngineModuleId.TurboDiesel, TurretWeaponModuleId.HeavySiegeTurret, ArmorPresetId.CompositeIFV),
                         FixVec2.FromInts(-8, 22), Fix32.Zero);
                     w.SetMoveGoal(uIfvMod, FixVec2.FromInts(64, 22));
@@ -91,7 +91,7 @@ namespace Dwd.SimCore
                 case PhysicsScenarioId.AcidPlusFragCombo:
                 {
                     // Row 1 (-22): HE Frag only vs CompositeIFV (Kevlar intact -> survives!)
-                    int tA = w.SpawnUnit(Team.Red, "靶车A(只吃破片)",
+                    int tA = w.SpawnUnit(Team.Red, "靶车A(仅高爆破片)",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.MediumHull, MobilityModuleId.HeavyWheels, EngineModuleId.TurboDiesel, TurretWeaponModuleId.None, ArmorPresetId.CompositeIFV),
                         FixVec2.FromInts(36, -22), Fix32.Pi);
                     int sHeA = w.SpawnUnit(Team.Blue, "蓝高爆炮A",
@@ -100,7 +100,7 @@ namespace Dwd.SimCore
                     w.SetTargetUnit(sHeA, tA);
 
                     // Row 2 (0): Acid Mortar only vs CompositeIFV (Camo+Kevlar dissolved, Al7075 passivates -> hull saved!)
-                    int tB = w.SpawnUnit(Team.Red, "靶车B(只吃浓酸)",
+                    int tB = w.SpawnUnit(Team.Red, "靶车B(仅浓酸腐蚀)",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.MediumHull, MobilityModuleId.HeavyWheels, EngineModuleId.TurboDiesel, TurretWeaponModuleId.None, ArmorPresetId.CompositeIFV),
                         FixVec2.FromInts(36, 0), Fix32.Pi);
                     int sAcB = w.SpawnUnit(Team.Blue, "蓝浓酸炮B",
@@ -109,7 +109,7 @@ namespace Dwd.SimCore
                     w.SetTargetUnit(sAcB, tB);
 
                     // Row 3 (+22): Acid Mortar + HE Frag combo vs CompositeIFV -> Kevlar stripped -> Frag shreds internals!
-                    int tC = w.SpawnUnit(Team.Red, "靶车C(酸洗+破片)",
+                    int tC = w.SpawnUnit(Team.Red, "靶车C(浓酸+高爆)",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.MediumHull, MobilityModuleId.HeavyWheels, EngineModuleId.TurboDiesel, TurretWeaponModuleId.None, ArmorPresetId.CompositeIFV),
                         FixVec2.FromInts(36, 22), Fix32.Pi);
                     int sAcC = w.SpawnUnit(Team.Blue, "蓝浓酸炮C",
@@ -123,20 +123,20 @@ namespace Dwd.SimCore
                     break;
                 }
 
-                case PhysicsScenarioId.LaserVsFlameAndJellyAlien:
+                case PhysicsScenarioId.LaserVsFlameAndReflectiveCoat:
                 {
-                    // 1. Laser vs JellyAlien (94% reflected -> survives comfortably)
-                    int jLaser = w.SpawnUnit(Team.Red, "果冻外星(抗激光)",
-                        VehicleBlueprint.CreatePreset(ChassisModuleId.BioPod, MobilityModuleId.BipedalLegs, EngineModuleId.BioMetabolism, TurretWeaponModuleId.None, ArmorPresetId.JellyAlien),
+                    // 1. Laser vs ReflectivePolymer (94% reflected -> survives comfortably)
+                    int jLaser = w.SpawnUnit(Team.Red, "反光无人车(抗激光)",
+                        VehicleBlueprint.CreatePreset(ChassisModuleId.ReconDronePod, MobilityModuleId.BipedalLegs, EngineModuleId.CompactElectric, TurretWeaponModuleId.None, ArmorPresetId.ReflectivePolymer),
                         FixVec2.FromInts(22, -22), Fix32.Pi);
                     int lLaser1 = w.SpawnUnit(Team.Blue, "高能激光塔1",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.MediumHull, MobilityModuleId.NarrowTracks, EngineModuleId.HeavyTurbine, TurretWeaponModuleId.HighEnergyLaser, ArmorPresetId.HeavyRHA),
                         FixVec2.FromInts(-10, -22), Fix32.Zero);
                     w.SetTargetUnit(lLaser1, jLaser);
 
-                    // 2. Flamethrower vs JellyAlien (ignites at 115C -> burns rapidly!)
-                    int jFlame = w.SpawnUnit(Team.Red, "果冻外星(怕火)",
-                        VehicleBlueprint.CreatePreset(ChassisModuleId.BioPod, MobilityModuleId.BipedalLegs, EngineModuleId.BioMetabolism, TurretWeaponModuleId.None, ArmorPresetId.JellyAlien),
+                    // 2. Flamethrower vs ReflectivePolymer (ignites at 115C -> burns rapidly!)
+                    int jFlame = w.SpawnUnit(Team.Red, "反光无人车(怕明火)",
+                        VehicleBlueprint.CreatePreset(ChassisModuleId.ReconDronePod, MobilityModuleId.BipedalLegs, EngineModuleId.CompactElectric, TurretWeaponModuleId.None, ArmorPresetId.ReflectivePolymer),
                         FixVec2.FromInts(22, 0), Fix32.Pi);
                     int lFlame = w.SpawnUnit(Team.Blue, "喷火战车",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.MediumHull, MobilityModuleId.HeavyWheels, EngineModuleId.TurboDiesel, TurretWeaponModuleId.Flamethrower, ArmorPresetId.HeavyRHA),
@@ -153,7 +153,7 @@ namespace Dwd.SimCore
                     w.SetMoveGoal(runner, FixVec2.FromInts(58, 0));
 
                     // 4. Laser vs Heavy Steel (absorbs 85% -> extreme heating)
-                    int stTgt = w.SpawnUnit(Team.Red, "均质钢车(吸热升温)",
+                    int stTgt = w.SpawnUnit(Team.Red, "均质钢靶车(吸热)",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.MediumHull, MobilityModuleId.NarrowTracks, EngineModuleId.TurboDiesel, TurretWeaponModuleId.None, ArmorPresetId.HeavyRHA),
                         FixVec2.FromInts(22, -40), Fix32.Pi);
                     int lLaser2 = w.SpawnUnit(Team.Blue, "高能激光塔2",
@@ -177,17 +177,17 @@ namespace Dwd.SimCore
                     };
 
                     // Light Jeep -> lifted airborne & thrown
-                    w.SpawnUnit(Team.Blue, "轻型吉普(被卷飞)",
+                    w.SpawnUnit(Team.Blue, "轻型轮式吉普",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.LightFrame, MobilityModuleId.LightWheels, EngineModuleId.CompactGas, TurretWeaponModuleId.Rifle9mm, ArmorPresetId.LightJeep),
                         FixVec2.FromInts(16, -8), Fix32.Zero);
 
                     // Top-heavy HeavySiegeTurret on MediumWheels -> too heavy to fly, gets tipped!
-                    w.SpawnUnit(Team.Blue, "高重心魔改车(被吹翻)",
+                    w.SpawnUnit(Team.Blue, "高重心重炮步战",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.MediumHull, MobilityModuleId.HeavyWheels, EngineModuleId.TurboDiesel, TurretWeaponModuleId.HeavySiegeTurret, ArmorPresetId.CompositeIFV),
                         FixVec2.FromInts(22, 8), Fix32.Zero);
 
                     // Heavy 48t MBT -> remains planted
-                    w.SpawnUnit(Team.Red, "重型主战(稳如泰山)",
+                    w.SpawnUnit(Team.Red, "重型主战坦克",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.HeavyTankHull, MobilityModuleId.WideTracks, EngineModuleId.HeavyTurbine, TurretWeaponModuleId.ApdsCannon, ArmorPresetId.CeramicMBT),
                         FixVec2.FromInts(28, 0), Fix32.Pi);
                     break;
@@ -218,7 +218,7 @@ namespace Dwd.SimCore
                 case PhysicsScenarioId.ArmorBoundaryAndCookOff:
                 {
                     // Row 1 (-18): 9mm Rifleman firing indefinitely at HeavyRHA Tank -> strictly 0 internal damage!
-                    int heavyRha = w.SpawnUnit(Team.Red, "重装RHA坦克(防9mm)",
+                    int heavyRha = w.SpawnUnit(Team.Red, "重型均质钢坦克",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.HeavyTankHull, MobilityModuleId.WideTracks, EngineModuleId.HeavyTurbine, TurretWeaponModuleId.None, ArmorPresetId.HeavyRHA),
                         FixVec2.FromInts(30, -18), Fix32.Pi);
                     int rifleman = w.SpawnUnit(Team.Blue, "9mm机枪步兵",
@@ -227,7 +227,7 @@ namespace Dwd.SimCore
                     w.SetTargetUnit(rifleman, heavyRha);
 
                     // Row 2 (+14): Laser heating Steel vehicle -> AmmoRackTemp > 240C -> CookOff explosion -> neighbor morale shock!
-                    int cookVictim = w.SpawnUnit(Team.Red, "烤弹殉爆靶车",
+                    int cookVictim = w.SpawnUnit(Team.Red, "过热殉爆靶车",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.MediumHull, MobilityModuleId.HeavyWheels, EngineModuleId.TurboDiesel, TurretWeaponModuleId.ApdsCannon, ArmorPresetId.LightJeep),
                         FixVec2.FromInts(28, 12), Fix32.Pi);
                     w.Units[cookVictim].CoreTempDeciC = 2250;
@@ -235,7 +235,7 @@ namespace Dwd.SimCore
                     int observer = w.SpawnUnit(Team.Red, "旁观友军(受士气冲击)",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.LightFrame, MobilityModuleId.BipedalLegs, EngineModuleId.CompactGas, TurretWeaponModuleId.Rifle9mm, ArmorPresetId.InfantryKevlar),
                         FixVec2.FromInts(36, 22), Fix32.Pi);
-                    int laser = w.SpawnUnit(Team.Blue, "烘烤激光炮",
+                    int laser = w.SpawnUnit(Team.Blue, "持续激光炮",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.MediumHull, MobilityModuleId.NarrowTracks, EngineModuleId.HeavyTurbine, TurretWeaponModuleId.HighEnergyLaser, ArmorPresetId.HeavyRHA),
                         FixVec2.FromInts(-4, 12), Fix32.Zero);
                     w.SetTargetUnit(laser, cookVictim);
@@ -244,7 +244,7 @@ namespace Dwd.SimCore
 
                 default: // FreeModularSandbox
                 {
-                    int uMod = w.SpawnUnit(Team.Blue, "玩家可魔改测试车",
+                    int uMod = w.SpawnUnit(Team.Blue, "模块化测试战车",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.MediumHull, MobilityModuleId.HeavyWheels, EngineModuleId.TurboDiesel, TurretWeaponModuleId.ApdsCannon, ArmorPresetId.CompositeIFV),
                         FixVec2.FromInts(-10, 0), Fix32.Zero);
                     w.SpawnUnit(Team.Blue, "待命抢修后勤车",
@@ -253,8 +253,8 @@ namespace Dwd.SimCore
                     int dummy1 = w.SpawnUnit(Team.Red, "靶标:复合装甲车",
                         VehicleBlueprint.CreatePreset(ChassisModuleId.MediumHull, MobilityModuleId.HeavyWheels, EngineModuleId.TurboDiesel, TurretWeaponModuleId.None, ArmorPresetId.CompositeIFV),
                         FixVec2.FromInts(48, -14), Fix32.Pi);
-                    int dummy2 = w.SpawnUnit(Team.Red, "靶标:果冻外星体",
-                        VehicleBlueprint.CreatePreset(ChassisModuleId.BioPod, MobilityModuleId.BipedalLegs, EngineModuleId.BioMetabolism, TurretWeaponModuleId.None, ArmorPresetId.JellyAlien),
+                    int dummy2 = w.SpawnUnit(Team.Red, "靶标:反光聚合物车",
+                        VehicleBlueprint.CreatePreset(ChassisModuleId.ReconDronePod, MobilityModuleId.BipedalLegs, EngineModuleId.CompactElectric, TurretWeaponModuleId.None, ArmorPresetId.ReflectivePolymer),
                         FixVec2.FromInts(48, 14), Fix32.Pi);
                     w.SetTargetUnit(uMod, dummy1);
                     break;
