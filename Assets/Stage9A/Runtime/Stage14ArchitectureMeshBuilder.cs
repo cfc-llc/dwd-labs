@@ -1722,22 +1722,26 @@ public sealed class Stage14ArchitectureMeshBuilder
             }
             else if (b.Role == BayRole.Deck)
             {
-                // Bridge deck top at gy=2 center (rY+8.5) + 0.17 = rY + 8.67m!
-                float deckH = 1.48f;
-                float deckCenterY = c.y - sy * 0.5f + 1.67f - deckH * 0.5f; // Top exactly = c.y - sy*0.5 + 1.67 = rY + 8.67!
+                // Flush from gy=1 Pier cap (floorBaseY + 6.80 = +0.80m) up to West/East road & convoy tires (floorBaseY + 8.67 = +2.67m)!
+                float deckBotY = floorBaseY + 6.80f;
+                float deckTopY = floorBaseY + 8.67f;
+                float deckH = deckTopY - deckBotY;
+                float deckCenterY = (deckBotY + deckTopY) * 0.5f;
                 Vector3 dCenter = new Vector3(c.x, deckCenterY, c.z);
 
                 meshData.AddBoxAO(dCenter, new Vector3(sx * 0.99f, deckH, sz * 0.97f), isCyber ? CyberConcrete : SteamStone, isCyber ? MatConcrete : MatStone, EmOff, 0.25f, 0.92f, 0.45f, scorch, styleF, floorBaseY);
-                // Side fascia steel girder + underside cross bracing
                 float outerSide = b.Gz == 0 ? -1f : 1f;
                 float edgeZ = c.z + outerSide * (sz * 0.48f);
-                meshData.AddBoxAO(new Vector3(c.x, deckCenterY, edgeZ), new Vector3(sx * 0.99f, deckH * 0.82f, 0.26f), isCyber ? CyberDarkSteel : SteamIron, MatSteel, EmOff, 0.75f, 0.90f, 0.52f, scorch, styleF, floorBaseY);
+                meshData.AddBoxAO(new Vector3(c.x, deckCenterY, edgeZ), new Vector3(sx * 0.99f, deckH * 0.86f, 0.26f), isCyber ? CyberDarkSteel : SteamIron, MatSteel, EmOff, 0.75f, 0.90f, 0.52f, scorch, styleF, floorBaseY);
 
                 // Cantilevered catwalk sidewalk ledge + open guardrail posts & double rails
-                float topY = deckCenterY + deckH * 0.5f;
+                float topY = deckTopY;
                 Vector3 railWall = new Vector3(c.x, topY, c.z + outerSide * (sz * 0.46f));
-                for (int p = -1; p <= 1; p += 2)
-                    meshData.AddStrut(railWall + Vector3.right * (p * sx * 0.34f), railWall + Vector3.right * (p * sx * 0.34f) + Vector3.up * 0.92f, 0.048f, isCyber ? CyberSteel : SteamIron, 0.75f, 0.72f, scorch, styleF, MatSteel, floorBaseY);
+                if (b.Gx != 4 && b.Gx != 8)
+                {
+                    for (int p = -1; p <= 1; p += 2)
+                        meshData.AddStrut(railWall + Vector3.right * (p * sx * 0.34f), railWall + Vector3.right * (p * sx * 0.34f) + Vector3.up * 0.92f, 0.048f, isCyber ? CyberSteel : SteamIron, 0.75f, 0.72f, scorch, styleF, MatSteel, floorBaseY);
+                }
                 meshData.AddStrut(railWall + new Vector3(-sx * 0.49f, 0.92f, 0f), railWall + new Vector3(sx * 0.49f, 0.92f, 0f), 0.055f, isCyber ? NeonCyan : SteamBrass, 0.75f, 0.85f, scorch, styleF, MatSteel, floorBaseY);
                 meshData.AddStrut(railWall + new Vector3(-sx * 0.49f, 0.46f, 0f), railWall + new Vector3(sx * 0.49f, 0.46f, 0f), 0.036f, isCyber ? CyberSteel : SteamIron, 0.75f, 0.75f, scorch, styleF, MatSteel, floorBaseY);
 
@@ -1767,41 +1771,59 @@ public sealed class Stage14ArchitectureMeshBuilder
             }
             else if (b.Role == BayRole.Pylon)
             {
-                // Tapered armored bridge portal leg + X-bracing + diagonal cable stays + Steampunk pylon gears!
+                // Tapered bridge portal leg grounded continuously through deck onto river pier below!
+                float deckBotY = floorBaseY + 6.80f;
+                float deckTopY = floorBaseY + 8.67f;
                 float outerSide = b.Gz == 0 ? -1f : 1f;
-                Vector3 legBase = new Vector3(c.x, c.y - sy * 0.5f, c.z + outerSide * (sz * 0.34f));
+                float legZ = c.z + outerSide * (sz * 0.30f);
+                Vector3 legBase = new Vector3(c.x, c.y - sy * 0.5f, legZ);
                 Color pyCol = isCyber ? CyberDarkSteel : SteamBrick;
                 float pyMat = isCyber ? MatSteel : MatBrick;
-                meshData.AddFrustum(legBase, 1.55f, 1.45f, 1.25f, 1.15f, sy, pyCol, pyMat, isCyber ? 0.65f : 0.15f, 0.94f, 0.52f, scorch, styleF, floorBaseY);
+
+                if (b.Gy == 3)
+                {
+                    // Structural pedestal shoe seating directly on gy=1 pier cap through deck up to deckTopY + 0.35m!
+                    float shoeH = (deckTopY + 0.35f) - (deckBotY - 0.05f);
+                    meshData.AddBoxAO(new Vector3(c.x, (deckBotY - 0.05f) + shoeH * 0.5f, legZ), new Vector3(1.86f, shoeH, 1.72f),
+                        isCyber ? CyberSteel : SteamStone, isCyber ? MatSteel : MatStone, EmOff, isCyber ? 0.68f : 0.15f, 0.92f, 0.46f, scorch, styleF, floorBaseY);
+                    float shaftTopY = c.y + sy * 0.5f;
+                    meshData.AddFrustum(new Vector3(c.x, deckTopY, legZ), 1.58f, 1.48f, 1.38f, 1.32f, shaftTopY - deckTopY,
+                        pyCol, pyMat, isCyber ? 0.65f : 0.15f, 0.94f, 0.54f, scorch, styleF, floorBaseY);
+                }
+                else
+                {
+                    meshData.AddFrustum(legBase, 1.38f, 1.32f, 1.22f, 1.16f, sy,
+                        pyCol, pyMat, isCyber ? 0.65f : 0.15f, 0.94f, 0.54f, scorch, styleF, floorBaseY);
+                }
 
                 // Portal crossbeam tying Front (Gz=0) and Back (Gz=1) legs at Gy==4
                 if (b.Gy == 4 && b.Gz == 0 && IsSolidBay(st, b.Gx, 4, 1))
                 {
                     meshData.AddBoxAO(new Vector3(c.x, c.y + sy * 0.22f, st.OriginZMm / 1000f), new Vector3(1.15f, 1.05f, sz * 1.42f),
                         isCyber ? CyberSteel : SteamIron, MatSteel, EmOff, 0.72f, 0.92f, 0.46f, scorch, styleF, floorBaseY);
-                    // Overhead Highway Neon / Vintage Bridge Gantry Sign mounted clearly in front of legBase (-Z) on steel brackets!
-                    Vector3 gantrySignPos = new Vector3(c.x, c.y + sy * 0.22f, legBase.z - 0.92f);
+                    // Overhead Highway Neon / Vintage Bridge Gantry Sign mounted clearly in front of legZ (-Z) on steel brackets!
+                    Vector3 gantrySignPos = new Vector3(c.x, c.y + sy * 0.22f, legZ - 0.90f);
                     meshData.AddSignPanel(gantrySignPos, Vector3.back, 3.2f, 1.25f, false,
                         b.Gx == 4 ? 9 : 13, isCyber ? CyberDarkSteel : SteamIron, false, true, Vector3.forward, !propCyber, scorch, floorBaseY);
                 }
 
                 if (b.Prop == BayPropKind.CableStay && propCyber)
                 {
-                    // Tensioned steel cable-stay tendons sweeping symmetrically down to deck bays!
-                    float anchorY = c.y - sy * 1.45f;
-                    meshData.AddStrut(legBase + Vector3.up * (sy * 0.75f), new Vector3(c.x - 5.6f, anchorY, legBase.z), 0.055f, CyberSteel, 0.8f, 0.75f, scorch, 0f, MatSteel, floorBaseY);
-                    meshData.AddStrut(legBase + Vector3.up * (sy * 0.75f), new Vector3(c.x + 5.6f, anchorY, legBase.z), 0.055f, CyberSteel, 0.8f, 0.75f, scorch, 0f, MatSteel, floorBaseY);
+                    // Tensioned steel cable-stay tendons anchored squarely onto the bridge deckTopY!
+                    float spanX = b.Gy == 3 ? 4.4f : 7.8f;
+                    meshData.AddStrut(new Vector3(c.x, c.y + sy * 0.30f, legZ), new Vector3(c.x - spanX, deckTopY, legZ), 0.055f, CyberSteel, 0.8f, 0.75f, scorch, 0f, MatSteel, floorBaseY);
+                    meshData.AddStrut(new Vector3(c.x, c.y + sy * 0.30f, legZ), new Vector3(c.x + spanX, deckTopY, legZ), 0.055f, CyberSteel, 0.8f, 0.75f, scorch, 0f, MatSteel, floorBaseY);
                 }
                 else if (b.Prop == BayPropKind.GearCluster && b.Gz == 0)
                 {
-                    meshData.AddGearWheel(legBase + new Vector3(0f, sy * 0.5f, -0.75f), Vector3.back, 1.15f, 0.24f, 10, SteamBrass, SteamIron, scorch, floorBaseY);
+                    meshData.AddGearWheel(new Vector3(c.x, c.y, legZ - 0.74f), Vector3.back, 1.15f, 0.24f, 10, SteamBrass, SteamIron, scorch, floorBaseY);
                 }
             }
             else if (b.Role == BayRole.Roof)
             {
                 // Crown spire / slate turret / lattice beacon atop each bridge pylon leg!
                 float outerSide = b.Gz == 0 ? -1f : 1f;
-                Vector3 crownBase = new Vector3(c.x, c.y - sy * 0.5f, c.z + outerSide * (sz * 0.34f));
+                Vector3 crownBase = new Vector3(c.x, c.y - sy * 0.5f, c.z + outerSide * (sz * 0.30f));
                 if (isCyber)
                 {
                     meshData.AddFrustum(crownBase, 1.25f, 1.15f, 0.45f, 0.45f, sy * 0.95f, CyberSteel, MatSteel, 0.75f, 0.95f, 0.58f, scorch, 0f, floorBaseY);
