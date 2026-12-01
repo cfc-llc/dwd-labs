@@ -412,7 +412,7 @@ namespace Dwd.SimCore
                 Active = 1,
                 Pos = pos,
                 Dir = nDir,
-                SpeedMps = Fix32.FromMilli(5200),
+                SpeedMps = Fix32.FromMilli(8400),
                 WidthM = widthM,
                 MaxHeightM = maxHeightM,
                 AgeTicks = startAgeTicks,
@@ -431,27 +431,47 @@ namespace Dwd.SimCore
             Terrain.Breaker1.Active = 0;
         }
 
+        private static int Smooth01Permille(int tPermille)
+        {
+            int t = Math.Max(0, Math.Min(1000, tPermille));
+            long num = (long)t * t * (3000 - 2 * t);
+            return (int)(num / 1000000L);
+        }
+
         private static void ComputeBreakingWaveProfile(ref BreakingWaveState br)
         {
             int maxMm = (br.MaxHeightM * 1000).ToIntRound();
-            int phasePermille = (br.AgeTicks * 1000) / Math.Max(1, br.MaxAgeTicks);
-            if (phasePermille < 300)
+            int phasePermille = Math.Max(0, Math.Min(1000, (br.AgeTicks * 1000) / Math.Max(1, br.MaxAgeTicks)));
+            if (phasePermille < 280)
             {
-                int t = (phasePermille * 1000) / 300;
-                br.CurrentHeightMm = (maxMm * (280 + (t * 720) / 1000)) / 1000;
-                br.CurlPermille = 180 + (t * 520) / 1000;
+                int s = Smooth01Permille((phasePermille * 1000) / 280);
+                br.CurrentHeightMm = (int)(((long)maxMm * s) / 1000L);
+                br.CurlPermille = (s * 260) / 1000;
+                br.SlamPermille = 0;
             }
-            else if (phasePermille < 760)
+            else if (phasePermille < 620)
             {
-                int t = ((phasePermille - 300) * 1000) / 460;
+                int s = Smooth01Permille(((phasePermille - 280) * 1000) / 340);
                 br.CurrentHeightMm = maxMm;
-                br.CurlPermille = 700 + (t * 300) / 1000;
+                br.CurlPermille = 260 + (s * 740) / 1000;
+                br.SlamPermille = phasePermille > 560
+                    ? (Smooth01Permille(((phasePermille - 560) * 1000) / 60) * 220) / 1000
+                    : 0;
+            }
+            else if (phasePermille < 800)
+            {
+                int s = Smooth01Permille(((phasePermille - 620) * 1000) / 180);
+                br.CurrentHeightMm = (int)(((long)maxMm * (1000 - (s * 620) / 1000)) / 1000L);
+                br.CurlPermille = 1000 - (s * 200) / 1000;
+                br.SlamPermille = 220 + (s * 780) / 1000;
             }
             else
             {
-                int t = Math.Min(1000, ((phasePermille - 760) * 1000) / 240);
-                br.CurrentHeightMm = (maxMm * (1000 - (t * 740) / 1000)) / 1000;
-                br.CurlPermille = 1000 - (t * 580) / 1000;
+                int s = Smooth01Permille(((phasePermille - 800) * 1000) / 200);
+                int hFrac = (380 * (1000 - s)) / 1000;
+                br.CurrentHeightMm = (int)(((long)maxMm * hFrac) / 1000L);
+                br.CurlPermille = (800 * (1000 - s)) / 1000;
+                br.SlamPermille = 1000 - (s * 950) / 1000;
             }
         }
 
@@ -626,7 +646,7 @@ namespace Dwd.SimCore
                             // Giant slam also kicks up a 16.5m curling rogue wave wall toward the central fleet!
                             SpawnBreakingWave(m.Pos + new FixVec2(Fix32.FromInt(4), Fix32.FromInt(4)),
                                 new FixVec2(Fix32.FromMilli(600), Fix32.FromMilli(800)),
-                                Fix32.FromInt(64), Fix32.FromMilli(16500), startAgeTicks: 28, maxAgeTicks: 165);
+                                Fix32.FromInt(64), Fix32.FromMilli(16500), startAgeTicks: 0, maxAgeTicks: 185);
                             renderEvents.Add(new OceanRenderEvent
                             {
                                 Tick = CurrentTick,
@@ -676,8 +696,8 @@ namespace Dwd.SimCore
             if (AutoSpawnTyphoonBreakers != 0 && Terrain.CurrentSeaState == SeaState.Typhoon12 &&
                 Terrain.Breaker0.Active == 0 && Terrain.Breaker1.Active == 0)
             {
-                SpawnBreakingWave(FixVec2.FromInts(-66, -2), new FixVec2(Fix32.One, Fix32.Zero),
-                    Fix32.FromInt(74), Fix32.FromMilli(17500), startAgeTicks: 12, maxAgeTicks: 180);
+                SpawnBreakingWave(FixVec2.FromInts(-68, -4), new FixVec2(Fix32.One, Fix32.Zero),
+                    Fix32.FromInt(74), Fix32.FromMilli(17500), startAgeTicks: 0, maxAgeTicks: 220);
             }
         }
 
@@ -691,17 +711,17 @@ namespace Dwd.SimCore
                 return;
             }
             br.Pos += br.Dir * (br.SpeedMps * TickDt);
-            int prevCurl = br.CurlPermille;
+            int prevSlam = br.SlamPermille;
             ComputeBreakingWaveProfile(ref br);
-            if (prevCurl < 760 && br.CurlPermille >= 760)
+            if (prevSlam < 500 && br.SlamPermille >= 500)
             {
                 renderEvents.Add(new OceanRenderEvent
                 {
                     Tick = CurrentTick,
                     Type = OceanRenderEventType.RogueWaveBreak,
                     UnitId = -1,
-                    FromPos = br.Pos + br.Dir * Fix32.FromInt(8),
-                    AltitudeMm = (br.CurrentHeightMm * 600) / 1000
+                    FromPos = br.Pos + br.Dir * Fix32.FromInt(12),
+                    AltitudeMm = (br.MaxHeightM * 600).ToIntRound()
                 });
             }
         }
@@ -1448,9 +1468,11 @@ namespace Dwd.SimCore
             h = Mix(h, Terrain.Breaker0.Active);
             h = Mix(h, (ulong)Terrain.Breaker0.Pos.X.Raw);
             h = Mix(h, (ulong)Terrain.Breaker0.CurrentHeightMm);
+            h = Mix(h, (ulong)Terrain.Breaker0.SlamPermille);
             h = Mix(h, Terrain.Breaker1.Active);
             h = Mix(h, (ulong)Terrain.Breaker1.Pos.X.Raw);
             h = Mix(h, (ulong)Terrain.Breaker1.CurrentHeightMm);
+            h = Mix(h, (ulong)Terrain.Breaker1.SlamPermille);
 
             for (int b = 0; b < Terrain.BridgeCount; b++)
             {
@@ -1522,6 +1544,7 @@ namespace Dwd.SimCore
             bw.Write(b.MaxAgeTicks);
             bw.Write(b.CurrentHeightMm);
             bw.Write(b.CurlPermille);
+            bw.Write(b.SlamPermille);
         }
 
         private static BreakingWaveState ReadBreakingWave(BinaryReader br)
@@ -1537,7 +1560,8 @@ namespace Dwd.SimCore
                 AgeTicks = br.ReadInt32(),
                 MaxAgeTicks = br.ReadInt32(),
                 CurrentHeightMm = br.ReadInt32(),
-                CurlPermille = br.ReadInt32()
+                CurlPermille = br.ReadInt32(),
+                SlamPermille = br.ReadInt32()
             };
         }
 

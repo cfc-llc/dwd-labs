@@ -209,6 +209,7 @@ namespace Dwd.SimCore
         public int MaxAgeTicks;
         public int CurrentHeightMm;
         public int CurlPermille;
+        public int SlamPermille;
     }
 
     public struct SeaMonsterState
@@ -525,23 +526,84 @@ namespace Dwd.SimCore
         /// </summary>
         private static Fix32 EvalBreakingWaveRampM(in BreakingWaveState br, Fix32 x, Fix32 z)
         {
-            if (br.Active == 0 || br.CurrentHeightMm <= 500 || br.WidthM.Raw <= 0) return Fix32.Zero;
+            if (br.Active == 0 || br.WidthM.Raw <= 0 || (br.CurrentHeightMm <= 100 && br.SlamPermille <= 20))
+                return Fix32.Zero;
+
             Fix32 dx = x - br.Pos.X;
             Fix32 dz = z - br.Pos.Z;
-            Fix32 fwd = dx * br.Dir.X + dz * br.Dir.Z;
-            if (fwd < Fix32.FromInt(-24) || fwd > Fix32.FromInt(24)) return Fix32.Zero;
-            Fix32 side = -dx * br.Dir.Z + dz * br.Dir.X;
-            Fix32 halfW = br.WidthM / 2;
-            if (Fix32.Abs(side) > halfW + Fix32.FromInt(8)) return Fix32.Zero;
+            Fix32 fwdRaw = dx * br.Dir.X + dz * br.Dir.Z;
+            Fix32 absFwd = Fix32.Abs(fwdRaw);
+            Fix32 limitFwd = Fix32.FromInt(95);
+            if (absFwd > limitFwd) return Fix32.Zero;
 
-            Fix32 latT = Fix32.Clamp(Fix32.One - Fix32.Abs(side) / (halfW + Fix32.FromInt(6)), Fix32.Zero, Fix32.One);
-            Fix32 uBack = (fwd + Fix32.FromInt(8)) / Fix32.FromInt(10);
-            Fix32 uFront = (fwd - Fix32.FromInt(10)) / Fix32.FromInt(8);
-            Fix32 riseM = Fix32.Min(Fix32.FromMilli(6200), Fix32.FromMilli((br.CurrentHeightMm * 360) / 1000))
-                        / (Fix32.One + uBack * uBack * Fix32.FromMilli(1450));
-            Fix32 troughM = Fix32.Min(Fix32.FromMilli(2800), Fix32.FromMilli((br.CurrentHeightMm * 160) / 1000))
-                          / (Fix32.One + uFront * uFront * Fix32.FromMilli(1650));
-            return (riseM - troughM) * latT;
+            Fix32 side = -dx * br.Dir.Z + dz * br.Dir.X;
+            Fix32 absSide = Fix32.Abs(side);
+            Fix32 halfW = br.WidthM / 2;
+            Fix32 limitSide = (halfW * Fix32.FromMilli(2400)) + Fix32.FromInt(40);
+            if (absSide > limitSide) return Fix32.Zero;
+
+            Fix32 fwdFade = Fix32.Clamp((limitFwd - absFwd) / Fix32.FromInt(18), Fix32.Zero, Fix32.One);
+            Fix32 sideFade = Fix32.Clamp((limitSide - absSide) / Fix32.FromInt(24), Fix32.Zero, Fix32.One);
+
+            // Crescent wave-front curvature (wings lag gently behind center peak)
+            Fix32 sideBendScaled = side * Fix32.FromMilli(62);
+            Fix32 crescent = Fix32.Min(Fix32.FromInt(14), sideBendScaled * sideBendScaled);
+            Fix32 fwd = fwdRaw + crescent;
+
+            Fix32 uLatB = absSide / (halfW * Fix32.FromMilli(1450) + Fix32.FromInt(16));
+            Fix32 latBroad = Fix32.One / (Fix32.One + uLatB * uLatB);
+
+            Fix32 uLatC = absSide / Fix32.Max(Fix32.One, halfW * Fix32.FromMilli(880));
+            Fix32 latCore = Fix32.One / (Fix32.One + uLatC * uLatC * uLatC);
+
+            Fix32 curH = Fix32.FromMilli(br.CurrentHeightMm);
+            Fix32 maxH = br.MaxHeightM;
+            Fix32 curl = Fix32.FromMilli(br.CurlPermille);
+            Fix32 slam = Fix32.FromMilli(br.SlamPermille);
+            int phasePerm = Math.Max(0, Math.Min(1000, (br.AgeTicks * 1000) / Math.Max(1, br.MaxAgeTicks)));
+            Fix32 phase = Fix32.FromMilli(phasePerm);
+            Fix32 remPhase = Fix32.One - phase;
+
+            // Component 1: Wide 160m sympathetic wave train heaving the surrounding sea seamlessly
+            Fix32 groupAmp = curH * Fix32.FromMilli(240) + maxH * slam * remPhase * Fix32.FromMilli(280);
+            Fix32 uTF = (fwd - Fix32.FromInt(17)) / Fix32.FromMilli(10500);
+            Fix32 uFR = (fwd - Fix32.FromInt(46)) / Fix32.FromInt(14);
+            Fix32 uTB = (fwd + Fix32.FromInt(34)) / Fix32.FromInt(13);
+            Fix32 uFL = (fwd + Fix32.FromInt(64)) / Fix32.FromInt(15);
+            Fix32 surroundY = (
+                  (Fix32.FromMilli(-1050) / (Fix32.One + uTF * uTF))
+                + (Fix32.FromMilli(720) / (Fix32.One + uFR * uFR))
+                + (Fix32.FromMilli(-820) / (Fix32.One + uTB * uTB))
+                + (Fix32.FromMilli(880) / (Fix32.One + uFL * uFL))
+            ) * groupAmp * latBroad;
+
+            // Component 2: Rising/steepening rogue wave wall + plunging whitewater bore
+            Fix32 wSlope = fwd.Raw < 0
+                ? Fix32.FromMilli(14500)
+                : Fix32.FromMilli(9200) - Fix32.FromMilli(3600) * curl * (Fix32.One - slam * Fix32.FromMilli(650));
+            Fix32 uCore = fwd / Fix32.Max(Fix32.FromMilli(3000), wSlope);
+            Fix32 boreFade = Fix32.Clamp(remPhase / Fix32.FromMilli(160), Fix32.Zero, Fix32.One);
+            Fix32 boreCenter = Fix32.FromInt(10) + slam * Fix32.FromInt(12);
+            Fix32 uBore = (fwd - boreCenter) / Fix32.FromInt(9);
+            Fix32 boreY = (maxH * Fix32.FromMilli(340) * slam * boreFade) / (Fix32.One + uBore * uBore);
+            Fix32 coreY = curH * (Fix32.One / (Fix32.One + uCore * uCore * Fix32.FromMilli(1350))) * latCore + boreY * latBroad;
+
+            // Component 3: Post-slam radiating ocean shockwave ripple across surrounding basin
+            Fix32 slamRingY = Fix32.Zero;
+            if (phasePerm > 580 && br.SlamPermille > 20)
+            {
+                Fix32 rRing = Fix32.FromInt(14) + (phase - Fix32.FromMilli(580)) * Fix32.FromInt(115);
+                Fix32 dxr = (fwd - Fix32.FromInt(10)) / Fix32.FromInt(10);
+                Fix32 dzr = side * Fix32.FromMilli(55);
+                Fix32 rSlam = Fix32.Sqrt(dxr * dxr + dzr * dzr) * Fix32.FromInt(10);
+                Fix32 uRing = (rSlam - rRing) / Fix32.FromMilli(8500);
+                Fix32 uRingB = uRing + Fix32.FromMilli(1100);
+                Fix32 ringAmp = maxH * Fix32.FromMilli(240) * slam * remPhase * Fix32.FromMilli(2500);
+                slamRingY = ringAmp * (Fix32.One / (Fix32.One + uRing * uRing * Fix32.Two)
+                                     - Fix32.FromMilli(450) / (Fix32.One + uRingB * uRingB * Fix32.FromMilli(1800)));
+            }
+
+            return (surroundY + coreY + slamRingY) * fwdFade * sideFade;
         }
 
         private static int EvalBreakingWallHeightMm(in BreakingWaveState br, Fix32 x, Fix32 z)
@@ -635,7 +697,7 @@ namespace Dwd.SimCore
             deltaY += EvalBreakingWaveRampM(in Breaker0, x, z);
             deltaY += EvalBreakingWaveRampM(in Breaker1, x, z);
 
-            return Fix32.Clamp(deltaY, Fix32.FromMilli(-9500), Fix32.FromMilli(13500));
+            return Fix32.Clamp(deltaY, Fix32.FromMilli(-9500), Fix32.FromMilli(20000));
         }
 
         public void SampleWaterSurfaceMm(Fix32 x, Fix32 z, Fix32 simTimeSec, out int bedMm, out int waterSurfaceMm, out int waterDepthMm, out byte zone)

@@ -2639,7 +2639,7 @@ namespace Dwd.SimCore.Tests
                     gpuDistY += EvalFloatRing(sm.Ring0, fx, fz) + EvalFloatRing(sm.Ring1, fx, fz);
                 }
                 gpuDistY += EvalFloatBreakerRamp(w.Terrain.Breaker0, fx, fz) + EvalFloatBreakerRamp(w.Terrain.Breaker1, fx, fz);
-                gpuDistY = Math.Max(-9.5f, Math.Min(13.5f, gpuDistY));
+                gpuDistY = Math.Max(-9.5f, Math.Min(20.0f, gpuDistY));
 
                 float diff = Math.Abs(cpuTotal - (gpuWaveY + gpuDistY));
                 if (diff > maxDiffM) maxDiffM = diff;
@@ -2661,38 +2661,97 @@ namespace Dwd.SimCore.Tests
 
         private static float EvalFloatBreakerRamp(in BreakingWaveState br, float x, float z)
         {
-            if (br.Active == 0 || br.CurrentHeightMm <= 500 || br.WidthM.Raw <= 0) return 0f;
+            if (br.Active == 0 || br.WidthM.Raw <= 0 || (br.CurrentHeightMm <= 100 && br.SlamPermille <= 20)) return 0f;
             float px = br.Pos.X.Raw / 65536f, pz = br.Pos.Z.Raw / 65536f;
             float dx = br.Dir.X.Raw / 65536f, dz = br.Dir.Z.Raw / 65536f;
             float rx = x - px, rz = z - pz;
-            float fwd = rx * dx + rz * dz;
-            if (fwd < -24f || fwd > 24f) return 0f;
+            float fwdRaw = rx * dx + rz * dz;
+            float absFwd = Math.Abs(fwdRaw);
+            if (absFwd > 95f) return 0f;
             float side = -rx * dz + rz * dx;
+            float absSide = Math.Abs(side);
             float halfW = (br.WidthM.Raw / 65536f) * 0.5f;
-            if (Math.Abs(side) > halfW + 8f) return 0f;
-            float latT = Math.Max(0f, Math.Min(1f, 1f - Math.Abs(side) / (halfW + 6f)));
-            float uBack = (fwd + 8f) / 10f;
-            float uFront = (fwd - 10f) / 8f;
-            float riseM = Math.Min(6.2f, (br.CurrentHeightMm * 360 / 1000) / 1000f) / (1f + uBack * uBack * 1.45f);
-            float troughM = Math.Min(2.8f, (br.CurrentHeightMm * 160 / 1000) / 1000f) / (1f + uFront * uFront * 1.65f);
-            return (riseM - troughM) * latT;
+            float limitSide = halfW * 2.4f + 40f;
+            if (absSide > limitSide) return 0f;
+
+            float fwdFade = Math.Max(0f, Math.Min(1f, (95f - absFwd) / 18f));
+            float sideFade = Math.Max(0f, Math.Min(1f, (limitSide - absSide) / 24f));
+
+            float sb = side * 0.062f;
+            float crescent = Math.Min(14f, sb * sb);
+            float fwd = fwdRaw + crescent;
+
+            float uLatB = absSide / (halfW * 1.45f + 16f);
+            float latBroad = 1f / (1f + uLatB * uLatB);
+            float uLatC = absSide / Math.Max(1f, halfW * 0.88f);
+            float latCore = 1f / (1f + uLatC * uLatC * uLatC);
+
+            float curH = br.CurrentHeightMm / 1000f;
+            float maxH = br.MaxHeightM.Raw / 65536f;
+            float curl = br.CurlPermille / 1000f;
+            float slam = br.SlamPermille / 1000f;
+            int phasePerm = Math.Max(0, Math.Min(1000, (br.AgeTicks * 1000) / Math.Max(1, br.MaxAgeTicks)));
+            float phase = phasePerm / 1000f;
+            float remPhase = 1f - phase;
+
+            float groupAmp = curH * 0.24f + maxH * slam * remPhase * 0.28f;
+            float uTF = (fwd - 17f) / 10.5f;
+            float uFR = (fwd - 46f) / 14f;
+            float uTB = (fwd + 34f) / 13f;
+            float uFL = (fwd + 64f) / 15f;
+            float surroundY = (-1.05f / (1f + uTF * uTF) + 0.72f / (1f + uFR * uFR) - 0.82f / (1f + uTB * uTB) + 0.88f / (1f + uFL * uFL))
+                            * groupAmp * latBroad;
+
+            float wSlope = fwd < 0f ? 14.5f : Math.Max(3.0f, 9.2f - 3.6f * curl * (1f - slam * 0.65f));
+            float uCore = fwd / wSlope;
+            float boreFade = Math.Max(0f, Math.Min(1f, remPhase / 0.16f));
+            float boreCenter = 10f + slam * 12f;
+            float uBore = (fwd - boreCenter) / 9f;
+            float boreY = (maxH * 0.34f * slam * boreFade) / (1f + uBore * uBore);
+            float coreY = curH * (1f / (1f + uCore * uCore * 1.35f)) * latCore + boreY * latBroad;
+
+            float slamRingY = 0f;
+            if (phasePerm > 580 && br.SlamPermille > 20)
+            {
+                float rRing = 14f + (phase - 0.58f) * 115f;
+                float dxr = (fwd - 10f) / 10f, dzr = side * 0.055f;
+                float rSlam = (float)Math.Sqrt(dxr * dxr + dzr * dzr) * 10f;
+                float uRing = (rSlam - rRing) / 8.5f;
+                float uRingB = uRing + 1.1f;
+                float ringAmp = maxH * 0.24f * slam * remPhase * 2.5f;
+                slamRingY = ringAmp * (1f / (1f + uRing * uRing * 2f) - 0.45f / (1f + uRingB * uRingB * 1.8f));
+            }
+
+            return (surroundY + coreY + slamRingY) * fwdFade * sideFade;
         }
 
         private static void TestStage12CBreakingRogueWave()
         {
+            // Verify zero-height smooth emergence when spawned at startAgeTicks=0
+            var fresh = OceanScenarioFactory.CreateScenario(OceanScenarioId.TyphoonWaveSeakeeping);
+            fresh.ClearBreakingWaves();
+            fresh.SpawnBreakingWave(FixVec2.FromInts(-60, 0), new FixVec2(Fix32.One, Fix32.Zero),
+                Fix32.FromInt(74), Fix32.FromMilli(17500), startAgeTicks: 0, maxAgeTicks: 220);
+            Assert(fresh.Terrain.Breaker0.CurrentHeightMm == 0 && fresh.Terrain.Breaker0.SlamPermille == 0,
+                $"40A Fresh breaker emerges smoothly from 0mm water (h={fresh.Terrain.Breaker0.CurrentHeightMm}mm)");
+
             var w = OceanScenarioFactory.CreateScenario(OceanScenarioId.TyphoonWaveSeakeeping);
             int peakHeightMm = 0;
             int peakCurl = 0;
+            int peakSlam = 0;
+            int lateHeightMm = 99999;
             int peakLoSMm = 0;
             bool sawBreakerLosEvent = false;
 
-            for (int t = 0; t < 90; t++)
+            for (int t = 0; t < 200; t++)
             {
                 w.Step();
                 if (w.Terrain.Breaker0.Active != 0)
                 {
                     if (w.Terrain.Breaker0.CurrentHeightMm > peakHeightMm) peakHeightMm = w.Terrain.Breaker0.CurrentHeightMm;
                     if (w.Terrain.Breaker0.CurlPermille > peakCurl) peakCurl = w.Terrain.Breaker0.CurlPermille;
+                    if (w.Terrain.Breaker0.SlamPermille > peakSlam) peakSlam = w.Terrain.Breaker0.SlamPermille;
+                    if (w.Terrain.Breaker0.AgeTicks >= 205) lateHeightMm = w.Terrain.Breaker0.CurrentHeightMm;
                     int occ = w.Terrain.SampleBreakingWallOcclusionHeightMm(
                         w.Terrain.Breaker0.Pos.X + w.Terrain.Breaker0.Dir.X * 2,
                         w.Terrain.Breaker0.Pos.Z + w.Terrain.Breaker0.Dir.Z * 2);
@@ -2700,20 +2759,20 @@ namespace Dwd.SimCore.Tests
                     if (occ >= 14000) sawBreakerLosEvent = true;
                 }
             }
-            Assert(peakHeightMm >= 16500 && peakCurl >= 900,
-                $"40A Curling rogue wave barrel peaked cleanly (height={peakHeightMm}mm, curl={peakCurl}‰)");
+            Assert(peakHeightMm >= 16500 && peakCurl >= 980 && peakSlam >= 900 && lateHeightMm <= 800,
+                $"40B Continuous 4-phase breaker lifecycle passed (peak={peakHeightMm}mm, curl={peakCurl}‰, slam={peakSlam}‰, late={lateHeightMm}mm)");
             Assert(sawBreakerLosEvent && peakLoSMm >= 14000,
-                $"40B Curling rogue wave wall occludes naval gunfire LoS (wallHeight={peakLoSMm}mm)");
+                $"40C Curling rogue wave wall occludes naval gunfire LoS (wallHeight={peakLoSMm}mm)");
 
             var wCopy = OceanScenarioFactory.CreateScenario(OceanScenarioId.TyphoonWaveSeakeeping);
-            for (int t = 0; t < 90; t++) wCopy.Step();
-            Assert(w.LastStateHash == wCopy.LastStateHash, $"40C 90-tick Typhoon+Breaker replay exact parity (0x{w.LastStateHash:X16})");
+            for (int t = 0; t < 200; t++) wCopy.Step();
+            Assert(w.LastStateHash == wCopy.LastStateHash, $"40D 200-tick Typhoon+Breaker replay exact parity (0x{w.LastStateHash:X16})");
 
             byte[] saved = w.SaveStateBytes();
             var wReloaded = OceanWorld.LoadStateBytes(saved);
-            Assert(wReloaded.LastStateHash == w.LastStateHash, $"40D Deflate save/load immediate parity ({saved.Length}B)");
+            Assert(wReloaded.LastStateHash == w.LastStateHash, $"40E Deflate save/load immediate parity ({saved.Length}B)");
             for (int t = 0; t < 60; t++) { w.Step(); wReloaded.Step(); }
-            Assert(w.LastStateHash == wReloaded.LastStateHash, $"40E Post-reload +60 ticks bit-exact parity (0x{wReloaded.LastStateHash:X16})");
+            Assert(w.LastStateHash == wReloaded.LastStateHash, $"40F Post-reload +60 ticks bit-exact parity (0x{wReloaded.LastStateHash:X16})");
         }
     }
 }

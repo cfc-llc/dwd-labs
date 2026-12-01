@@ -62,20 +62,20 @@ namespace Dwd.SimCore
                 case OceanScenarioId.TyphoonWaveSeakeeping:
                 {
                     w.AutoSpawnTyphoonBreakers = 1;
-                    // Massive 17.5m curling rogue wave barrel rolling east toward the Blue Destroyer!
-                    w.SpawnBreakingWave(FixVec2.FromInts(-60, -4), new FixVec2(Fix32.One, Fix32.Zero),
-                        Fix32.FromInt(74), Fix32.FromMilli(17500), startAgeTicks: 52, maxAgeTicks: 180);
+                    // Massive 17.5m rogue wave rising smoothly out of the sea toward Blue Destroyer -> barrel curl -> slam!
+                    w.SpawnBreakingWave(FixVec2.FromInts(-68, -4), new FixVec2(Fix32.One, Fix32.Zero),
+                        Fix32.FromInt(74), Fix32.FromMilli(17500), startAgeTicks: 16, maxAgeTicks: 220);
 
-                    // #0 Blue Missile Destroyer facing West (-X) into the looming C-barrel wave wall!
+                    // #0 Blue Missile Destroyer facing West (-X) into the rising & curling rogue wave!
                     int ddBlue = w.SpawnUnit(Team.Blue, OceanUnitKind.MissileDestroyer, "蓝方导弹驱逐舰",
-                        FixVec2.FromInts(-20, -6), Fix32.Pi);
+                        FixVec2.FromInts(-16, -6), Fix32.Pi);
                     // #1 Tiny 4t Fast USV -> rolls past stability limit in Typhoon12 & capsizes!
                     int usv = w.SpawnUnit(Team.Blue, OceanUnitKind.FastUsv, "轻型高速侦察艇",
                         FixVec2.FromInts(-44, 14), Fix32.Zero);
                     w.SetMoveGoal(usv, FixVec2.FromInts(-18, 14));
                     // #2 Red Destroyer further east across storm crests
                     int ddRed = w.SpawnUnit(Team.Red, OceanUnitKind.MissileDestroyer, "红方导弹驱逐舰",
-                        FixVec2.FromInts(10, -14), Fix32.Pi);
+                        FixVec2.FromInts(18, -14), Fix32.Pi);
                     w.SetTargetUnit(ddBlue, ddRed);
                     w.SetTargetUnit(ddRed, ddBlue);
                     // #3 Ground Effect Craft cruising at 4.2m -> hits Typhoon crest!
