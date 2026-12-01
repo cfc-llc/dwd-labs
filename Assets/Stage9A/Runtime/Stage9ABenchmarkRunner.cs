@@ -98,6 +98,13 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                 ctrl11.StartBenchFromArgs(args);
                 return;
             }
+            if (string.Equals(args[i], "--bench12-ocean", StringComparison.OrdinalIgnoreCase))
+            {
+                var ctrl12 = GetComponent<Stage12OceanLabController>() ?? gameObject.AddComponent<Stage12OceanLabController>();
+                ctrl12.bootstrap = bootstrap;
+                ctrl12.StartBenchFromArgs(args);
+                return;
+            }
         }
     }
 

@@ -42,10 +42,15 @@ public class Stage9AInputController : MonoBehaviour
     {
         if (bootstrap == null || bootstrap.IsAutomatedMode) return;
         var kbCheck = Keyboard.current;
-        if (bootstrap.IsPhysicsLabActive) return;
+        if (bootstrap.IsPhysicsLabActive || bootstrap.IsOceanLabActive) return;
         if (kbCheck != null && kbCheck.f6Key.wasPressedThisFrame && bootstrap.PhysicsLabController != null && !bootstrap.IsLockstepActive && !bootstrap.IsMultiMapActive && !bootstrap.IsLlmArenaActive)
         {
             bootstrap.PhysicsLabController.ToggleActive();
+            return;
+        }
+        if (kbCheck != null && kbCheck.f10Key.wasPressedThisFrame && bootstrap.OceanLabController != null && !bootstrap.IsLockstepActive && !bootstrap.IsMultiMapActive && !bootstrap.IsLlmArenaActive && !bootstrap.IsPhysicsLabActive)
+        {
+            bootstrap.OceanLabController.ToggleActive();
             return;
         }
         if (!bootstrap.IsInitialized) return;

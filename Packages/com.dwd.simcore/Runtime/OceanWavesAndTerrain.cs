@@ -1,0 +1,476 @@
+using System;
+using System.Diagnostics;
+
+namespace Dwd.SimCore
+{
+    public enum SeaState : byte
+    {
+        Calm = 0,
+        ModerateSwell = 1,
+        Typhoon12 = 2
+    }
+
+    public enum CoastalCellKind : byte
+    {
+        SeaBed = 0,
+        BeachSand = 1,
+        ValleyRoad = 2,
+        HighRidge = 3,
+        DamWall = 4,
+        ConcretePier = 5,
+        RiverChannel = 6
+    }
+
+    public enum FloodZoneKind : byte
+    {
+        OpenSea = 0,
+        Reservoir = 1,
+        DownstreamValley = 2
+    }
+
+    public struct OceanWaveComponent
+    {
+        public Fix32 DirX;
+        public Fix32 DirZ;
+        public Fix32 WaveNumberK;
+        public Fix32 BaseAmpCalmM;
+        public Fix32 BaseAmpSwellM;
+        public Fix32 BaseAmpTyphoonM;
+        public Fix32 SpeedMps;
+        public Fix32 Phase0;
+        public int SteepnessPermille;
+    }
+
+    public struct OceanWaveUniformData
+    {
+        public Fix32 DirX;
+        public Fix32 DirZ;
+        public Fix32 WaveK;
+        public Fix32 AmpM;
+        public Fix32 SpeedMps;
+        public Fix32 Phase0;
+    }
+
+    /// <summary>
+    /// Shared deterministic multi-wave Gerstner/trochoidal spectrum evaluated identically in
+    /// C# SimCore (Fix32 LUT Sin/Cos) and pushed as uniform equations to the Unity URP ocean shader.
+    /// Zero UnityEngine references; zero float simulation state.
+    /// </summary>
+    public static class OceanWaveSpectrum
+    {
+        public static readonly OceanWaveComponent[] Waves = new OceanWaveComponent[4]
+        {
+            new OceanWaveComponent
+            {
+                DirX = Fix32.FromMilli(866), DirZ = Fix32.FromMilli(500),
+                WaveNumberK = Fix32.FromMilli(125),
+                BaseAmpCalmM = Fix32.FromMilli(160),
+                BaseAmpSwellM = Fix32.FromMilli(950),
+                BaseAmpTyphoonM = Fix32.FromMilli(2450),
+                SpeedMps = Fix32.FromMilli(1950),
+                Phase0 = Fix32.FromMilli(200),
+                SteepnessPermille = 320
+            },
+            new OceanWaveComponent
+            {
+                DirX = Fix32.FromMilli(743), DirZ = Fix32.FromMilli(-669),
+                WaveNumberK = Fix32.FromMilli(185),
+                BaseAmpCalmM = Fix32.FromMilli(110),
+                BaseAmpSwellM = Fix32.FromMilli(650),
+                BaseAmpTyphoonM = Fix32.FromMilli(1550),
+                SpeedMps = Fix32.FromMilli(2450),
+                Phase0 = Fix32.FromMilli(1400),
+                SteepnessPermille = 280
+            },
+            new OceanWaveComponent
+            {
+                DirX = Fix32.FromMilli(966), DirZ = Fix32.FromMilli(-259),
+                WaveNumberK = Fix32.FromMilli(290),
+                BaseAmpCalmM = Fix32.FromMilli(80),
+                BaseAmpSwellM = Fix32.FromMilli(420),
+                BaseAmpTyphoonM = Fix32.FromMilli(1050),
+                SpeedMps = Fix32.FromMilli(3100),
+                Phase0 = Fix32.FromMilli(2850),
+                SteepnessPermille = 240
+            },
+            new OceanWaveComponent
+            {
+                DirX = Fix32.FromMilli(342), DirZ = Fix32.FromMilli(940),
+                WaveNumberK = Fix32.FromMilli(420),
+                BaseAmpCalmM = Fix32.FromMilli(50),
+                BaseAmpSwellM = Fix32.FromMilli(250),
+                BaseAmpTyphoonM = Fix32.FromMilli(750),
+                SpeedMps = Fix32.FromMilli(3850),
+                Phase0 = Fix32.FromMilli(4100),
+                SteepnessPermille = 200
+            }
+        };
+
+        public static Fix32 GetAmpForState(in OceanWaveComponent w, SeaState state)
+        {
+            switch (state)
+            {
+                case SeaState.Calm: return w.BaseAmpCalmM;
+                case SeaState.ModerateSwell: return w.BaseAmpSwellM;
+                default: return w.BaseAmpTyphoonM;
+            }
+        }
+
+        public static void GetWaveUniforms(SeaState state, OceanWaveUniformData[] dst)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                ref readonly var w = ref Waves[i];
+                dst[i] = new OceanWaveUniformData
+                {
+                    DirX = w.DirX,
+                    DirZ = w.DirZ,
+                    WaveK = w.WaveNumberK,
+                    AmpM = GetAmpForState(in w, state),
+                    SpeedMps = w.SpeedMps,
+                    Phase0 = w.Phase0
+                };
+            }
+        }
+
+        public static void SampleWave(
+            Fix32 x, Fix32 z, Fix32 simTimeSec, SeaState state,
+            out Fix32 heightY, out Fix32 slopeX, out Fix32 slopeZ, out Fix32 surgeX, out Fix32 surgeZ)
+        {
+            heightY = Fix32.Zero;
+            slopeX = Fix32.Zero;
+            slopeZ = Fix32.Zero;
+            surgeX = Fix32.Zero;
+            surgeZ = Fix32.Zero;
+
+            for (int i = 0; i < 4; i++)
+            {
+                ref readonly var w = ref Waves[i];
+                Fix32 amp = GetAmpForState(in w, state);
+                Fix32 dotXZ = w.DirX * x + w.DirZ * z;
+                Fix32 phase = dotXZ * w.WaveNumberK - w.SpeedMps * simTimeSec + w.Phase0;
+                Fix32 s = Fix32.Sin(phase);
+                Fix32 c = Fix32.Cos(phase);
+
+                heightY += amp * s;
+                Fix32 ak = amp * w.WaveNumberK;
+                slopeX += ak * w.DirX * c;
+                slopeZ += ak * w.DirZ * c;
+
+                Fix32 surge = (amp * w.SteepnessPermille) / 1000;
+                surgeX += surge * c * w.DirX;
+                surgeZ += surge * c * w.DirZ;
+            }
+        }
+    }
+
+    public struct LayeredBridgeSpan
+    {
+        public byte Active;
+        public byte Built;
+        public byte Intact;
+        public byte IsPontoon;
+        public Fix32 MinX;
+        public Fix32 MaxX;
+        public Fix32 MinZ;
+        public Fix32 MaxZ;
+        public int DeckElevationMm;
+        public int MaxLoadTons;
+        public int CurrentLoadTons;
+        public int FatiguePermille;
+    }
+
+    /// <summary>
+    /// 2.5D deterministic coastal terrain + reservoir/valley water zones + layered water/bridge passability grid.
+    /// Grid: 96 x 64 cells at 2m resolution covering X in [-96, 96], Z in [-64, 64].
+    /// </summary>
+    public sealed class CoastalTerrainField
+    {
+        public const int GridW = 96;
+        public const int GridH = 64;
+        public const int MaxBridges = 8;
+
+        public readonly Fix32 OriginX = Fix32.FromInt(-96);
+        public readonly Fix32 OriginZ = Fix32.FromInt(-64);
+        public readonly Fix32 CellSize = Fix32.FromInt(2);
+
+        public readonly int[] BedElevationMm = new int[GridW * GridH];
+        public readonly byte[] CellKinds = new byte[GridW * GridH];
+        public readonly byte[] FloodZones = new byte[GridW * GridH];
+
+        // 2.5D layered navigation passability: Layer 0 (vessels on water/under high bridges), Layer 1 (land/bridges)
+        public readonly byte[] Layer0WaterPassable = new byte[GridW * GridH];
+        public readonly byte[] Layer1GroundPassable = new byte[GridW * GridH];
+
+        public readonly LayeredBridgeSpan[] Bridges = new LayeredBridgeSpan[MaxBridges];
+        public int BridgeCount;
+
+        public SeaState CurrentSeaState = SeaState.ModerateSwell;
+        public int SeaLevelMm;
+        public int ReservoirLevelMm = 5200;
+        public int ValleyFloodLevelMm;
+        public int ValleyFloodTargetMm = 3800;
+        public byte DamBreached;
+
+        public long LastIncrementalRebuildUs;
+        public int IncrementalRebuildCount;
+
+        public CoastalTerrainField()
+        {
+            for (int i = 0; i < GridW * GridH; i++)
+            {
+                BedElevationMm[i] = -8000;
+                CellKinds[i] = (byte)CoastalCellKind.SeaBed;
+                FloodZones[i] = (byte)FloodZoneKind.OpenSea;
+            }
+        }
+
+        public int WorldToCellX(Fix32 wx)
+        {
+            int cx = ((wx - OriginX) / CellSize).ToIntFloor();
+            if (cx < 0) return 0;
+            if (cx >= GridW) return GridW - 1;
+            return cx;
+        }
+
+        public int WorldToCellZ(Fix32 wz)
+        {
+            int cz = ((wz - OriginZ) / CellSize).ToIntFloor();
+            if (cz < 0) return 0;
+            if (cz >= GridH) return GridH - 1;
+            return cz;
+        }
+
+        public Fix32 CellToWorldX(int cx) => OriginX + CellSize * cx + Fix32.One;
+        public Fix32 CellToWorldZ(int cz) => OriginZ + CellSize * cz + Fix32.One;
+
+        public void PaintRect(Fix32 minX, Fix32 minZ, Fix32 maxX, Fix32 maxZ, int elevationMm, CoastalCellKind kind, FloodZoneKind zone)
+        {
+            int x0 = WorldToCellX(minX);
+            int x1 = WorldToCellX(maxX);
+            int z0 = WorldToCellZ(minZ);
+            int z1 = WorldToCellZ(maxZ);
+            for (int cz = z0; cz <= z1; cz++)
+            {
+                int row = cz * GridW;
+                for (int cx = x0; cx <= x1; cx++)
+                {
+                    int idx = row + cx;
+                    BedElevationMm[idx] = elevationMm;
+                    CellKinds[idx] = (byte)kind;
+                    FloodZones[idx] = (byte)zone;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Configures sloping seabed -> coastal beach -> coastal plain (with channel or valley/dam).
+        /// </summary>
+        public void BuildCoastalShoreline(bool withNavigationChannel, bool withValleyAndDam)
+        {
+            for (int cz = 0; cz < GridH; cz++)
+            {
+                int row = cz * GridW;
+                int wzM = -64 + cz * 2 + 1;
+                for (int cx = 0; cx < GridW; cx++)
+                {
+                    int wxM = -96 + cx * 2 + 1;
+                    int idx = row + cx;
+                    FloodZones[idx] = (byte)FloodZoneKind.OpenSea;
+
+                    if (wxM < -12)
+                    {
+                        BedElevationMm[idx] = -8500;
+                        CellKinds[idx] = (byte)CoastalCellKind.SeaBed;
+                    }
+                    else if (wxM <= 18)
+                    {
+                        // Smooth ramp from -8500mm at X=-12 to +3200mm at X=+18
+                        int tPermille = ((wxM + 12) * 1000) / 30;
+                        int bed = -8500 + (tPermille * 11700) / 1000;
+                        BedElevationMm[idx] = bed;
+                        CellKinds[idx] = bed < -500 ? (byte)CoastalCellKind.SeaBed : (byte)CoastalCellKind.BeachSand;
+                    }
+                    else
+                    {
+                        BedElevationMm[idx] = 3200;
+                        CellKinds[idx] = (byte)CoastalCellKind.BeachSand;
+                    }
+
+                    if (withNavigationChannel)
+                    {
+                        // Deep coastal channel running North-South (along Z) between X=[16, 44] connecting sea inlets;
+                        // solid concrete bridgeheads & roadways on both West (X < 16) and East (X > 44) banks!
+                        if (wxM >= 16 && wxM <= 44)
+                        {
+                            BedElevationMm[idx] = -5200;
+                            CellKinds[idx] = (byte)CoastalCellKind.RiverChannel;
+                            FloodZones[idx] = (byte)FloodZoneKind.OpenSea;
+                        }
+                        else
+                        {
+                            BedElevationMm[idx] = 4800;
+                            CellKinds[idx] = (byte)CoastalCellKind.ConcretePier;
+                        }
+                    }
+
+                    if (withValleyAndDam)
+                    {
+                        // East-West valley map: reservoir north-west (X[-20, 14], Z[-20, 20]), dam at X=14..18,
+                        // low downstream valley road X[18, 86], Z[-16, 16] at +1200mm, safe HighRidge south Z[-50, -24] at +4800mm!
+                        FloodZones[idx] = (byte)FloodZoneKind.OpenSea;
+                        if (wxM >= -24 && wxM < 14 && wzM >= -22 && wzM <= 22)
+                        {
+                            BedElevationMm[idx] = -2500;
+                            CellKinds[idx] = (byte)CoastalCellKind.SeaBed;
+                            FloodZones[idx] = (byte)FloodZoneKind.Reservoir;
+                        }
+                        else if (wxM >= 14 && wxM <= 18 && wzM >= -22 && wzM <= 22)
+                        {
+                            BedElevationMm[idx] = 6600;
+                            CellKinds[idx] = (byte)CoastalCellKind.DamWall;
+                            FloodZones[idx] = (byte)FloodZoneKind.Reservoir;
+                        }
+                        else if (wxM > 18 && wxM <= 72 && wzM >= -16 && wzM <= 16)
+                        {
+                            BedElevationMm[idx] = 1200;
+                            CellKinds[idx] = (byte)CoastalCellKind.ValleyRoad;
+                            FloodZones[idx] = (byte)FloodZoneKind.DownstreamValley;
+                        }
+                        else if (wxM >= -24)
+                        {
+                            BedElevationMm[idx] = 4800;
+                            CellKinds[idx] = (byte)CoastalCellKind.HighRidge;
+                            FloodZones[idx] = (byte)FloodZoneKind.DownstreamValley;
+                        }
+                    }
+                }
+            }
+            RebuildPassabilityIncremental(OriginX, Fix32.FromInt(96), OriginZ, Fix32.FromInt(64));
+        }
+
+        public int AddBridge(Fix32 minX, Fix32 minZ, Fix32 maxX, Fix32 maxZ, int deckElevMm, int maxLoadTons, bool built, bool isPontoon)
+        {
+            if (BridgeCount >= MaxBridges) return -1;
+            int id = BridgeCount++;
+            Bridges[id] = new LayeredBridgeSpan
+            {
+                Active = 1,
+                Built = built ? (byte)1 : (byte)0,
+                Intact = built ? (byte)1 : (byte)0,
+                IsPontoon = isPontoon ? (byte)1 : (byte)0,
+                MinX = minX,
+                MaxX = maxX,
+                MinZ = minZ,
+                MaxZ = maxZ,
+                DeckElevationMm = deckElevMm,
+                MaxLoadTons = maxLoadTons,
+                CurrentLoadTons = 0,
+                FatiguePermille = 0
+            };
+            RebuildPassabilityIncremental(minX - Fix32.FromInt(4), maxX + Fix32.FromInt(4), minZ - Fix32.FromInt(4), maxZ + Fix32.FromInt(4));
+            return id;
+        }
+
+        public bool TrySampleIntactBridgeAt(Fix32 x, Fix32 z, out int bridgeId, out int deckElevMm)
+        {
+            for (int b = 0; b < BridgeCount; b++)
+            {
+                ref readonly var br = ref Bridges[b];
+                if (br.Active == 0 || br.Built == 0 || br.Intact == 0) continue;
+                if (x >= br.MinX && x <= br.MaxX && z >= br.MinZ && z <= br.MaxZ)
+                {
+                    bridgeId = b;
+                    deckElevMm = br.DeckElevationMm;
+                    return true;
+                }
+            }
+            bridgeId = -1;
+            deckElevMm = 0;
+            return false;
+        }
+
+        public void RebuildPassabilityIncremental(Fix32 minX, Fix32 maxX, Fix32 minZ, Fix32 maxZ)
+        {
+            long t0 = Stopwatch.GetTimestamp();
+            int x0 = WorldToCellX(minX);
+            int x1 = WorldToCellX(maxX);
+            int z0 = WorldToCellZ(minZ);
+            int z1 = WorldToCellZ(maxZ);
+
+            for (int cz = z0; cz <= z1; cz++)
+            {
+                int row = cz * GridW;
+                Fix32 wz = CellToWorldZ(cz);
+                for (int cx = x0; cx <= x1; cx++)
+                {
+                    int idx = row + cx;
+                    Fix32 wx = CellToWorldX(cx);
+                    int bed = BedElevationMm[idx];
+                    byte kind = CellKinds[idx];
+                    byte zone = FloodZones[idx];
+
+                    int localWaterLvl = zone == (byte)FloodZoneKind.Reservoir ? ReservoirLevelMm
+                        : (zone == (byte)FloodZoneKind.DownstreamValley ? ValleyFloodLevelMm : SeaLevelMm);
+                    int waterDepth = localWaterLvl - bed;
+
+                    // Layer 1: Land & Intact Bridge passability
+                    bool hasBridge = TrySampleIntactBridgeAt(wx, wz, out _, out _);
+                    bool landOk = (kind != (byte)CoastalCellKind.DamWall) && (hasBridge || waterDepth <= 1500);
+                    Layer1GroundPassable[idx] = landOk ? (byte)1 : (byte)0;
+
+                    // Layer 0: Vessel passability (water deeper than 1.5m and not sealed by low/broken dam; vessels pass UNDER bridges with >= 3.4m clearance)
+                    bool underClearBridge = true;
+                    if (hasBridge)
+                    {
+                        TrySampleIntactBridgeAt(wx, wz, out _, out int deckMm);
+                        if (deckMm - localWaterLvl < 3400) underClearBridge = false;
+                    }
+                    bool waterOk = (kind != (byte)CoastalCellKind.DamWall) && waterDepth >= 1500 && underClearBridge;
+                    Layer0WaterPassable[idx] = waterOk ? (byte)1 : (byte)0;
+                }
+            }
+
+            long dtTicks = Stopwatch.GetTimestamp() - t0;
+            LastIncrementalRebuildUs = (dtTicks * 1000000L) / Stopwatch.Frequency;
+            IncrementalRebuildCount++;
+        }
+
+        public void SampleWaterSurfaceMm(Fix32 x, Fix32 z, Fix32 simTimeSec, out int bedMm, out int waterSurfaceMm, out int waterDepthMm, out byte zone)
+        {
+            int cx = WorldToCellX(x);
+            int cz = WorldToCellZ(z);
+            int idx = cz * GridW + cx;
+            bedMm = BedElevationMm[idx];
+            zone = FloodZones[idx];
+
+            OceanWaveSpectrum.SampleWave(x, z, simTimeSec, CurrentSeaState, out Fix32 waveY, out _, out _, out _, out _);
+            int waveMm = (waveY * 1000).ToIntRound();
+
+            if (zone == (byte)FloodZoneKind.Reservoir)
+            {
+                waterSurfaceMm = ReservoirLevelMm + (waveMm * 80) / 1000;
+            }
+            else if (zone == (byte)FloodZoneKind.DownstreamValley)
+            {
+                if (DamBreached == 0 && ValleyFloodLevelMm <= bedMm)
+                {
+                    waterSurfaceMm = ValleyFloodLevelMm;
+                }
+                else
+                {
+                    waterSurfaceMm = ValleyFloodLevelMm + (waveMm * 150) / 1000;
+                }
+            }
+            else
+            {
+                int stillDepth = Math.Max(0, SeaLevelMm - bedMm);
+                int shoalScale = Math.Min(1000, Math.Max(140, (stillDepth * 1000) / 3500));
+                if (bedMm >= 2200) shoalScale = 0; // High dry beach / pier unaffected by wave oscillation
+                waterSurfaceMm = SeaLevelMm + (waveMm * shoalScale) / 1000;
+            }
+
+            waterDepthMm = Math.Max(0, waterSurfaceMm - bedMm);
+        }
+    }
+}

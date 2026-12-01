@@ -96,6 +96,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public bool IsLlmTextInputFocused => LlmController != null && LlmController.IsTextInputFocused;
     public Stage11PhysicsLabController PhysicsLabController { get; set; }
     public bool IsPhysicsLabActive => PhysicsLabController != null && PhysicsLabController.IsActive;
+    public Stage12OceanLabController OceanLabController { get; set; }
+    public bool IsOceanLabActive => OceanLabController != null && OceanLabController.IsActive;
     int lastAutoBattleIssueTick = -100;
     byte[] cachedGridBytes;
     string cachedTapeJson;
@@ -108,6 +110,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     Rect GetMultiMapButtonRect() => new Rect(Screen.width - 252f, 110f, 240f, 28f);
     Rect GetLlmButtonRect() => new Rect(Screen.width - 252f, 142f, 240f, 28f);
     Rect GetPhysLabButtonRect() => new Rect(Screen.width - 252f, 174f, 240f, 28f);
+    Rect GetOceanLabButtonRect() => new Rect(Screen.width - 252f, 206f, 240f, 28f);
 
     float simAccumulator;
     const float FixedSimDt = 0.05f; // 20 Hz
@@ -188,6 +191,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         LlmController.bootstrap = this;
         PhysicsLabController = GetComponent<Stage11PhysicsLabController>() ?? gameObject.AddComponent<Stage11PhysicsLabController>();
         PhysicsLabController.bootstrap = this;
+        OceanLabController = GetComponent<Stage12OceanLabController>() ?? gameObject.AddComponent<Stage12OceanLabController>();
+        OceanLabController.bootstrap = this;
         IsAutomatedMode = HasAutomatedArgs();
         if (!IsAutomatedMode && !Application.isBatchMode)
         {
@@ -223,7 +228,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 string.Equals(args[i], "--test10a-save-exit", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--test10a-reload-check", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench10b-llm", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(args[i], "--bench11-physics", StringComparison.OrdinalIgnoreCase))
+                string.Equals(args[i], "--bench11-physics", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench12-ocean", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -245,13 +251,22 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             cameraController.cam.enabled = true;
         }
 
-        if (IsAutomatedMode || HasLanCliArgs() || HasMultiMapCliArgs() || HasLlmCliArgs() || HasPhysicsLabCliArgs())
+        if (IsAutomatedMode || HasLanCliArgs() || HasMultiMapCliArgs() || HasLlmCliArgs() || HasPhysicsLabCliArgs() || HasOceanLabCliArgs())
         {
-            // BenchmarkRunner, Stage9DLockstepController, Stage10AMultiMapController, Stage10BLlmController, or Stage11PhysicsLabController drives initialization
+            // BenchmarkRunner, Stage9DLockstepController, Stage10AMultiMapController, Stage10BLlmController, Stage11PhysicsLabController, or Stage12OceanLabController drives initialization
             return;
         }
 
         InitializeMatchFromStreamingAssets();
+    }
+
+    static bool HasOceanLabCliArgs()
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length; i++)
+            if (string.Equals(args[i], "--oceanlab", StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
     }
 
     static bool HasPhysicsLabCliArgs()
@@ -538,6 +553,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             return LlmController.IsPointerOverGui(guiPt);
         if (IsPhysicsLabActive)
             return PhysicsLabController.IsPointerOverGui(guiPt);
+        if (IsOceanLabActive)
+            return OceanLabController.IsPointerOverGui(guiPt);
         if (debugOverlay != null && !debugOverlay.showHud) return false;
         return GetLightsButtonRect().Contains(guiPt)
             || GetResetButtonRect().Contains(guiPt)
@@ -547,6 +564,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             || GetMultiMapButtonRect().Contains(guiPt)
             || GetLlmButtonRect().Contains(guiPt)
             || GetPhysLabButtonRect().Contains(guiPt)
+            || GetOceanLabButtonRect().Contains(guiPt)
             || (IsLlmDirectorActive && LlmController.IsPointerOverGui(guiPt))
             || (LockstepController != null && LockstepController.IsPointerOverLanGui(guiPt));
     }
@@ -1264,7 +1282,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             }
         }
         if (!IsInitialized || IsAutomatedMode || World == null) return;
-        if (IsLockstepActive || IsMultiMapActive || IsLlmArenaActive || IsPhysicsLabActive) return;
+        if (IsLockstepActive || IsMultiMapActive || IsLlmArenaActive || IsPhysicsLabActive || IsOceanLabActive) return;
         if (AutoBattleEnabled && World.CurrentTick - lastAutoBattleIssueTick >= 20)
         {
             IssueAutoBattleForTeam(Team.Blue);
@@ -1887,7 +1905,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     void OnGUI()
     {
         if (!IsInitialized || World == null) return;
-        if (IsPhysicsLabActive) return;
+        if (IsPhysicsLabActive || IsOceanLabActive) return;
         if (Stage8Capture.IsCapturing) return;
 
         if (whiteTex == null)
@@ -2042,6 +2060,16 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 GUI.color = Color.white;
                 if (GUI.Button(phRect, "11 RTS物理规则实验室 [F6]"))
                     PhysicsLabController.ToggleActive();
+            }
+
+            if (!IsLockstepActive && !IsMultiMapActive && !IsLlmArenaActive && !IsPhysicsLabActive && OceanLabController != null)
+            {
+                Rect ocRect = GetOceanLabButtonRect();
+                GUI.color = new Color(0.12f, 0.30f, 0.42f, 0.94f);
+                GUI.DrawTexture(ocRect, whiteTex);
+                GUI.color = Color.white;
+                if (GUI.Button(ocRect, "12 狂风巨浪与工兵 [F10]"))
+                    OceanLabController.ToggleActive();
             }
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.68f);

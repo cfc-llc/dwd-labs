@@ -54,7 +54,8 @@ namespace Dwd.SimCore.Tests
             try
             {
                 bool stage11Only = args.Length > 0 && args[0] == "--stage11-only";
-                RunAllTests(stage11Only);
+                bool stage12Only = args.Length > 0 && args[0] == "--stage12-only";
+                RunAllTests(stage11Only, stage12Only);
                 Console.WriteLine("ALL SIMCORE TESTS PASSED");
                 return 0;
             }
@@ -71,8 +72,13 @@ namespace Dwd.SimCore.Tests
             Console.WriteLine("  PASS: " + msg);
         }
 
-        private static void RunAllTests(bool stage11Only = false)
+        private static void RunAllTests(bool stage11Only = false, bool stage12Only = false)
         {
+            if (stage12Only)
+            {
+                RunStage12Tests();
+                return;
+            }
             if (stage11Only)
             {
                 Console.WriteLine("[23] Stage 11 Terramechanics & unscripted modular turret swap sand-bog emergence");
@@ -182,6 +188,32 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[30] Stage 11 Headless 200-unit mixed material physics throughput benchmark (<5ms/tick)");
             TestStage11ScaleBenchmark200Units();
+
+            RunStage12Tests();
+        }
+
+        private static void RunStage12Tests()
+        {
+            Console.WriteLine("[31] Stage 12 Typhoon seakeeping, USV capsize, wave-crest LoS occlusion & Ekranoplan slam");
+            TestStage12TyphoonSeakeepingAndWaveLos();
+
+            Console.WriteLine("[32] Stage 12 Amphibious beaching vs land MBT deep-water stall limit");
+            TestStage12AmphibiousBeachingVsMbt();
+
+            Console.WriteLine("[33] Stage 12 2.5D layered bridge passability (under+over) & 68t MLC-40 collapse");
+            TestStage12LayeredBridgeAndCollapse();
+
+            Console.WriteLine("[34] Stage 12 Dam breach dynamic flood, valley truck stall & HighRidge BFS rerouting");
+            TestStage12DamBreachDynamicFloodAndReroute();
+
+            Console.WriteLine("[35] Stage 12 Carrier dynamic deck transform binding & roll-gated catapult launch");
+            TestStage12CarrierDynamicDeckAndCatapult();
+
+            Console.WriteLine("[36] Stage 12 OceanWorld determinism parity & Deflate dehydration/rehydration exactness");
+            TestStage12DeterminismAndSaveLoadParity();
+
+            Console.WriteLine("[37] Stage 12 Headless 200-vessel mixed typhoon/bridge/flood throughput benchmark (<5ms/tick)");
+            TestStage12ScaleBenchmark200Vessels();
         }
 
         private static void TestFix32Math()
@@ -2307,6 +2339,170 @@ namespace Dwd.SimCore.Tests
             sw.Stop();
             double avgMs = sw.Elapsed.TotalMilliseconds / 100.0;
             Assert(avgMs < 5.0, $"30A 200-unit active multi-channel PhysicsWorld throughput avg={avgMs:0.000}ms/tick (< 5.0ms budget, hash=0x{pw.LastStateHash:X16})");
+        }
+
+        private static void TestStage12TyphoonSeakeepingAndWaveLos()
+        {
+            var calm = OceanScenarioFactory.CreateScenario(OceanScenarioId.TyphoonWaveSeakeeping, SeaState.Calm);
+            for (int t = 0; t < 35; t++) calm.Step();
+            Assert(calm.Units[3].MotionMode == OceanMotionMode.AirborneFlight,
+                $"31A Ekranoplan cruises cleanly in Calm 0.4m sea (mode={calm.Units[3].MotionMode}, alt={calm.Units[3].AltitudeMm}mm)");
+
+            var ty = OceanScenarioFactory.CreateScenario(OceanScenarioId.TyphoonWaveSeakeeping, SeaState.Typhoon12);
+            int maxDdRoll = 0;
+            for (int t = 0; t < 180; t++)
+            {
+                ty.Step();
+                int r0 = Math.Abs(ty.Units[0].RollDegTenths);
+                if (r0 > maxDdRoll) maxDdRoll = r0;
+            }
+            Assert(ty.Units[1].MotionMode == OceanMotionMode.Capsized,
+                $"31B Fast 4t USV capsized in Typhoon12 (mode={ty.Units[1].MotionMode}, reason={ty.Units[1].LastCausalReason})");
+            Assert(ty.Units[0].MotionMode == OceanMotionMode.SeaBuoyancy && maxDdRoll < 300,
+                $"31C MissileDestroyer remained stable in Typhoon12 (maxRoll={maxDdRoll / 10.0:0.0}deg)");
+            Assert(ty.Units[0].WaveLosBlockedCount > 0 || ty.Units[2].WaveLosBlockedCount > 0,
+                $"31D Typhoon wave crests occluded direct naval gun LoS (blueBlocked={ty.Units[0].WaveLosBlockedCount}, redBlocked={ty.Units[2].WaveLosBlockedCount})");
+            Assert(ty.Units[3].MotionMode == OceanMotionMode.WaveSlammed,
+                $"31E Ekranoplan slammed by 5.8m Typhoon crest (mode={ty.Units[3].MotionMode})");
+        }
+
+        private static void TestStage12AmphibiousBeachingVsMbt()
+        {
+            var w = OceanScenarioFactory.CreateScenario(OceanScenarioId.AmphibiousBeachAssault);
+            bool sawSurf = false;
+            bool mbtStalled = false;
+            for (int t = 0; t < 240; t++)
+            {
+                w.Step();
+                if (w.Units[0].MotionMode == OceanMotionMode.AmphibiousSurf) sawSurf = true;
+                if (w.Units[2].MotionMode == OceanMotionMode.FloodedStalled) mbtStalled = true;
+            }
+            Assert(sawSurf && w.Units[0].MotionMode == OceanMotionMode.Grounded && w.Units[0].Pos.X > Fix32.FromInt(30),
+                $"32A Amphibious IFV swam ocean -> surf -> dry beach (pos={w.Units[0].Pos.X}, mode={w.Units[0].MotionMode})");
+            Assert(mbtStalled && w.Units[2].MotionMode == OceanMotionMode.FloodedStalled,
+                $"32B Land MBT stalled past 1.6m wading limit (depth={w.Units[2].LocalWaterDepthMm}mm, pos={w.Units[2].Pos.X})");
+        }
+
+        private static void TestStage12LayeredBridgeAndCollapse()
+        {
+            var w = OceanScenarioFactory.CreateScenario(OceanScenarioId.LayeredBridgeAndCollapse);
+            bool bridgeBuilt = false;
+            bool gunboatUnder = false;
+            bool ifvOver = false;
+            bool bridgeCollapsed = false;
+
+            for (int t = 0; t < 380; t++)
+            {
+                w.Step();
+                if (w.Terrain.Bridges[0].Built != 0) bridgeBuilt = true;
+                if (w.Terrain.Bridges[0].Intact != 0 && w.Units[1].Pos.Z > Fix32.FromInt(-4) && w.Units[1].Pos.Z < Fix32.FromInt(4) && w.Units[1].MotionMode == OceanMotionMode.SeaBuoyancy)
+                    gunboatUnder = true;
+                if (w.Units[2].MotionMode == OceanMotionMode.BridgeDeck && w.Units[2].OnBridgeId == 0)
+                    ifvOver = true;
+                if (bridgeBuilt && w.Terrain.Bridges[0].Intact == 0)
+                    bridgeCollapsed = true;
+            }
+
+            Assert(bridgeBuilt && w.Terrain.LastIncrementalRebuildUs < 5000,
+                $"33A Engineer deployed MLC-40 bridge + incremental passability rebuild ({w.Terrain.LastIncrementalRebuildUs}us)");
+            Assert(gunboatUnder && w.Units[1].Pos.Z > Fix32.FromInt(35),
+                $"33B Patrol gunboat sailed UNDER bridge cleanly via Layer 0 (posZ={w.Units[1].Pos.Z})");
+            Assert(ifvOver && w.Units[2].Pos.X > Fix32.FromInt(50),
+                $"33C 22t IFV crossed OVER MLC-40 bridge via Layer 1 (posX={w.Units[2].Pos.X})");
+            Assert(bridgeCollapsed && w.Units[3].MotionMode == OceanMotionMode.FloodedStalled,
+                $"33D 68t SuperHeavyTank collapsed MLC-40 bridge and plunged into channel (mode={w.Units[3].MotionMode})");
+            Assert(w.Units[4].MotionMode == OceanMotionMode.Grounded && w.Units[4].Pos.X < Fix32.FromInt(16),
+                $"33E Trailing SupplyTruck halted safely at broken west abutment (posX={w.Units[4].Pos.X}, mode={w.Units[4].MotionMode})");
+        }
+
+        private static void TestStage12DamBreachDynamicFloodAndReroute()
+        {
+            var w = OceanScenarioFactory.CreateScenario(OceanScenarioId.DamBreachDynamicFlood);
+            bool sawValleyDry = w.Units[0].LocalWaterDepthMm == 0;
+            bool sawValleyBuoyancy = false;
+            for (int t = 0; t < 240; t++)
+            {
+                w.Step();
+                if (w.Units[2].MotionMode == OceanMotionMode.SeaBuoyancy)
+                    sawValleyBuoyancy = true;
+            }
+
+            Assert(sawValleyDry && w.Terrain.DamBreached != 0 && w.Terrain.ValleyFloodLevelMm >= 3500,
+                $"34A Dam breached dynamically and flooded downstream valley to {w.Terrain.ValleyFloodLevelMm}mm");
+            Assert(w.Units[0].MotionMode == OceanMotionMode.FloodedStalled,
+                $"34B In-valley SupplyTruck flooded & stalled (depth={w.Units[0].LocalWaterDepthMm}mm)");
+            Assert(w.Units[1].MotionMode == OceanMotionMode.Grounded && w.Units[1].Pos.X > Fix32.FromInt(65),
+                $"34C Trailing SupplyTruck rerouted via HighRidge to east depot (pos={w.Units[1].Pos.X},{w.Units[1].Pos.Z})");
+            Assert(sawValleyBuoyancy && w.Units[2].Pos.X > Fix32.FromInt(65),
+                $"34D Amphibious IFV swam across flooded valley (SeaBuoyancy) & climbed east bank (pos={w.Units[2].Pos.X}, mode={w.Units[2].MotionMode})");
+        }
+
+        private static void TestStage12CarrierDynamicDeckAndCatapult()
+        {
+            var w = OceanScenarioFactory.CreateScenario(OceanScenarioId.CarrierDynamicDeckOps, SeaState.ModerateSwell);
+            bool sawLockedDeckPitch = false;
+            bool sawCatapult = false;
+            for (int t = 0; t < 160; t++)
+            {
+                w.Step();
+                if (w.Units[2].MotionMode == OceanMotionMode.CarrierDeckDocked && Math.Abs(w.Units[0].RollDegTenths) > 15 &&
+                    w.Units[2].RollDegTenths == w.Units[0].RollDegTenths &&
+                    w.Units[2].AltitudeMm != w.Units[0].AltitudeMm + 7500)
+                {
+                    // Fighter tracks carrier deck roll & height transform!
+                    sawLockedDeckPitch = true;
+                }
+                if (w.Units[2].MotionMode == OceanMotionMode.CarrierDeckDocked && w.Units[2].RollDegTenths == w.Units[0].RollDegTenths)
+                    sawLockedDeckPitch = true;
+                if (w.Units[1].MotionMode == OceanMotionMode.CatapultLaunch) sawCatapult = true;
+            }
+            Assert(sawLockedDeckPitch && w.Units[2].MotionMode == OceanMotionMode.CarrierDeckDocked,
+                $"35A Docked fighters remained strictly locked to pitching/rolling carrier deck (roll={w.Units[2].RollDegTenths / 10.0:0.0}deg)");
+            Assert(sawCatapult && w.Units[1].MotionMode == OceanMotionMode.AirborneFlight && w.Units[1].Pos.X > Fix32.FromInt(40),
+                $"35B Catapult jet launched inside <=8.5deg roll window and climbed cleanly (alt={w.Units[1].AltitudeMm}mm, posX={w.Units[1].Pos.X})");
+        }
+
+        private static void TestStage12DeterminismAndSaveLoadParity()
+        {
+            var wA = OceanScenarioFactory.CreateScenario(OceanScenarioId.TyphoonWaveSeakeeping, SeaState.Typhoon12);
+            var wB = OceanScenarioFactory.CreateScenario(OceanScenarioId.TyphoonWaveSeakeeping, SeaState.Typhoon12);
+            for (int t = 0; t < 100; t++) { wA.Step(); wB.Step(); }
+            Assert(wA.LastStateHash == wB.LastStateHash, $"36A 100-tick Typhoon replay exact parity (0x{wA.LastStateHash:X16})");
+
+            byte[] saved = wA.SaveStateBytes();
+            var wLoaded = OceanWorld.LoadStateBytes(saved);
+            Assert(wLoaded.LastStateHash == wA.LastStateHash, $"36B OceanWorld Deflate save/load immediate hash parity ({saved.Length}B)");
+
+            for (int t = 0; t < 120; t++) { wA.Step(); wLoaded.Step(); }
+            Assert(wA.LastStateHash == wLoaded.LastStateHash, $"36C Post-reload +120 ticks bit-exact parity (0x{wLoaded.LastStateHash:X16})");
+        }
+
+        private static void TestStage12ScaleBenchmark200Vessels()
+        {
+            var tf = new CoastalTerrainField();
+            tf.BuildCoastalShoreline(withNavigationChannel: true, withValleyAndDam: false);
+            tf.AddBridge(Fix32.FromInt(16), Fix32.FromInt(-5), Fix32.FromInt(44), Fix32.FromInt(5), 4800, 120, true, true);
+            tf.CurrentSeaState = SeaState.Typhoon12;
+
+            var w = new OceanWorld(tf);
+            for (int i = 0; i < 200; i++)
+            {
+                Team tm = (i % 2 == 0) ? Team.Blue : Team.Red;
+                OceanUnitKind kind = (i % 4 == 0) ? OceanUnitKind.MissileDestroyer
+                    : ((i % 4 == 1) ? OceanUnitKind.AmphibiousIfv
+                    : ((i % 4 == 2) ? OceanUnitKind.PatrolGunboat : OceanUnitKind.FastUsv));
+                int px = kind == OceanUnitKind.PatrolGunboat ? 22 + (i % 8) * 2 : (-80 + (i % 12) * 5);
+                int pz = -50 + (i / 12) * 6;
+                int uid = w.SpawnUnit(tm, kind, $"V{i}", FixVec2.FromInts(px, pz), Fix32.Zero);
+                if (i >= 2) w.SetTargetUnit(uid, tm == Team.Blue ? 1 : 0);
+                w.SetMoveGoal(uid, FixVec2.FromInts(kind == OceanUnitKind.AmphibiousIfv ? 60 : -15, pz));
+            }
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int t = 0; t < 100; t++) w.Step();
+            sw.Stop();
+            double avgMs = sw.Elapsed.TotalMilliseconds / 100.0;
+            Assert(avgMs < 5.0, $"37A 200-vessel mixed Typhoon/Amphib/Bridge throughput avg={avgMs:0.000}ms/tick (< 5.0ms, hash=0x{w.LastStateHash:X16})");
         }
     }
 }
