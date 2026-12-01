@@ -152,16 +152,64 @@ namespace Dwd.SimCore
                 Fix32 s = Fix32.Sin(phase);
                 Fix32 c = Fix32.Cos(phase);
 
-                heightY += amp * s;
+                // Stokes 2nd-order crest sharpening: sharp angular peaks (+1.32x), broader flatter troughs (-0.68x)
+                Fix32 twoSSm1 = Fix32.Two * s * s - Fix32.One;
+                Fix32 sharpS = s + (twoSSm1 * 320) / 1000;
+                heightY += amp * sharpS;
+
+                Fix32 dSharp = c * (Fix32.One + (s * 1280) / 1000);
                 Fix32 ak = amp * w.WaveNumberK;
-                slopeX += ak * w.DirX * c;
-                slopeZ += ak * w.DirZ * c;
+                slopeX += ak * w.DirX * dSharp;
+                slopeZ += ak * w.DirZ * dSharp;
 
                 Fix32 surge = (amp * w.SteepnessPermille) / 1000;
                 surgeX += surge * c * w.DirX;
                 surgeZ += surge * c * w.DirZ;
             }
         }
+    }
+
+    public enum SeaMonsterPhase : byte
+    {
+        SubmergePatrol = 0,
+        SurfaceSurge = 1,
+        BreachLeap = 2,
+        SlamImpact = 3
+    }
+
+    public struct WaterspoutState
+    {
+        public byte Active;
+        public FixVec2 Pos;
+        public FixVec2 Vel;
+        public Fix32 CoreRadiusM;
+        public Fix32 WallHeightM;
+        public Fix32 EyeDepthM;
+        public Fix32 SpinAngleRad;
+    }
+
+    public struct TsunamiRingState
+    {
+        public byte Active;
+        public FixVec2 Center;
+        public Fix32 RadiusM;
+        public Fix32 AmpM;
+        public Fix32 WidthM;
+    }
+
+    public struct SeaMonsterState
+    {
+        public byte Active;
+        public SeaMonsterPhase Phase;
+        public int PhaseTimerTicks;
+        public FixVec2 Pos;
+        public FixVec2 Vel;
+        public Fix32 Yaw;
+        public int AltitudeMm;
+        public int PitchDegTenths;
+        public int SurgeStrengthPermille;
+        public TsunamiRingState Ring0;
+        public TsunamiRingState Ring1;
     }
 
     public struct LayeredBridgeSpan
@@ -214,6 +262,9 @@ namespace Dwd.SimCore
 
         public long LastIncrementalRebuildUs;
         public int IncrementalRebuildCount;
+
+        public WaterspoutState Waterspout;
+        public SeaMonsterState SeaMonster;
 
         public CoastalTerrainField()
         {
@@ -436,6 +487,96 @@ namespace Dwd.SimCore
             IncrementalRebuildCount++;
         }
 
+        private static Fix32 EvalTsunamiRingM(in TsunamiRingState ring, Fix32 x, Fix32 z)
+        {
+            if (ring.Active == 0 || ring.WidthM.Raw <= 0) return Fix32.Zero;
+            Fix32 dx = x - ring.Center.X;
+            Fix32 dz = z - ring.Center.Z;
+            if (Fix32.Abs(dx) > Fix32.FromInt(110) || Fix32.Abs(dz) > Fix32.FromInt(110)) return Fix32.Zero;
+            Fix32 r = Fix32.Sqrt(dx * dx + dz * dz);
+            Fix32 u = (r - ring.RadiusM) / ring.WidthM;
+            if (Fix32.Abs(u) > Fix32.FromInt(6)) return Fix32.Zero;
+            Fix32 uBack = u + Fix32.FromMilli(1150);
+            Fix32 crest = Fix32.One / (Fix32.One + u * u * Fix32.FromMilli(2200));
+            Fix32 trough = Fix32.FromMilli(520) / (Fix32.One + uBack * uBack * Fix32.Two);
+            return ring.AmpM * (crest - trough);
+        }
+
+        /// <summary>
+        /// Evaluates deterministic wave displacement from Waterspout eyewall/spiral,
+        /// Sea Monster bow surge/V-wake, and expanding breach Tsunami Rings.
+        /// Matches Stage12_LowPolyOcean.shader EvalDisturbanceY bit-for-bit in constants.
+        /// </summary>
+        public Fix32 SampleDisturbanceHeightM(Fix32 x, Fix32 z)
+        {
+            Fix32 deltaY = Fix32.Zero;
+
+            if (Waterspout.Active != 0 && Waterspout.CoreRadiusM.Raw > 0)
+            {
+                Fix32 dx = x - Waterspout.Pos.X;
+                Fix32 dz = z - Waterspout.Pos.Z;
+                if (Fix32.Abs(dx) < Fix32.FromInt(46) && Fix32.Abs(dz) < Fix32.FromInt(46))
+                {
+                    Fix32 r2 = dx * dx + dz * dz;
+                    if (r2 < Fix32.FromInt(2116))
+                    {
+                        Fix32 r = Fix32.Sqrt(r2);
+                        Fix32 u = r / Waterspout.CoreRadiusM;
+                        Fix32 eyeDip = -Waterspout.EyeDepthM / (Fix32.One + u * u * Fix32.FromMilli(1800));
+                        Fix32 w = u - Fix32.FromMilli(1150);
+                        Fix32 wallRing = Waterspout.WallHeightM / (Fix32.One + w * w * Fix32.FromMilli(3200));
+
+                        Fix32 theta = Fix32.Atan2(dz, dx);
+                        Fix32 spPhase = r * Fix32.FromMilli(420) - theta * 3 - Waterspout.SpinAngleRad;
+                        Fix32 um = u - Fix32.FromMilli(1500);
+                        Fix32 spiral = (Fix32.FromMilli(2100) * Fix32.Sin(spPhase)) / (Fix32.One + um * um * Fix32.FromMilli(650));
+
+                        Fix32 fade = Fix32.Clamp((Fix32.FromInt(46) - r) / Fix32.FromInt(10), Fix32.Zero, Fix32.One);
+                        deltaY += (eyeDip + wallRing + spiral) * fade;
+                    }
+                }
+            }
+
+            if (SeaMonster.Active != 0)
+            {
+                if (SeaMonster.SurgeStrengthPermille > 0)
+                {
+                    Fix32 dx = x - SeaMonster.Pos.X;
+                    Fix32 dz = z - SeaMonster.Pos.Z;
+                    if (Fix32.Abs(dx) < Fix32.FromInt(62) && Fix32.Abs(dz) < Fix32.FromInt(62) && (dx * dx + dz * dz) < Fix32.FromInt(3844))
+                    {
+                        Fix32 cy = Fix32.Cos(SeaMonster.Yaw);
+                        Fix32 sy = Fix32.Sin(SeaMonster.Yaw);
+                        Fix32 fwd = dx * cy + dz * sy;
+                        Fix32 side = -dx * sy + dz * cy;
+                        Fix32 sf = Fix32.FromMilli(SeaMonster.SurgeStrengthPermille);
+
+                        Fix32 bx = (fwd - Fix32.FromInt(12)) / Fix32.FromInt(11);
+                        Fix32 bz = side / Fix32.FromInt(10);
+                        Fix32 bow = Fix32.FromMilli(4800) / (Fix32.One + (bx * bx + bz * bz) * Fix32.FromMilli(1400));
+
+                        Fix32 sx = (fwd + Fix32.FromInt(14)) / Fix32.FromInt(14);
+                        Fix32 sz = side / Fix32.FromInt(11);
+                        Fix32 stern = -Fix32.FromMilli(3800) / (Fix32.One + (sx * sx + sz * sz) * Fix32.FromMilli(1300));
+
+                        Fix32 absSide = Fix32.Abs(side);
+                        Fix32 armTarget = Fix32.FromMilli(5500) + Fix32.Max(Fix32.Zero, Fix32.FromInt(6) - fwd) * Fix32.FromMilli(450);
+                        Fix32 ad = (absSide - armTarget) / Fix32.FromMilli(4200);
+                        Fix32 fwdFade = Fix32.Clamp((fwd + Fix32.FromInt(50)) / Fix32.FromInt(18), Fix32.Zero, Fix32.One)
+                                      * Fix32.Clamp((Fix32.FromInt(10) - fwd) / Fix32.FromInt(10), Fix32.Zero, Fix32.One);
+                        Fix32 wake = (Fix32.FromMilli(2600) * fwdFade) / (Fix32.One + ad * ad * Fix32.FromMilli(2200));
+
+                        deltaY += (bow + stern + wake) * sf;
+                    }
+                }
+
+                deltaY += EvalTsunamiRingM(in SeaMonster.Ring0, x, z);
+                deltaY += EvalTsunamiRingM(in SeaMonster.Ring1, x, z);
+            }
+
+            return Fix32.Clamp(deltaY, Fix32.FromMilli(-9500), Fix32.FromMilli(11500));
+        }
+
         public void SampleWaterSurfaceMm(Fix32 x, Fix32 z, Fix32 simTimeSec, out int bedMm, out int waterSurfaceMm, out int waterDepthMm, out byte zone)
         {
             int cx = WorldToCellX(x);
@@ -464,10 +605,11 @@ namespace Dwd.SimCore
             }
             else
             {
+                int distMm = bedMm < 1500 ? (SampleDisturbanceHeightM(x, z) * 1000).ToIntRound() : 0;
                 int stillDepth = Math.Max(0, SeaLevelMm - bedMm);
                 int shoalScale = Math.Min(1000, Math.Max(140, (stillDepth * 1000) / 3500));
                 if (bedMm >= 2200) shoalScale = 0; // High dry beach / pier unaffected by wave oscillation
-                waterSurfaceMm = SeaLevelMm + (waveMm * shoalScale) / 1000;
+                waterSurfaceMm = SeaLevelMm + ((waveMm + distMm) * shoalScale) / 1000;
             }
 
             waterDepthMm = Math.Max(0, waterSurfaceMm - bedMm);

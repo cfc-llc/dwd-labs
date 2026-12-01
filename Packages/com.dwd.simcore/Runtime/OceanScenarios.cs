@@ -9,7 +9,8 @@ namespace Dwd.SimCore
         LayeredBridgeAndCollapse = 2,
         DamBreachDynamicFlood = 3,
         CarrierDynamicDeckOps = 4,
-        FreeOceanSandbox = 5
+        WaterspoutAndLeviathan = 5,
+        FreeOceanSandbox = 6
     }
 
     public static class OceanScenarioFactory
@@ -23,7 +24,8 @@ namespace Dwd.SimCore
                 case OceanScenarioId.LayeredBridgeAndCollapse: return "3.双层舟桥塌桥";
                 case OceanScenarioId.DamBreachDynamicFlood: return "4.大坝溃决改道";
                 case OceanScenarioId.CarrierDynamicDeckOps: return "5.航母动态弹射";
-                default: return "6.自由海况沙盘";
+                case OceanScenarioId.WaterspoutAndLeviathan: return "6.海龙卷与巨型海怪";
+                default: return "7.自由海况沙盘";
             }
         }
 
@@ -45,6 +47,7 @@ namespace Dwd.SimCore
                     break;
                 case OceanScenarioId.AmphibiousBeachAssault:
                 case OceanScenarioId.CarrierDynamicDeckOps:
+                case OceanScenarioId.WaterspoutAndLeviathan:
                     tf.CurrentSeaState = overrideSeaState ?? SeaState.ModerateSwell;
                     break;
                 default:
@@ -164,6 +167,35 @@ namespace Dwd.SimCore
                     w.SpawnDockedFighter(Team.Blue, cv, "3号舰载机(停机)", Fix32.FromInt(-12), Fix32.FromInt(-3));
                     w.RequestCarrierLaunch(f1);
                     w.SetMoveGoal(f1, FixVec2.FromInts(78, 0));
+                    break;
+                }
+
+                case OceanScenarioId.WaterspoutAndLeviathan:
+                {
+                    // Swirling Waterspout in NW basin reshaping waves into deep eye + 7.2m eyewall spiral
+                    w.SpawnWaterspout(FixVec2.FromInts(-68, 26), new FixVec2(Fix32.FromMilli(2000), Fix32.FromMilli(-700)));
+                    // Giant Sea Leviathan surging east across center sea, breaching -> slamming a +7.5m tsunami ring!
+                    w.SpawnSeaMonster(FixVec2.FromInts(-38, -6), Fix32.FromMilli(120), SeaMonsterPhase.SurfaceSurge, 38);
+
+                    // #0 MissileDestroyer in NE basin riding Leviathan tsunami swells
+                    int dd = w.SpawnUnit(Team.Blue, OceanUnitKind.MissileDestroyer, "抗浪导弹驱逐舰",
+                        FixVec2.FromInts(-26, 20), Fix32.Pi);
+                    w.SetMoveGoal(dd, FixVec2.FromInts(-48, 16));
+
+                    // #1 Fast 4t USV right beside Waterspout eyewall -> pulled in & capsized naturally!
+                    int usv = w.SpawnUnit(Team.Blue, OceanUnitKind.FastUsv, "警戒无人侦察艇",
+                        FixVec2.FromInts(-56, 26), Fix32.Zero);
+                    w.SetMoveGoal(usv, FixVec2.FromInts(-66, 26));
+
+                    // #2 PatrolGunboat in SE basin facing Leviathan tsunami ring
+                    int gb = w.SpawnUnit(Team.Red, OceanUnitKind.PatrolGunboat, "海怪海域巡逻艇",
+                        FixVec2.FromInts(-18, -28), Fix32.Pi);
+                    w.SetMoveGoal(gb, FixVec2.FromInts(-46, -24));
+
+                    // #3 Heavy AircraftCarrier in SW deep water clear of monster tail
+                    int cv = w.SpawnUnit(Team.Blue, OceanUnitKind.AircraftCarrier, "远洋机动航母",
+                        FixVec2.FromInts(-76, -40), Fix32.Zero);
+                    w.SetMoveGoal(cv, FixVec2.FromInts(-56, -40));
                     break;
                 }
 

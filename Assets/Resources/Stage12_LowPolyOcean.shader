@@ -2,9 +2,9 @@ Shader "Stage12/LowPolyOcean"
 {
     Properties
     {
-        _ShallowColor ("Shallow Turquoise", Color) = (0.10, 0.62, 0.58, 1)
-        _DeepColor ("Deep Storm Navy", Color) = (0.02, 0.12, 0.24, 1)
-        _FoamColor ("Wave Crest & Surf Foam", Color) = (0.88, 0.94, 0.98, 1)
+        _ShallowColor ("Shallow Turquoise", Color) = (0.09, 0.64, 0.60, 1)
+        _DeepColor ("Deep Storm Navy", Color) = (0.02, 0.13, 0.27, 1)
+        _FoamColor ("Wave Crest & Surf Foam", Color) = (0.90, 0.96, 1.00, 1)
         _WaveParams0 ("Wave 0 (DirX, DirZ, K, Amp)", Vector) = (0.866, 0.5, 0.125, 0.95)
         _WaveParams1 ("Wave 1 (DirX, DirZ, K, Amp)", Vector) = (0.743, -0.669, 0.185, 0.65)
         _WaveParams2 ("Wave 2 (DirX, DirZ, K, Amp)", Vector) = (0.966, -0.259, 0.29, 0.42)
@@ -17,6 +17,14 @@ Shader "Stage12/LowPolyOcean"
         _ValleyFloodLevelM ("Valley Flood Level (m)", Float) = 0.0
         _DamBreached ("Dam Breached", Float) = 0.0
         _StormMix ("Storm Mix (0=Calm,1=Typhoon)", Float) = 0.0
+
+        _VortexPosRadius ("Vortex (X, Z, CoreRadius, Active)", Vector) = (0, 0, 12, 0)
+        _VortexParams ("Vortex (WallH, EyeDepth, SpinRad, 0)", Vector) = (7.2, 5.5, 0, 0)
+        _MonsterPosYaw ("Monster (X, Z, CosYaw, SinYaw)", Vector) = (0, 0, 1, 0)
+        _MonsterSurge ("Monster (Strength, Active, 0, 0)", Vector) = (0, 0, 0, 0)
+        _TsunamiRing0 ("Tsunami 0 (CX, CZ, RadiusM, AmpM)", Vector) = (0, 0, 0, 0)
+        _TsunamiRing1 ("Tsunami 1 (CX, CZ, RadiusM, AmpM)", Vector) = (0, 0, 0, 0)
+        _TsunamiWidthM ("Tsunami Ring Width (m)", Float) = 7.5
     }
     SubShader
     {
@@ -55,15 +63,23 @@ Shader "Stage12/LowPolyOcean"
                 float _ValleyFloodLevelM;
                 float _DamBreached;
                 float _StormMix;
+                float4 _VortexPosRadius;
+                float4 _VortexParams;
+                float4 _MonsterPosYaw;
+                float4 _MonsterSurge;
+                float4 _TsunamiRing0;
+                float4 _TsunamiRing1;
+                float _TsunamiWidthM;
             CBUFFER_END
 
             int _Stage12WakeCount;
-            float4 _Stage12Wakes[16]; // (localX, localZ, radiusM, strength)
+            float4 _Stage12Wakes[16];
 
             struct Attributes
             {
                 float4 positionOS : POSITION;
-                float2 uv0 : TEXCOORD0; // x = bedElevationM, y = floodZone (0=OpenSea,1=Reservoir,2=Valley)
+                float2 uv0 : TEXCOORD0; // x = bedElevationM, y = floodZone
+                float2 uv1 : TEXCOORD1; // x = deterministic per-triangle Low-Poly tint jitter
             };
 
             struct Varyings
@@ -71,11 +87,11 @@ Shader "Stage12/LowPolyOcean"
                 float4 positionCS : SV_POSITION;
                 float3 posWS : TEXCOORD0;
                 float2 localXZ : TEXCOORD1;
-                float2 hydroInfo : TEXCOORD2; // x = waterDepthM, y = waveDisplacementM
+                float4 hydroInfo : TEXCOORD2; // x = waterDepthM, y = totalWaveY, z = disturbFoam, w = facetJitter
                 float fogCoord : TEXCOORD3;
             };
 
-            float EvalWaveY(float2 xz, out float steepSlope)
+            float EvalWaveY(float2 xz)
             {
                 float4 ph;
                 ph.x = dot(xz, _WaveParams0.xy) * _WaveParams0.z - _WaveSpeeds.x * _OceanSimTime + _WavePhases.x;
@@ -84,10 +100,92 @@ Shader "Stage12/LowPolyOcean"
                 ph.w = dot(xz, _WaveParams3.xy) * _WaveParams3.z - _WaveSpeeds.w * _OceanSimTime + _WavePhases.w;
 
                 float4 amps = float4(_WaveParams0.w, _WaveParams1.w, _WaveParams2.w, _WaveParams3.w);
-                float4 ks   = float4(_WaveParams0.z, _WaveParams1.z, _WaveParams2.z, _WaveParams3.z);
-                float h = dot(sin(ph), amps);
-                steepSlope = abs(dot(cos(ph), amps * ks));
-                return h;
+                float4 s = sin(ph);
+                // Exact match to SimCore Stokes 2nd-order angular wave sharpening
+                float4 sharpS = s + 0.32 * (2.0 * s * s - 1.0);
+                return dot(sharpS, amps);
+            }
+
+            float EvalRingY(float4 ring, float2 xz, out float ringFoam)
+            {
+                ringFoam = 0.0;
+                if (ring.w <= 0.01 || _TsunamiWidthM <= 0.01) return 0.0;
+                float2 d = xz - ring.xy;
+                if (abs(d.x) > 110.0 || abs(d.y) > 110.0) return 0.0;
+                float r = length(d);
+                float u = (r - ring.z) / _TsunamiWidthM;
+                if (abs(u) > 6.0) return 0.0;
+                float uBack = u + 1.15;
+                float crest = 1.0 / (1.0 + u * u * 2.2);
+                float trough = 0.52 / (1.0 + uBack * uBack * 2.0);
+                ringFoam = saturate(smoothstep(0.45, 0.92, crest) * (ring.w / 6.2));
+                return ring.w * (crest - trough);
+            }
+
+            float EvalDisturbanceY(float2 xz, out float disturbFoam)
+            {
+                float deltaY = 0.0;
+                disturbFoam = 0.0;
+
+                if (_VortexPosRadius.w > 0.5 && _VortexPosRadius.z > 0.01)
+                {
+                    float2 d = xz - _VortexPosRadius.xy;
+                    float r2 = dot(d, d);
+                    if (r2 < 2116.0)
+                    {
+                        float r = sqrt(max(r2, 1e-4));
+                        float u = r / _VortexPosRadius.z;
+                        float eyeDip = -_VortexParams.y / (1.0 + u * u * 1.8);
+                        float w = u - 1.15;
+                        float wallRing = _VortexParams.x / (1.0 + w * w * 3.2);
+                        float theta = atan2(d.y, d.x);
+                        float spPhase = r * 0.42 - 3.0 * theta - _VortexParams.z;
+                        float um = u - 1.5;
+                        float spiral = (2.1 * sin(spPhase)) / (1.0 + um * um * 0.65);
+                        float fade = saturate((46.0 - r) / 10.0);
+                        deltaY += (eyeDip + wallRing + spiral) * fade;
+                        float rimMask = smoothstep(0.55, 1.35, u) * smoothstep(2.8, 1.4, u);
+                        disturbFoam += saturate((max(0.0, wallRing - 2.6) * 0.16 + max(0.0, spiral - 0.75) * 0.30) * rimMask * fade);
+                    }
+                }
+
+                if (_MonsterSurge.y > 0.5)
+                {
+                    if (_MonsterSurge.x > 0.01)
+                    {
+                        float2 d = xz - _MonsterPosYaw.xy;
+                        if (dot(d, d) < 3844.0)
+                        {
+                            float cy = _MonsterPosYaw.z;
+                            float sy = _MonsterPosYaw.w;
+                            float fwd = d.x * cy + d.y * sy;
+                            float side = -d.x * sy + d.y * cy;
+
+                            float bx = (fwd - 12.0) / 11.0;
+                            float bz = side / 10.0;
+                            float bow = 4.8 / (1.0 + (bx * bx + bz * bz) * 1.4);
+
+                            float sx = (fwd + 14.0) / 14.0;
+                            float sz = side / 11.0;
+                            float stern = -3.8 / (1.0 + (sx * sx + sz * sz) * 1.3);
+
+                            float armTarget = 5.5 + max(0.0, 6.0 - fwd) * 0.45;
+                            float ad = (abs(side) - armTarget) / 4.2;
+                            float fwdFade = saturate((fwd + 50.0) / 18.0) * saturate((10.0 - fwd) / 10.0);
+                            float wake = (2.6 * fwdFade) / (1.0 + ad * ad * 2.2);
+
+                            deltaY += (bow + stern + wake) * _MonsterSurge.x;
+                            disturbFoam += saturate((max(0.0, bow - 2.2) * 0.24 + max(0.0, wake - 1.1) * 0.32) * _MonsterSurge.x);
+                        }
+                    }
+
+                    float rf0, rf1;
+                    deltaY += EvalRingY(_TsunamiRing0, xz, rf0);
+                    deltaY += EvalRingY(_TsunamiRing1, xz, rf1);
+                    disturbFoam = saturate(disturbFoam + rf0 + rf1);
+                }
+
+                return clamp(deltaY, -9.5, 11.5);
             }
 
             Varyings Vert(Attributes input)
@@ -97,8 +195,9 @@ Shader "Stage12/LowPolyOcean"
                 float bedM = input.uv0.x;
                 float zone = input.uv0.y;
 
-                float slope;
-                float waveY = EvalWaveY(localXZ, slope);
+                float waveY = EvalWaveY(localXZ);
+                float disturbY = 0.0;
+                float disturbFoam = 0.0;
                 float surfaceY = _SeaLevelM;
 
                 if (zone > 0.5 && zone < 1.5)
@@ -112,9 +211,12 @@ Shader "Stage12/LowPolyOcean"
                 }
                 else
                 {
+                    if (bedM < 1.5)
+                        disturbY = EvalDisturbanceY(localXZ, disturbFoam);
                     float stillDepth = max(0.0, _SeaLevelM - bedM);
                     float shoalScale = (bedM >= 2.2) ? 0.0 : clamp(stillDepth / 3.5, 0.14, 1.0);
-                    waveY *= shoalScale;
+                    waveY = (waveY + disturbY) * shoalScale;
+                    disturbFoam *= shoalScale;
                     surfaceY = _SeaLevelM + waveY;
                 }
 
@@ -125,7 +227,7 @@ Shader "Stage12/LowPolyOcean"
                 o.posWS = posWS;
                 o.positionCS = TransformWorldToHClip(posWS);
                 o.localXZ = localXZ;
-                o.hydroInfo = float2(depthM, waveY);
+                o.hydroInfo = float4(depthM, waveY, disturbFoam, input.uv1.x);
                 o.fogCoord = ComputeFogFactor(o.positionCS.z);
                 return o;
             }
@@ -134,9 +236,11 @@ Shader "Stage12/LowPolyOcean"
             {
                 float depthM = input.hydroInfo.x;
                 float waveY = input.hydroInfo.y;
+                float disturbFoam = input.hydroInfo.z;
+                float facetJitter = input.hydroInfo.w;
                 clip(depthM - 0.02);
 
-                // Crisp Low-Poly faceted water surface normal from screen-space derivatives
+                // Strict per-triangle Low-Poly face normal from unshared split-triangle geometry
                 float3 flatN = normalize(cross(ddy(input.posWS), ddx(input.posWS)));
                 if (flatN.y < 0.0) flatN = -flatN;
 
@@ -145,29 +249,32 @@ Shader "Stage12/LowPolyOcean"
                 float3 lDir = normalize(mainLight.direction);
 
                 float ndotl = saturate(dot(flatN, lDir));
-                float3 skyAmb = max(SampleSH(float3(0.0, 1.0, 0.0)), float3(0.06, 0.10, 0.14));
+                // Crisp Low-Poly facet contrast: stepped directional response + per-triangle color shift
+                float facetShade = lerp(ndotl, floor(ndotl * 4.5) / 4.5, 0.42);
+                float3 skyAmb = max(SampleSH(float3(0.0, 1.0, 0.0)), float3(0.06, 0.10, 0.15));
 
-                // Depth Beer-Lambert transition
-                float absorb = 1.0 - exp(-max(0.0, depthM) * 0.58);
+                float absorb = 1.0 - exp(-max(0.0, depthM) * 0.62);
                 float3 waterBase = lerp(_ShallowColor.rgb, _DeepColor.rgb, absorb);
-                waterBase = lerp(waterBase, waterBase * float3(0.76, 0.86, 0.98), _StormMix * 0.45);
+                waterBase *= (1.0 + facetJitter);
+                if (waveY < -1.0)
+                    waterBase *= lerp(1.0, 0.58, saturate((-waveY - 1.0) / 4.5));
+                waterBase = lerp(waterBase, waterBase * float3(0.76, 0.86, 0.98), _StormMix * 0.40);
 
-                // Diffuse + Fresnel sky reflection
                 float cosV = saturate(dot(flatN, viewDir));
-                float fresnel = 0.03 + 0.97 * pow(1.0 - cosV, 4.2);
-                float3 reflSky = lerp(skyAmb * 0.95, mainLight.color * 0.55 + skyAmb * 0.65, 1.0 - _StormMix * 0.6);
+                float fresnel = 0.04 + 0.96 * pow(1.0 - cosV, 3.6);
+                float3 reflSky = lerp(skyAmb * 0.95, mainLight.color * 0.55 + skyAmb * 0.65, 1.0 - _StormMix * 0.55);
 
-                float3 litWater = waterBase * (skyAmb * 0.7 + mainLight.color * (0.28 + 0.72 * ndotl));
-                litWater = lerp(litWater, reflSky, fresnel * 0.62);
+                float3 litWater = waterBase * (skyAmb * 0.62 + mainLight.color * (0.24 + 0.86 * facetShade));
+                litWater = lerp(litWater, reflSky, fresnel * 0.54);
 
-                // Sun specular sparkle across faceted crests
+                // Sharp faceted sun glints visible even zoomed far out
                 float3 halfV = normalize(lDir + viewDir);
-                float spec = pow(saturate(dot(flatN, halfV)), 140.0) * (1.0 - _StormMix * 0.65);
-                litWater += mainLight.color * (spec * 1.45);
+                float spec = pow(saturate(dot(flatN, halfV)), 72.0) * (1.0 - _StormMix * 0.55);
+                litWater += mainLight.color * (spec * 1.55);
 
-                // Wave crest whitecaps + shoreline surf foam + Kelvin wake rings
-                float crestFoam = smoothstep(0.75, 2.8, waveY) * smoothstep(0.02, 0.16, 1.0 - flatN.y);
-                float surfFoam = smoothstep(0.55, 0.04, depthM) * (0.45 + 0.55 * saturate(sin(depthM * 8.0 - _OceanSimTime * 3.5)));
+                // Angular crisp Low-Poly foam bands
+                float crestFoam = smoothstep(0.95, 2.4, waveY) * smoothstep(0.015, 0.11, 1.0 - flatN.y);
+                float surfFoam = smoothstep(0.55, 0.04, depthM) * step(0.45, saturate(sin(depthM * 7.5 - _OceanSimTime * 3.5)));
 
                 float wakeFoam = 0.0;
                 int wCnt = min(_Stage12WakeCount, 16);
@@ -179,11 +286,12 @@ Shader "Stage12/LowPolyOcean"
                     wakeFoam += ring;
                 }
 
-                float totalFoam = saturate(crestFoam * 0.85 + surfFoam * 0.65 + wakeFoam * 0.75);
-                float3 finalRgb = lerp(litWater, _FoamColor.rgb * (0.65 + 0.35 * ndotl), totalFoam);
+                float totalFoam = saturate(crestFoam * 0.85 + surfFoam * 0.68 + wakeFoam * 0.72 + disturbFoam * 0.92);
+                totalFoam = smoothstep(0.20, 0.62, totalFoam);
+                float3 finalRgb = lerp(litWater, _FoamColor.rgb * (0.70 + 0.30 * facetShade), totalFoam);
                 finalRgb = MixFog(finalRgb, input.fogCoord);
 
-                float alpha = lerp(0.86, 0.98, saturate(absorb * 0.85 + totalFoam));
+                float alpha = lerp(0.88, 0.99, saturate(absorb * 0.88 + totalFoam));
                 return half4(finalRgb, alpha);
             }
             ENDHLSL

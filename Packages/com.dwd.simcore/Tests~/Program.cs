@@ -214,6 +214,12 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[37] Stage 12 Headless 200-vessel mixed typhoon/bridge/flood throughput benchmark (<5ms/tick)");
             TestStage12ScaleBenchmark200Vessels();
+
+            Console.WriteLine("[38] Stage 12B Waterspout & Giant Sea Leviathan wave shaping, ship impacts & save parity");
+            TestStage12BWaterspoutAndSeaLeviathan();
+
+            Console.WriteLine("[39] Stage 12B CPU Fix32 vs shader float Stokes + Waterspout + Monster + Tsunami parity (<0.05m)");
+            TestStage12BWaveDisturbanceCpuGpuParity();
         }
 
         private static void TestFix32Math()
@@ -2503,6 +2509,150 @@ namespace Dwd.SimCore.Tests
             sw.Stop();
             double avgMs = sw.Elapsed.TotalMilliseconds / 100.0;
             Assert(avgMs < 5.0, $"37A 200-vessel mixed Typhoon/Amphib/Bridge throughput avg={avgMs:0.000}ms/tick (< 5.0ms, hash=0x{w.LastStateHash:X16})");
+        }
+
+        private static void TestStage12BWaterspoutAndSeaLeviathan()
+        {
+            var w = OceanScenarioFactory.CreateScenario(OceanScenarioId.WaterspoutAndLeviathan);
+            var ws0 = w.Terrain.Waterspout;
+            w.Terrain.SampleWaterSurfaceMm(ws0.Pos.X, ws0.Pos.Z, w.SimTimeSec, out _, out int eyeSurfMm, out _, out _);
+            w.Terrain.SampleWaterSurfaceMm(ws0.Pos.X + Fix32.FromMilli(13800), ws0.Pos.Z, w.SimTimeSec, out _, out int wallSurfMm, out _, out _);
+            Assert(eyeSurfMm < -2200 && wallSurfMm > 4000,
+                $"38A Waterspout reshapes ocean surface (eye={eyeSurfMm}mm, eyewall={wallSurfMm}mm)");
+
+            int maxMonsterAltMm = int.MinValue;
+            int maxTsunamiCrestMm = int.MinValue;
+            int maxDdRoll = 0;
+            bool sawTsunamiRing = false;
+
+            for (int t = 0; t < 110; t++)
+            {
+                w.Step();
+                if (w.Terrain.SeaMonster.AltitudeMm > maxMonsterAltMm)
+                    maxMonsterAltMm = w.Terrain.SeaMonster.AltitudeMm;
+                if (w.Terrain.SeaMonster.Ring0.Active != 0)
+                {
+                    sawTsunamiRing = true;
+                    FixVec2 samplePt = new FixVec2(w.Terrain.SeaMonster.Ring0.Center.X - w.Terrain.SeaMonster.Ring0.RadiusM, w.Terrain.SeaMonster.Ring0.Center.Z);
+                    if (samplePt.X > Fix32.FromInt(-92) && samplePt.X < Fix32.FromInt(-16))
+                    {
+                        w.Terrain.SampleWaterSurfaceMm(samplePt.X, samplePt.Z, w.SimTimeSec, out _, out int ringSurfMm, out _, out _);
+                        if (ringSurfMm > maxTsunamiCrestMm) maxTsunamiCrestMm = ringSurfMm;
+                    }
+                }
+                int r0 = Math.Abs(w.Units[0].RollDegTenths);
+                if (r0 > maxDdRoll) maxDdRoll = r0;
+            }
+
+            Assert(w.Units[1].MotionMode == OceanMotionMode.Capsized,
+                $"38B Fast 4t USV sucked into Waterspout eyewall and capsized (mode={w.Units[1].MotionMode})");
+            Assert(w.Units[0].MotionMode == OceanMotionMode.SeaBuoyancy && maxDdRoll >= 80,
+                $"38C Destroyer survived Waterspout + Tsunami swells with dramatic roll ({maxDdRoll / 10.0:0.0}deg)");
+            Assert(maxMonsterAltMm >= 14000 && sawTsunamiRing && maxTsunamiCrestMm >= 4000,
+                $"38D Leviathan breached (maxAlt={maxMonsterAltMm}mm) & slammed Tsunami Ring (crest={maxTsunamiCrestMm}mm)");
+
+            var wCopy = OceanScenarioFactory.CreateScenario(OceanScenarioId.WaterspoutAndLeviathan);
+            for (int t = 0; t < 110; t++) wCopy.Step();
+            Assert(w.LastStateHash == wCopy.LastStateHash, $"38E Waterspout+Leviathan 110-tick replay exact parity (0x{w.LastStateHash:X16})");
+
+            byte[] saved = w.SaveStateBytes();
+            var wReloaded = OceanWorld.LoadStateBytes(saved);
+            Assert(wReloaded.LastStateHash == w.LastStateHash, $"38F Save/Load immediate hash parity ({saved.Length}B)");
+            for (int t = 0; t < 60; t++) { w.Step(); wReloaded.Step(); }
+            Assert(w.LastStateHash == wReloaded.LastStateHash, $"38G Post-reload +60 ticks bit-exact parity (0x{wReloaded.LastStateHash:X16})");
+        }
+
+        private static void TestStage12BWaveDisturbanceCpuGpuParity()
+        {
+            var w = OceanScenarioFactory.CreateScenario(OceanScenarioId.WaterspoutAndLeviathan);
+            for (int t = 0; t < 55; t++) w.Step(); // Active Waterspout + SeaMonster + expanding Ring0!
+
+            var uniforms = new OceanWaveUniformData[4];
+            OceanWaveSpectrum.GetWaveUniforms(w.Terrain.CurrentSeaState, uniforms);
+            float ft = w.SimTimeSec.Raw / 65536f;
+
+            var ws = w.Terrain.Waterspout;
+            var sm = w.Terrain.SeaMonster;
+            float wsX = ws.Pos.X.Raw / 65536f, wsZ = ws.Pos.Z.Raw / 65536f, wsR = ws.CoreRadiusM.Raw / 65536f;
+            float wsWall = ws.WallHeightM.Raw / 65536f, wsEye = ws.EyeDepthM.Raw / 65536f, wsSpin = ws.SpinAngleRad.Raw / 65536f;
+            float mX = sm.Pos.X.Raw / 65536f, mZ = sm.Pos.Z.Raw / 65536f, mYaw = sm.Yaw.Raw / 65536f;
+            float mCy = (float)Math.Cos(mYaw), mSy = (float)Math.Sin(mYaw), mSf = sm.SurgeStrengthPermille / 1000f;
+
+            float maxDiffM = 0f;
+            for (int i = 0; i < 16; i++)
+            {
+                Fix32 px = Fix32.FromInt(-78 + (i % 4) * 18);
+                Fix32 pz = Fix32.FromInt(-28 + (i / 4) * 18);
+                OceanWaveSpectrum.SampleWave(px, pz, w.SimTimeSec, w.Terrain.CurrentSeaState, out Fix32 cpuWaveY, out _, out _, out _, out _);
+                Fix32 cpuDistY = w.Terrain.SampleDisturbanceHeightM(px, pz);
+                float cpuTotal = (cpuWaveY.Raw + cpuDistY.Raw) / 65536f;
+
+                float fx = px.Raw / 65536f, fz = pz.Raw / 65536f;
+                float gpuWaveY = 0f;
+                for (int k = 0; k < 4; k++)
+                {
+                    float dot = fx * (uniforms[k].DirX.Raw / 65536f) + fz * (uniforms[k].DirZ.Raw / 65536f);
+                    float ph = dot * (uniforms[k].WaveK.Raw / 65536f) - (uniforms[k].SpeedMps.Raw / 65536f) * ft + (uniforms[k].Phase0.Raw / 65536f);
+                    float s = (float)Math.Sin(ph);
+                    float sharpS = s + 0.32f * (2f * s * s - 1f);
+                    gpuWaveY += (uniforms[k].AmpM.Raw / 65536f) * sharpS;
+                }
+
+                float gpuDistY = 0f;
+                if (ws.Active != 0)
+                {
+                    float dx = fx - wsX, dz = fz - wsZ;
+                    float r = (float)Math.Sqrt(dx * dx + dz * dz);
+                    if (r < 46f)
+                    {
+                        float u = r / wsR;
+                        float eyeDip = -wsEye / (1f + u * u * 1.8f);
+                        float wr = u - 1.15f;
+                        float wallRing = wsWall / (1f + wr * wr * 3.2f);
+                        float theta = (float)Math.Atan2(dz, dx);
+                        float um = u - 1.5f;
+                        float spiral = (2.1f * (float)Math.Sin(r * 0.42f - 3f * theta - wsSpin)) / (1f + um * um * 0.65f);
+                        float fade = Math.Max(0f, Math.Min(1f, (46f - r) / 10f));
+                        gpuDistY += (eyeDip + wallRing + spiral) * fade;
+                    }
+                }
+                if (sm.Active != 0)
+                {
+                    float dx = fx - mX, dz = fz - mZ;
+                    if (dx * dx + dz * dz < 3844f)
+                    {
+                        float fwd = dx * mCy + dz * mSy;
+                        float side = -dx * mSy + dz * mCy;
+                        float bx = (fwd - 12f) / 11f, bz = side / 10f;
+                        float bow = 4.8f / (1f + (bx * bx + bz * bz) * 1.4f);
+                        float sx = (fwd + 14f) / 14f, sz = side / 11f;
+                        float stern = -3.8f / (1f + (sx * sx + sz * sz) * 1.3f);
+                        float armT = 5.5f + Math.Max(0f, 6f - fwd) * 0.45f;
+                        float ad = (Math.Abs(side) - armT) / 4.2f;
+                        float fwdFade = Math.Max(0f, Math.Min(1f, (fwd + 50f) / 18f)) * Math.Max(0f, Math.Min(1f, (10f - fwd) / 10f));
+                        float wake = (2.6f * fwdFade) / (1f + ad * ad * 2.2f);
+                        gpuDistY += (bow + stern + wake) * mSf;
+                    }
+                    gpuDistY += EvalFloatRing(sm.Ring0, fx, fz) + EvalFloatRing(sm.Ring1, fx, fz);
+                }
+                gpuDistY = Math.Max(-9.5f, Math.Min(11.5f, gpuDistY));
+
+                float diff = Math.Abs(cpuTotal - (gpuWaveY + gpuDistY));
+                if (diff > maxDiffM) maxDiffM = diff;
+            }
+            Assert(maxDiffM < 0.05f, $"39A 16-point CPU Fix32 vs Shader float ocean+vortex+monster+tsunami parity maxDiff={maxDiffM:0.0000}m (< 0.05m)");
+        }
+
+        private static float EvalFloatRing(in TsunamiRingState ring, float x, float z)
+        {
+            if (ring.Active == 0) return 0f;
+            float cx = ring.Center.X.Raw / 65536f, cz = ring.Center.Z.Raw / 65536f;
+            float rad = ring.RadiusM.Raw / 65536f, amp = ring.AmpM.Raw / 65536f, w = ring.WidthM.Raw / 65536f;
+            float dx = x - cx, dz = z - cz;
+            float r = (float)Math.Sqrt(dx * dx + dz * dz);
+            float u = (r - rad) / w;
+            float ub = u + 1.15f;
+            return amp * (1f / (1f + u * u * 2.2f) - 0.52f / (1f + ub * ub * 2.0f));
         }
     }
 }

@@ -45,7 +45,10 @@ namespace Dwd.SimCore
         WaveSlam = 5,
         NavalGunFire = 6,
         WaveLosBlocked = 7,
-        CapsizeAlert = 8
+        CapsizeAlert = 8,
+        WaterspoutSurge = 9,
+        MonsterBreach = 10,
+        MonsterSlamTsunami = 11
     }
 
     public struct OceanRenderEvent
@@ -347,6 +350,57 @@ namespace Dwd.SimCore
             Units[fighterId].LaunchRequested = 1;
         }
 
+        public void SpawnWaterspout(FixVec2 pos, FixVec2 vel)
+        {
+            Terrain.Waterspout = new WaterspoutState
+            {
+                Active = 1,
+                Pos = pos,
+                Vel = vel,
+                CoreRadiusM = Fix32.FromInt(12),
+                WallHeightM = Fix32.FromMilli(7200),
+                EyeDepthM = Fix32.FromMilli(5500),
+                SpinAngleRad = Fix32.Zero
+            };
+        }
+
+        public void ClearWaterspout() => Terrain.Waterspout.Active = 0;
+
+        public void SpawnSeaMonster(FixVec2 pos, Fix32 yaw, SeaMonsterPhase initPhase = SeaMonsterPhase.SurfaceSurge, int initTimer = 35)
+        {
+            Terrain.SeaMonster = new SeaMonsterState
+            {
+                Active = 1,
+                Phase = initPhase,
+                PhaseTimerTicks = initTimer,
+                Pos = pos,
+                Vel = new FixVec2(Fix32.Cos(yaw) * 11, Fix32.Sin(yaw) * 11),
+                Yaw = yaw,
+                AltitudeMm = 1400,
+                PitchDegTenths = 0,
+                SurgeStrengthPermille = 1000
+            };
+        }
+
+        public void ClearSeaMonster() => Terrain.SeaMonster.Active = 0;
+
+        public void TriggerMonsterBreach()
+        {
+            if (Terrain.SeaMonster.Active == 0)
+                SpawnSeaMonster(FixVec2.FromInts(-42, -10), Fix32.FromMilli(250));
+            Terrain.SeaMonster.Phase = SeaMonsterPhase.BreachLeap;
+            Terrain.SeaMonster.PhaseTimerTicks = 0;
+            Terrain.SeaMonster.SurgeStrengthPermille = 1000;
+            renderEvents.Add(new OceanRenderEvent
+            {
+                Tick = CurrentTick,
+                Type = OceanRenderEventType.MonsterBreach,
+                UnitId = -1,
+                FromPos = Terrain.SeaMonster.Pos,
+                AltitudeMm = 4000
+            });
+        }
+
         public void TriggerDamBreach()
         {
             if (Terrain.DamBreached != 0) return;
@@ -410,7 +464,7 @@ namespace Dwd.SimCore
             LastStateHash = ComputeStateHash();
         }
 
-        // Pass 1: Dam breach flood expansion & incremental valley grid refresh
+        // Pass 1: Dam breach flood expansion, waterspout & sea-monster disturbance updates
         private void StepWaveAndDamFloodPass()
         {
             if (DamBreachAtTick >= 0 && CurrentTick == DamBreachAtTick && Terrain.DamBreached == 0)
@@ -426,6 +480,151 @@ namespace Dwd.SimCore
                     Terrain.RebuildPassabilityIncremental(Fix32.FromInt(12), Fix32.FromInt(90), Fix32.FromInt(-54), Fix32.FromInt(24));
                 }
             }
+
+            StepDisturbancesPass();
+        }
+
+        private static void AdvanceTsunamiRing(ref TsunamiRingState ring)
+        {
+            if (ring.Active == 0) return;
+            ring.RadiusM += Fix32.FromMilli(800); // 16 m/s propagation speed
+            Fix32 atten = Fix32.Clamp(Fix32.One - ring.RadiusM / Fix32.FromInt(92), Fix32.Zero, Fix32.One);
+            ring.AmpM = Fix32.FromMilli(7500) * atten;
+            if (ring.RadiusM >= Fix32.FromInt(90) || ring.AmpM.Raw <= 100)
+                ring.Active = 0;
+        }
+
+        private void SpawnTsunamiRing(FixVec2 center, Fix32 startRadiusM, Fix32 ampM, Fix32 widthM)
+        {
+            var nr = new TsunamiRingState { Active = 1, Center = center, RadiusM = startRadiusM, AmpM = ampM, WidthM = widthM };
+            if (Terrain.SeaMonster.Ring0.Active == 0) Terrain.SeaMonster.Ring0 = nr;
+            else if (Terrain.SeaMonster.Ring1.Active == 0) Terrain.SeaMonster.Ring1 = nr;
+            else if (Terrain.SeaMonster.Ring0.RadiusM >= Terrain.SeaMonster.Ring1.RadiusM) Terrain.SeaMonster.Ring0 = nr;
+            else Terrain.SeaMonster.Ring1 = nr;
+        }
+
+        private void StepDisturbancesPass()
+        {
+            if (Terrain.Waterspout.Active != 0)
+            {
+                ref var ws = ref Terrain.Waterspout;
+                ws.Pos += ws.Vel * TickDt;
+                if (ws.Pos.X < Fix32.FromInt(-78)) { ws.Pos = new FixVec2(Fix32.FromInt(-78), ws.Pos.Z); ws.Vel = new FixVec2(-ws.Vel.X, ws.Vel.Z); }
+                else if (ws.Pos.X > Fix32.FromInt(-20)) { ws.Pos = new FixVec2(Fix32.FromInt(-20), ws.Pos.Z); ws.Vel = new FixVec2(-ws.Vel.X, ws.Vel.Z); }
+                if (ws.Pos.Z < Fix32.FromInt(-36)) { ws.Pos = new FixVec2(ws.Pos.X, Fix32.FromInt(-36)); ws.Vel = new FixVec2(ws.Vel.X, -ws.Vel.Z); }
+                else if (ws.Pos.Z > Fix32.FromInt(36)) { ws.Pos = new FixVec2(ws.Pos.X, Fix32.FromInt(36)); ws.Vel = new FixVec2(ws.Vel.X, -ws.Vel.Z); }
+                ws.SpinAngleRad += Fix32.FromMilli(160);
+                if (ws.SpinAngleRad > Fix32.TwoPi) ws.SpinAngleRad -= Fix32.TwoPi;
+            }
+
+            if (Terrain.SeaMonster.Active != 0)
+            {
+                ref var m = ref Terrain.SeaMonster;
+                AdvanceTsunamiRing(ref m.Ring0);
+                AdvanceTsunamiRing(ref m.Ring1);
+
+                m.PhaseTimerTicks++;
+                switch (m.Phase)
+                {
+                    case SeaMonsterPhase.SurfaceSurge:
+                    {
+                        m.Yaw = Fix32.NormalizeAngle(m.Yaw + Fix32.FromMilli(12));
+                        FixVec2 fwd = new FixVec2(Fix32.Cos(m.Yaw), Fix32.Sin(m.Yaw));
+                        m.Vel = fwd * 11;
+                        m.Pos += m.Vel * TickDt;
+                        ClampOpenSeaPatrol(ref m.Pos, ref m.Yaw);
+                        m.AltitudeMm = 1400 + (Fix32.Sin(SimTimeSec * 4) * 500).ToIntRound();
+                        m.PitchDegTenths = (Fix32.Sin(SimTimeSec * 4) * 60).ToIntRound();
+                        m.SurgeStrengthPermille = 1000;
+                        if (m.PhaseTimerTicks >= 48)
+                        {
+                            m.Phase = SeaMonsterPhase.BreachLeap;
+                            m.PhaseTimerTicks = 0;
+                            renderEvents.Add(new OceanRenderEvent
+                            {
+                                Tick = CurrentTick,
+                                Type = OceanRenderEventType.MonsterBreach,
+                                UnitId = -1,
+                                FromPos = m.Pos,
+                                AltitudeMm = 4000
+                            });
+                        }
+                        break;
+                    }
+                    case SeaMonsterPhase.BreachLeap:
+                    {
+                        FixVec2 fwd = new FixVec2(Fix32.Cos(m.Yaw), Fix32.Sin(m.Yaw));
+                        m.Vel = fwd * 14;
+                        m.Pos += m.Vel * TickDt;
+                        ClampOpenSeaPatrol(ref m.Pos, ref m.Yaw);
+                        // Parabolic breach trajectory over 28 ticks: 4 * t * (1 - t) * 19500mm peak
+                        int p = m.PhaseTimerTicks;
+                        int num = 4 * p * (28 - p);
+                        m.AltitudeMm = 1000 + (num * 18200) / (28 * 28);
+                        m.PitchDegTenths = ((14 - p) * 460) / 14;
+                        m.SurgeStrengthPermille = 950;
+                        if (p >= 28)
+                        {
+                            m.Phase = SeaMonsterPhase.SlamImpact;
+                            m.PhaseTimerTicks = 0;
+                            m.AltitudeMm = -2000;
+                            SpawnTsunamiRing(m.Pos, Fix32.FromInt(6), Fix32.FromMilli(7500), Fix32.FromMilli(7500));
+                            renderEvents.Add(new OceanRenderEvent
+                            {
+                                Tick = CurrentTick,
+                                Type = OceanRenderEventType.MonsterSlamTsunami,
+                                UnitId = -1,
+                                FromPos = m.Pos,
+                                AltitudeMm = 3000
+                            });
+                        }
+                        break;
+                    }
+                    case SeaMonsterPhase.SlamImpact:
+                    {
+                        m.Vel = FixVec2.Zero;
+                        m.AltitudeMm = -4200;
+                        m.PitchDegTenths = -280;
+                        m.SurgeStrengthPermille = 1000 - (m.PhaseTimerTicks * 25);
+                        if (m.PhaseTimerTicks >= 16)
+                        {
+                            m.Phase = SeaMonsterPhase.SubmergePatrol;
+                            m.PhaseTimerTicks = 0;
+                        }
+                        break;
+                    }
+                    default: // SubmergePatrol
+                    {
+                        m.Yaw = Fix32.NormalizeAngle(m.Yaw + Fix32.FromMilli(22));
+                        FixVec2 fwd = new FixVec2(Fix32.Cos(m.Yaw), Fix32.Sin(m.Yaw));
+                        m.Vel = fwd * 9;
+                        m.Pos += m.Vel * TickDt;
+                        ClampOpenSeaPatrol(ref m.Pos, ref m.Yaw);
+                        m.AltitudeMm = -2200;
+                        m.PitchDegTenths = 0;
+                        m.SurgeStrengthPermille = 550;
+                        if (m.PhaseTimerTicks >= 22)
+                        {
+                            m.Phase = SeaMonsterPhase.SurfaceSurge;
+                            m.PhaseTimerTicks = 0;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        private static void ClampOpenSeaPatrol(ref FixVec2 pos, ref Fix32 yaw)
+        {
+            bool turned = false;
+            Fix32 x = pos.X;
+            Fix32 z = pos.Z;
+            if (x < Fix32.FromInt(-74)) { x = Fix32.FromInt(-74); turned = true; }
+            else if (x > Fix32.FromInt(-18)) { x = Fix32.FromInt(-18); turned = true; }
+            if (z < Fix32.FromInt(-34)) { z = Fix32.FromInt(-34); turned = true; }
+            else if (z > Fix32.FromInt(34)) { z = Fix32.FromInt(34); turned = true; }
+            pos = new FixVec2(x, z);
+            if (turned) yaw = Fix32.Atan2(-z, Fix32.FromInt(-46) - x);
         }
 
         // Pass 2: 4-Point Hydrostatic Buoyancy (Heave / Pitch / Roll), Capsize & Ground-Effect Wave Slam
@@ -537,6 +736,35 @@ namespace Dwd.SimCore
                     u.PitchDegTenths += ((dampedPitch - u.PitchDegTenths) * 450) / 1000;
                     u.RollDegTenths += ((dampedRoll - u.RollDegTenths) * 450) / 1000;
 
+                    // Emergent Waterspout eyewall suction/swirl & Monster Tsunami shockwave on floating hulls
+                    int resistPermille = 100000 / (100 + spec.MassTons);
+                    if (Terrain.Waterspout.Active != 0)
+                    {
+                        FixVec2 off = u.Pos - Terrain.Waterspout.Pos;
+                        if (Fix32.Abs(off.X) < Fix32.FromInt(34) && Fix32.Abs(off.Z) < Fix32.FromInt(34))
+                        {
+                            Fix32 dSq = off.X * off.X + off.Z * off.Z;
+                            if (dSq > Fix32.One && dSq < Fix32.FromInt(1156))
+                            {
+                                Fix32 d = Fix32.Sqrt(dSq);
+                                Fix32 prox = Fix32.Clamp((Fix32.FromInt(34) - d) / Fix32.FromInt(24), Fix32.Zero, Fix32.One);
+                                int rollTorque = ((prox * 520).ToIntRound() * resistPermille) / 1000;
+                                u.RollDegTenths += (u.RollDegTenths >= 0 ? rollTorque : -rollTorque);
+                                FixVec2 rad = off / d;
+                                FixVec2 tan = new FixVec2(-rad.Z, rad.X);
+                                Fix32 swirlSpd = (prox * Fix32.FromInt(11) * resistPermille) / 1000;
+                                FixVec2 pushed = u.Pos + (tan * swirlSpd - rad * ((swirlSpd * 300) / 1000)) * TickDt;
+                                u.Pos = new FixVec2(Fix32.Clamp(pushed.X, Fix32.FromInt(-88), Fix32.FromInt(-12)),
+                                                    Fix32.Clamp(pushed.Z, Fix32.FromInt(-54), Fix32.FromInt(54)));
+                                if (rollTorque >= 45)
+                                    PushCausalLog(u.Id, "卷入海龙卷眼墙强涡流，船体剧烈横摇与偏移");
+                            }
+                        }
+                    }
+
+                    ApplyTsunamiRingImpulse(ref u, in Terrain.SeaMonster.Ring0, resistPermille);
+                    ApplyTsunamiRingImpulse(ref u, in Terrain.SeaMonster.Ring1, resistPermille);
+
                     int absRoll = Math.Abs(u.RollDegTenths);
                     if (absRoll > MaxRollObsTenths) MaxRollObsTenths = absRoll;
 
@@ -568,6 +796,25 @@ namespace Dwd.SimCore
                     u.RollDegTenths = 0;
                     u.MotionMode = waterDepthMm > 50 ? OceanMotionMode.AmphibiousSurf : OceanMotionMode.Grounded;
                 }
+            }
+        }
+
+        private void ApplyTsunamiRingImpulse(ref OceanUnit u, in TsunamiRingState ring, int resistPermille)
+        {
+            if (ring.Active == 0 || ring.AmpM.Raw <= Fix32.FromMilli(1500).Raw) return;
+            FixVec2 off = u.Pos - ring.Center;
+            if (Fix32.Abs(off.X) > Fix32.FromInt(95) || Fix32.Abs(off.Z) > Fix32.FromInt(95)) return;
+            Fix32 dSq = off.X * off.X + off.Z * off.Z;
+            if (dSq <= Fix32.One) return;
+            Fix32 d = Fix32.Sqrt(dSq);
+            if (Fix32.Abs(d - ring.RadiusM) < Fix32.FromInt(9))
+            {
+                FixVec2 rad = off / d;
+                Fix32 impulse = (ring.AmpM * Fix32.FromMilli(1200) * resistPermille) / 1000;
+                FixVec2 pushed = u.Pos + rad * (impulse * TickDt);
+                u.Pos = new FixVec2(Fix32.Clamp(pushed.X, Fix32.FromInt(-88), Fix32.FromInt(-12)),
+                                    Fix32.Clamp(pushed.Z, Fix32.FromInt(-54), Fix32.FromInt(54)));
+                PushCausalLog(u.Id, $"遭遇巨型海怪重砸海啸浪峰(+{ring.AmpM.Raw / 65536.0:0.0}m)推涌冲击");
             }
         }
 
@@ -1064,6 +1311,19 @@ namespace Dwd.SimCore
             h = Mix(h, (ulong)Terrain.CurrentSeaState);
             h = Mix(h, (ulong)Terrain.ValleyFloodLevelMm);
             h = Mix(h, Terrain.DamBreached);
+            h = Mix(h, Terrain.Waterspout.Active);
+            h = Mix(h, (ulong)Terrain.Waterspout.Pos.X.Raw);
+            h = Mix(h, (ulong)Terrain.Waterspout.Pos.Z.Raw);
+            h = Mix(h, (ulong)Terrain.Waterspout.SpinAngleRad.Raw);
+            h = Mix(h, Terrain.SeaMonster.Active);
+            h = Mix(h, (ulong)Terrain.SeaMonster.Phase);
+            h = Mix(h, (ulong)Terrain.SeaMonster.Pos.X.Raw);
+            h = Mix(h, (ulong)Terrain.SeaMonster.Pos.Z.Raw);
+            h = Mix(h, (ulong)Terrain.SeaMonster.AltitudeMm);
+            h = Mix(h, Terrain.SeaMonster.Ring0.Active);
+            h = Mix(h, (ulong)Terrain.SeaMonster.Ring0.RadiusM.Raw);
+            h = Mix(h, Terrain.SeaMonster.Ring1.Active);
+            h = Mix(h, (ulong)Terrain.SeaMonster.Ring1.RadiusM.Raw);
 
             for (int b = 0; b < Terrain.BridgeCount; b++)
             {
@@ -1099,6 +1359,28 @@ namespace Dwd.SimCore
             return h;
         }
 
+        private static void WriteTsunamiRing(BinaryWriter bw, in TsunamiRingState r)
+        {
+            bw.Write(r.Active);
+            bw.Write(r.Center.X.Raw);
+            bw.Write(r.Center.Z.Raw);
+            bw.Write(r.RadiusM.Raw);
+            bw.Write(r.AmpM.Raw);
+            bw.Write(r.WidthM.Raw);
+        }
+
+        private static TsunamiRingState ReadTsunamiRing(BinaryReader br)
+        {
+            return new TsunamiRingState
+            {
+                Active = br.ReadByte(),
+                Center = new FixVec2(Fix32.FromRaw(br.ReadInt32()), Fix32.FromRaw(br.ReadInt32())),
+                RadiusM = Fix32.FromRaw(br.ReadInt32()),
+                AmpM = Fix32.FromRaw(br.ReadInt32()),
+                WidthM = Fix32.FromRaw(br.ReadInt32())
+            };
+        }
+
         public byte[] SaveStateBytes()
         {
             using (var ms = new MemoryStream(4096))
@@ -1106,7 +1388,7 @@ namespace Dwd.SimCore
                 using (var ds = new DeflateStream(ms, CompressionLevel.Fastest, true))
                 using (var bw = new BinaryWriter(ds, Encoding.UTF8))
                 {
-                    bw.Write(0x4F434E31u);
+                    bw.Write(0x4F434E32u);
                     bw.Write(CurrentTick);
                     bw.Write(SimTimeSec.Raw);
                     bw.Write(DamBreachAtTick);
@@ -1118,6 +1400,30 @@ namespace Dwd.SimCore
                     bw.Write(Terrain.ValleyFloodLevelMm);
                     bw.Write(Terrain.ValleyFloodTargetMm);
                     bw.Write(Terrain.DamBreached);
+
+                    bw.Write(Terrain.Waterspout.Active);
+                    bw.Write(Terrain.Waterspout.Pos.X.Raw);
+                    bw.Write(Terrain.Waterspout.Pos.Z.Raw);
+                    bw.Write(Terrain.Waterspout.Vel.X.Raw);
+                    bw.Write(Terrain.Waterspout.Vel.Z.Raw);
+                    bw.Write(Terrain.Waterspout.CoreRadiusM.Raw);
+                    bw.Write(Terrain.Waterspout.WallHeightM.Raw);
+                    bw.Write(Terrain.Waterspout.EyeDepthM.Raw);
+                    bw.Write(Terrain.Waterspout.SpinAngleRad.Raw);
+
+                    bw.Write(Terrain.SeaMonster.Active);
+                    bw.Write((byte)Terrain.SeaMonster.Phase);
+                    bw.Write(Terrain.SeaMonster.PhaseTimerTicks);
+                    bw.Write(Terrain.SeaMonster.Pos.X.Raw);
+                    bw.Write(Terrain.SeaMonster.Pos.Z.Raw);
+                    bw.Write(Terrain.SeaMonster.Vel.X.Raw);
+                    bw.Write(Terrain.SeaMonster.Vel.Z.Raw);
+                    bw.Write(Terrain.SeaMonster.Yaw.Raw);
+                    bw.Write(Terrain.SeaMonster.AltitudeMm);
+                    bw.Write(Terrain.SeaMonster.PitchDegTenths);
+                    bw.Write(Terrain.SeaMonster.SurgeStrengthPermille);
+                    WriteTsunamiRing(bw, in Terrain.SeaMonster.Ring0);
+                    WriteTsunamiRing(bw, in Terrain.SeaMonster.Ring1);
                     for (int c = 0; c < CoastalTerrainField.GridW * CoastalTerrainField.GridH; c++)
                     {
                         bw.Write(Terrain.BedElevationMm[c]);
@@ -1191,7 +1497,7 @@ namespace Dwd.SimCore
             using (var br = new BinaryReader(ds, Encoding.UTF8))
             {
                 uint magic = br.ReadUInt32();
-                if (magic != 0x4F434E31u) throw new InvalidDataException("Invalid OceanWorld snapshot");
+                if (magic != 0x4F434E32u) throw new InvalidDataException("Invalid OceanWorld snapshot");
 
                 var tf = new CoastalTerrainField();
                 var w = new OceanWorld(tf);
@@ -1206,6 +1512,31 @@ namespace Dwd.SimCore
                 tf.ValleyFloodLevelMm = br.ReadInt32();
                 tf.ValleyFloodTargetMm = br.ReadInt32();
                 tf.DamBreached = br.ReadByte();
+
+                tf.Waterspout = new WaterspoutState
+                {
+                    Active = br.ReadByte(),
+                    Pos = new FixVec2(Fix32.FromRaw(br.ReadInt32()), Fix32.FromRaw(br.ReadInt32())),
+                    Vel = new FixVec2(Fix32.FromRaw(br.ReadInt32()), Fix32.FromRaw(br.ReadInt32())),
+                    CoreRadiusM = Fix32.FromRaw(br.ReadInt32()),
+                    WallHeightM = Fix32.FromRaw(br.ReadInt32()),
+                    EyeDepthM = Fix32.FromRaw(br.ReadInt32()),
+                    SpinAngleRad = Fix32.FromRaw(br.ReadInt32())
+                };
+                tf.SeaMonster = new SeaMonsterState
+                {
+                    Active = br.ReadByte(),
+                    Phase = (SeaMonsterPhase)br.ReadByte(),
+                    PhaseTimerTicks = br.ReadInt32(),
+                    Pos = new FixVec2(Fix32.FromRaw(br.ReadInt32()), Fix32.FromRaw(br.ReadInt32())),
+                    Vel = new FixVec2(Fix32.FromRaw(br.ReadInt32()), Fix32.FromRaw(br.ReadInt32())),
+                    Yaw = Fix32.FromRaw(br.ReadInt32()),
+                    AltitudeMm = br.ReadInt32(),
+                    PitchDegTenths = br.ReadInt32(),
+                    SurgeStrengthPermille = br.ReadInt32(),
+                    Ring0 = ReadTsunamiRing(br),
+                    Ring1 = ReadTsunamiRing(br)
+                };
                 for (int c = 0; c < CoastalTerrainField.GridW * CoastalTerrainField.GridH; c++)
                 {
                     tf.BedElevationMm[c] = br.ReadInt32();

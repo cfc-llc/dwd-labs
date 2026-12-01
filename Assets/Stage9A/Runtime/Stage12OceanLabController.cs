@@ -21,7 +21,7 @@ using Debug = UnityEngine.Debug;
 public class Stage12OceanLabController : MonoBehaviour
 {
     public const float WorldOffsetX = -160f;
-    public const float WorldOffsetY = 6f;
+    public const float WorldOffsetY = 22f;
     public const float WorldOffsetZ = 180f;
 
     public Stage9ARtsBootstrap bootstrap;
@@ -40,6 +40,7 @@ public class Stage12OceanLabController : MonoBehaviour
     Material terrainMat;
     Material oceanMat;
     Material matBlue, matRed, matTruck, matOlive, matDark, matDeck, matConcrete;
+    Material matVortexFunnel, matVortexSpray, matMonsterScale, matMonsterBelly, matMonsterEye;
     Material fxTracerMat, fxSplashMat, fxWarnMat;
 
     readonly OceanWaveUniformData[] waveUniforms = new OceanWaveUniformData[4];
@@ -49,7 +50,15 @@ public class Stage12OceanLabController : MonoBehaviour
     readonly List<Transform> unitTransforms = new List<Transform>();
     readonly List<Transform> bridgeRootTransforms = new List<Transform>();
     Transform damCenterWallTr;
+    Transform waterspoutRootTr;
+    Transform waterspoutSpinTr;
+    Transform seaMonsterRootTr;
+    readonly List<Transform> monsterSegs = new List<Transform>();
+    Vector3[] oceanBaseVerts;
+    int oceanMeshNx = 42;
+    int oceanMeshNz = 28;
     byte lastBuiltDamBreached = 255;
+    bool sandboxFarView;
 
     struct ActiveFx
     {
@@ -87,7 +96,7 @@ public class Stage12OceanLabController : MonoBehaviour
         float sh = Screen.height / s;
         if (p.y <= 48f) return true;
         if (p.x >= sw - InspectorWidthLogical - 14f && p.y <= 52f + Mathf.Min(sh - 92f, 470f)) return true;
-        if (CurrentScenario == OceanScenarioId.FreeOceanSandbox && p.x <= 340f && p.y <= 340f) return true;
+        if (CurrentScenario == OceanScenarioId.FreeOceanSandbox && p.x <= 340f && p.y <= 450f) return true;
         if (p.y >= sh - 34f) return true;
         return false;
     }
@@ -183,9 +192,12 @@ public class Stage12OceanLabController : MonoBehaviour
             case OceanScenarioId.CarrierDynamicDeckOps:
                 look = new Vector3(WorldOffsetX - 10f, WorldOffsetY + 7f, WorldOffsetZ + 0f);
                 dist = 94f; yaw = 20f; break;
+            case OceanScenarioId.WaterspoutAndLeviathan:
+                look = new Vector3(WorldOffsetX - 44f, WorldOffsetY + 8f, WorldOffsetZ + 2f);
+                dist = 128f; yaw = 20f; break;
             default:
-                look = new Vector3(WorldOffsetX - 8f, WorldOffsetY + 3f, WorldOffsetZ + 0f);
-                dist = 104f; yaw = 20f; break;
+                look = new Vector3(WorldOffsetX - 16f, WorldOffsetY + 4f, WorldOffsetZ + 0f);
+                dist = sandboxFarView ? 168f : 112f; yaw = 20f; break;
         }
         bootstrap.cameraController.FocusPoint(look, dist, yaw);
     }
@@ -206,7 +218,8 @@ public class Stage12OceanLabController : MonoBehaviour
             if (kb.digit3Key.wasPressedThisFrame) { LoadScenario(OceanScenarioId.LayeredBridgeAndCollapse); return; }
             if (kb.digit4Key.wasPressedThisFrame) { LoadScenario(OceanScenarioId.DamBreachDynamicFlood); return; }
             if (kb.digit5Key.wasPressedThisFrame) { LoadScenario(OceanScenarioId.CarrierDynamicDeckOps); return; }
-            if (kb.digit6Key.wasPressedThisFrame) { LoadScenario(OceanScenarioId.FreeOceanSandbox); return; }
+            if (kb.digit6Key.wasPressedThisFrame) { LoadScenario(OceanScenarioId.WaterspoutAndLeviathan); return; }
+            if (kb.digit7Key.wasPressedThisFrame) { LoadScenario(OceanScenarioId.FreeOceanSandbox); return; }
         }
 
         if (!isPaused)
@@ -262,6 +275,11 @@ public class Stage12OceanLabController : MonoBehaviour
         matDark = new Material(lit) { color = new Color(0.16f, 0.18f, 0.22f, 1f) };
         matDeck = new Material(lit) { color = new Color(0.24f, 0.27f, 0.31f, 1f) };
         matConcrete = new Material(lit) { color = new Color(0.58f, 0.56f, 0.52f, 1f) };
+        matVortexFunnel = new Material(lit) { color = new Color(0.26f, 0.36f, 0.46f, 1f) };
+        matVortexSpray = new Material(lit) { color = new Color(0.84f, 0.94f, 1.00f, 1f) };
+        matMonsterScale = new Material(lit) { color = new Color(0.08f, 0.24f, 0.26f, 1f) };
+        matMonsterBelly = new Material(lit) { color = new Color(0.20f, 0.42f, 0.40f, 1f) };
+        matMonsterEye = new Material(unlit) { color = new Color(0.22f, 0.96f, 1.00f, 1f) };
 
         fxTracerMat = new Material(unlit) { color = new Color(1.0f, 0.72f, 0.24f, 0.95f) };
         fxSplashMat = new Material(unlit) { color = new Color(0.86f, 0.95f, 1.0f, 0.42f), renderQueue = 3150 };
@@ -277,7 +295,12 @@ public class Stage12OceanLabController : MonoBehaviour
         activeFx.Clear();
         unitTransforms.Clear();
         bridgeRootTransforms.Clear();
+        monsterSegs.Clear();
+        waterspoutRootTr = null;
+        waterspoutSpinTr = null;
+        seaMonsterRootTr = null;
         damCenterWallTr = null;
+        oceanBaseVerts = null;
         if (terrainMesh != null) { Destroy(terrainMesh); terrainMesh = null; }
         if (oceanMesh != null) { Destroy(oceanMesh); oceanMesh = null; }
         if (labRoot != null) { Destroy(labRoot); labRoot = null; }
@@ -294,6 +317,8 @@ public class Stage12OceanLabController : MonoBehaviour
         BuildCoastalTerrainMesh();
         BuildOceanMesh();
         BuildDynamicBridgesAndDam();
+        BuildWaterspoutVisual();
+        BuildSeaMonsterVisual();
 
         while (unitTransforms.Count < World.UnitCount)
             unitTransforms.Add(SpawnUnitVisual(unitTransforms.Count));
@@ -369,6 +394,41 @@ public class Stage12OceanLabController : MonoBehaviour
             }
         }
 
+        // Extend eastern beach plain seamlessly north & south for open-sea horizon views
+        bool extendCoast = CurrentScenario != OceanScenarioId.DamBreachDynamicFlood && CurrentScenario != OceanScenarioId.LayeredBridgeAndCollapse;
+        if (extendCoast)
+        {
+            Color sandCol = new Color(0.76f, 0.62f, 0.42f, 1f);
+            Color bedCol = new Color(0.32f, 0.26f, 0.19f, 1f);
+            (float zStart, float zEnd)[] strips = { (-188f, -64f), (64f, 188f) };
+            for (int st = 0; st < strips.Length; st++)
+            {
+                for (int cx = 42; cx < gw; cx++)
+                {
+                    float x0 = -96f + cx * 2f;
+                    int idx = (gh / 2) * gw + cx;
+                    float yL = tf.BedElevationMm[idx] / 1000f;
+                    float yR = tf.BedElevationMm[Mathf.Min(gw - 1, cx + 1) + (gh / 2) * gw] / 1000f;
+                    Color cc = (CoastalCellKind)tf.CellKinds[idx] == CoastalCellKind.SeaBed ? bedCol : sandCol;
+                    Vector3 p00 = new Vector3(WorldOffsetX + x0, WorldOffsetY + yL, WorldOffsetZ + strips[st].zStart);
+                    Vector3 p10 = new Vector3(WorldOffsetX + x0 + 2f, WorldOffsetY + yR, WorldOffsetZ + strips[st].zStart);
+                    Vector3 p01 = new Vector3(WorldOffsetX + x0, WorldOffsetY + yL, WorldOffsetZ + strips[st].zEnd);
+                    Vector3 p11 = new Vector3(WorldOffsetX + x0 + 2f, WorldOffsetY + yR, WorldOffsetZ + strips[st].zEnd);
+                    int bi = verts.Count;
+                    Vector3 n1 = Vector3.Cross(p01 - p00, p11 - p00).normalized;
+                    verts.Add(p00); verts.Add(p01); verts.Add(p11);
+                    norms.Add(n1); norms.Add(n1); norms.Add(n1);
+                    cols.Add(cc); cols.Add(cc); cols.Add(cc);
+                    tris.Add(bi); tris.Add(bi + 1); tris.Add(bi + 2);
+                    Vector3 n2 = Vector3.Cross(p11 - p00, p10 - p00).normalized;
+                    verts.Add(p00); verts.Add(p11); verts.Add(p10);
+                    norms.Add(n2); norms.Add(n2); norms.Add(n2);
+                    cols.Add(cc); cols.Add(cc); cols.Add(cc);
+                    tris.Add(bi + 3); tris.Add(bi + 4); tris.Add(bi + 5);
+                }
+            }
+        }
+
         terrainMesh = new Mesh { name = "Stage12_CoastalTerrain", indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
         terrainMesh.SetVertices(verts);
         terrainMesh.SetNormals(norms);
@@ -381,52 +441,108 @@ public class Stage12OceanLabController : MonoBehaviour
         go.AddComponent<MeshRenderer>().sharedMaterial = terrainMat;
     }
 
+    static float HashSigned(int a, int b, int salt)
+    {
+        uint h = (uint)(a * 374761393 + b * 668265263 + salt * 1442695041);
+        h = (h ^ (h >> 13)) * 1274126177u;
+        return ((h & 0xFFFFu) / 32767.5f) - 1f;
+    }
+
+    Vector2 SampleBedAndZoneAtLocalXZ(CoastalTerrainField tf, float lx, float lz)
+    {
+        bool extendApron = CurrentScenario != OceanScenarioId.DamBreachDynamicFlood && CurrentScenario != OceanScenarioId.LayeredBridgeAndCollapse;
+        if (extendApron && (lx < -96f || lz < -64f || lz > 64f))
+        {
+            int cxClamp = Mathf.Clamp(Mathf.FloorToInt((lx + 96f) * 0.5f), 0, CoastalTerrainField.GridW - 1);
+            int gMid = (CoastalTerrainField.GridH / 2) * CoastalTerrainField.GridW + cxClamp;
+            return new Vector2(tf.BedElevationMm[gMid] / 1000f, 0f);
+        }
+        int cx = Mathf.Clamp(Mathf.FloorToInt((lx + 96f) * 0.5f), 0, CoastalTerrainField.GridW - 1);
+        int cz = Mathf.Clamp(Mathf.FloorToInt((lz + 64f) * 0.5f), 0, CoastalTerrainField.GridH - 1);
+        int gIdx = cz * CoastalTerrainField.GridW + cx;
+        return new Vector2(tf.BedElevationMm[gIdx] / 1000f, tf.FloodZones[gIdx]);
+    }
+
     void BuildOceanMesh()
     {
-        const int nx = 144;
-        const int nz = 96;
-        int vCount = (nx + 1) * (nz + 1);
-        var verts = new Vector3[vCount];
-        var uvs = new Vector2[vCount];
-        var tris = new int[nx * nz * 6];
+        bool isDamMap = CurrentScenario == OceanScenarioId.DamBreachDynamicFlood;
+        bool extendApron = !isDamMap && CurrentScenario != OceanScenarioId.LayeredBridgeAndCollapse;
 
+        float minX = extendApron ? -240f : -96f;
+        float maxX = 96f;
+        float minZ = extendApron ? -188f : -64f;
+        float maxZ = extendApron ? 188f : 64f;
+
+        oceanMeshNx = isDamMap ? 64 : (extendApron ? 68 : 42);
+        oceanMeshNz = isDamMap ? 42 : (extendApron ? 76 : 28);
+        int nx = oceanMeshNx;
+        int nz = oceanMeshNz;
+
+        float cellX = (maxX - minX) / nx;
+        float cellZ = (maxZ - minZ) / nz;
+        var gridPos = new Vector2[(nx + 1) * (nz + 1)];
         var tf = World.Terrain;
+
         for (int iz = 0; iz <= nz; iz++)
         {
-            float lz = -64f + (128f * iz) / nz;
+            float baseZ = minZ + cellZ * iz;
             for (int ix = 0; ix <= nx; ix++)
             {
-                float lx = -96f + (192f * ix) / nx;
-                int vIdx = iz * (nx + 1) + ix;
-                verts[vIdx] = new Vector3(lx, 0f, lz);
-
-                int cx = Mathf.Clamp(Mathf.FloorToInt((lx + 96f) * 0.5f), 0, CoastalTerrainField.GridW - 1);
-                int cz = Mathf.Clamp(Mathf.FloorToInt((lz + 64f) * 0.5f), 0, CoastalTerrainField.GridH - 1);
-                int gIdx = cz * CoastalTerrainField.GridW + cx;
-                uvs[vIdx] = new Vector2(tf.BedElevationMm[gIdx] / 1000f, tf.FloodZones[gIdx]);
+                float baseX = minX + cellX * ix;
+                bool keepExact = ix == 0 || ix == nx || iz == 0 || iz == nz ||
+                    (isDamMap && baseX >= -28f && baseX <= 76f && Mathf.Abs(baseZ) <= 26f);
+                float jx = keepExact ? 0f : HashSigned(ix, iz, 17) * cellX * 0.34f;
+                float jz = keepExact ? 0f : HashSigned(ix, iz, 53) * cellZ * 0.34f;
+                gridPos[iz * (nx + 1) + ix] = new Vector2(baseX + jx, baseZ + jz);
             }
         }
 
-        int ti = 0;
+        int triCount = nx * nz * 2;
+        int vCount = triCount * 3;
+        oceanBaseVerts = new Vector3[vCount];
+        var uvs0 = new Vector2[vCount];
+        var uvs1 = new Vector2[vCount];
+        var tris = new int[vCount];
+
+        int vi = 0;
         for (int iz = 0; iz < nz; iz++)
         {
             for (int ix = 0; ix < nx; ix++)
             {
-                int a = iz * (nx + 1) + ix;
-                int b = a + 1;
-                int c = a + (nx + 1);
-                int d = c + 1;
-                tris[ti++] = a; tris[ti++] = c; tris[ti++] = d;
-                tris[ti++] = a; tris[ti++] = d; tris[ti++] = b;
+                Vector2 pA = gridPos[iz * (nx + 1) + ix];
+                Vector2 pB = gridPos[iz * (nx + 1) + ix + 1];
+                Vector2 pC = gridPos[(iz + 1) * (nx + 1) + ix];
+                Vector2 pD = gridPos[(iz + 1) * (nx + 1) + ix + 1];
+
+                bool flipDiag = ((ix + iz) & 1) == 0 ? HashSigned(ix, iz, 91) > -0.25f : HashSigned(ix, iz, 91) > 0.25f;
+                Vector2[] triPts = flipDiag
+                    ? new[] { pA, pC, pD, pA, pD, pB }
+                    : new[] { pA, pC, pB, pB, pC, pD };
+
+                for (int t = 0; t < 2; t++)
+                {
+                    float tint = HashSigned(ix * 2 + t, iz, 131) * 0.085f;
+                    Vector2 jv = new Vector2(tint, t);
+                    for (int k = 0; k < 3; k++)
+                    {
+                        Vector2 p = triPts[t * 3 + k];
+                        oceanBaseVerts[vi] = new Vector3(p.x, 0f, p.y);
+                        uvs0[vi] = SampleBedAndZoneAtLocalXZ(tf, p.x, p.y);
+                        uvs1[vi] = jv;
+                        tris[vi] = vi;
+                        vi++;
+                    }
+                }
             }
         }
 
-        oceanMesh = new Mesh { name = "Stage12_LowPolyOceanMesh" };
-        oceanMesh.vertices = verts;
-        oceanMesh.uv = uvs;
+        oceanMesh = new Mesh { name = "Stage12_LowPolyOceanMesh", indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
+        oceanMesh.vertices = oceanBaseVerts;
+        oceanMesh.uv = uvs0;
+        oceanMesh.uv2 = uvs1;
         oceanMesh.triangles = tris;
         oceanMesh.RecalculateNormals();
-        oceanMesh.bounds = new Bounds(Vector3.zero, new Vector3(220f, 30f, 160f));
+        oceanMesh.bounds = new Bounds(new Vector3(-72f, 0f, 0f), new Vector3(380f, 65f, 410f));
 
         oceanGo = new GameObject("LowPolyOceanSurface");
         oceanGo.transform.SetParent(labRoot.transform, false);
@@ -438,26 +554,196 @@ public class Stage12OceanLabController : MonoBehaviour
 
     void RefreshOceanMeshBedUv()
     {
-        if (oceanMesh == null) return;
-        const int nx = 144;
-        const int nz = 96;
-        Vector2[] uvs = oceanMesh.uv;
+        if (oceanMesh == null || oceanBaseVerts == null) return;
+        Vector2[] uvs0 = new Vector2[oceanBaseVerts.Length];
         var tf = World.Terrain;
-        for (int iz = 0; iz <= nz; iz++)
+        for (int i = 0; i < oceanBaseVerts.Length; i++)
+            uvs0[i] = SampleBedAndZoneAtLocalXZ(tf, oceanBaseVerts[i].x, oceanBaseVerts[i].z);
+        oceanMesh.uv = uvs0;
+        lastBuiltDamBreached = tf.DamBreached;
+    }
+
+    static void AddOutwardTri(List<Vector3> verts, List<Vector3> norms, List<int> tris, Vector3 a, Vector3 b, Vector3 c, Vector3 outwardHint)
+    {
+        Vector3 n = Vector3.Cross(b - a, c - a);
+        if (Vector3.Dot(n, outwardHint) < 0f)
         {
-            float lz = -64f + (128f * iz) / nz;
-            for (int ix = 0; ix <= nx; ix++)
+            Vector3 tmp = b; b = c; c = tmp;
+            n = -n;
+        }
+        n.Normalize();
+        int bi = verts.Count;
+        verts.Add(a); verts.Add(b); verts.Add(c);
+        norms.Add(n); norms.Add(n); norms.Add(n);
+        tris.Add(bi); tris.Add(bi + 1); tris.Add(bi + 2);
+    }
+
+    GameObject MakeFacetedWedge(string nm, Transform p, Vector3 lp, float lenX, float hgtY, float widZ, float tipScale, Material m)
+    {
+        var verts = new List<Vector3>(48);
+        var norms = new List<Vector3>(48);
+        var tris = new List<int>(48);
+
+        float hx = lenX * 0.5f;
+        float rHy = hgtY * 0.5f, rHz = widZ * 0.5f;
+        float fHy = rHy * tipScale, fHz = rHz * tipScale;
+
+        Vector3[] rear = {
+            new Vector3(-hx, rHy, 0f), new Vector3(-hx, 0f, rHz),
+            new Vector3(-hx, -rHy, 0f), new Vector3(-hx, 0f, -rHz)
+        };
+        Vector3[] front = {
+            new Vector3(hx, fHy, 0f), new Vector3(hx, 0f, fHz),
+            new Vector3(hx, -fHy, 0f), new Vector3(hx, 0f, -fHz)
+        };
+
+        for (int i = 0; i < 4; i++)
+        {
+            int j = (i + 1) & 3;
+            Vector3 midOut = (rear[i] + rear[j] + front[i] + front[j]) * 0.25f;
+            midOut.x = 0f;
+            AddOutwardTri(verts, norms, tris, rear[i], rear[j], front[j], midOut);
+            AddOutwardTri(verts, norms, tris, rear[i], front[j], front[i], midOut);
+        }
+        AddOutwardTri(verts, norms, tris, rear[0], rear[1], rear[2], Vector3.left);
+        AddOutwardTri(verts, norms, tris, rear[0], rear[2], rear[3], Vector3.left);
+        AddOutwardTri(verts, norms, tris, front[0], front[1], front[2], Vector3.right);
+        AddOutwardTri(verts, norms, tris, front[0], front[2], front[3], Vector3.right);
+
+        var mesh = new Mesh { name = $"Stage12_{nm}" };
+        mesh.SetVertices(verts);
+        mesh.SetNormals(norms);
+        mesh.SetTriangles(tris, 0);
+
+        var go = new GameObject(nm);
+        go.transform.SetParent(p, false);
+        go.transform.localPosition = lp;
+        go.AddComponent<MeshFilter>().sharedMesh = mesh;
+        go.AddComponent<MeshRenderer>().sharedMaterial = m;
+        return go;
+    }
+
+    void BuildWaterspoutVisual()
+    {
+        var root = new GameObject("Stage12_Waterspout").transform;
+        root.SetParent(labRoot.transform, false);
+        var spin = new GameObject("SpinFunnel").transform;
+        spin.SetParent(root, false);
+
+        const int tiers = 10;
+        const int sides = 10;
+        var verts = new List<Vector3>(tiers * sides * 6);
+        var norms = new List<Vector3>(tiers * sides * 6);
+        var tris = new List<int>(tiers * sides * 6);
+
+        float[] radii = { 11.5f, 7.2f, 4.8f, 3.8f, 4.2f, 5.6f, 7.8f, 11.5f, 16.5f, 23.0f, 30.0f };
+        float[] heights = { -4.0f, 0.5f, 4.5f, 9.0f, 14.0f, 19.5f, 25.0f, 29.5f, 33.5f, 37.0f, 39.5f };
+
+        for (int r = 0; r < tiers; r++)
+        {
+            float y0 = heights[r], y1 = heights[r + 1];
+            float rad0 = radii[r], rad1 = radii[r + 1];
+            float twist0 = r * 0.25f, twist1 = (r + 1) * 0.25f;
+            float wob0x = Mathf.Sin(r * 0.85f) * 1.3f, wob1x = Mathf.Sin((r + 1) * 0.85f) * 1.3f;
+
+            for (int s = 0; s < sides; s++)
             {
-                float lx = -96f + (192f * ix) / nx;
-                int vIdx = iz * (nx + 1) + ix;
-                int cx = Mathf.Clamp(Mathf.FloorToInt((lx + 96f) * 0.5f), 0, CoastalTerrainField.GridW - 1);
-                int cz = Mathf.Clamp(Mathf.FloorToInt((lz + 64f) * 0.5f), 0, CoastalTerrainField.GridH - 1);
-                int gIdx = cz * CoastalTerrainField.GridW + cx;
-                uvs[vIdx] = new Vector2(tf.BedElevationMm[gIdx] / 1000f, tf.FloodZones[gIdx]);
+                float a0 = (s * Mathf.PI * 2f) / sides;
+                float a1 = ((s + 1) * Mathf.PI * 2f) / sides;
+                Vector3 p00 = new Vector3(wob0x + Mathf.Cos(a0 + twist0) * rad0, y0, Mathf.Sin(a0 + twist0) * rad0);
+                Vector3 p10 = new Vector3(wob0x + Mathf.Cos(a1 + twist0) * rad0, y0, Mathf.Sin(a1 + twist0) * rad0);
+                Vector3 p01 = new Vector3(wob1x + Mathf.Cos(a0 + twist1) * rad1, y1, Mathf.Sin(a0 + twist1) * rad1);
+                Vector3 p11 = new Vector3(wob1x + Mathf.Cos(a1 + twist1) * rad1, y1, Mathf.Sin(a1 + twist1) * rad1);
+
+                float midA = (a0 + a1) * 0.5f + (twist0 + twist1) * 0.5f;
+                Vector3 outDir = new Vector3(Mathf.Cos(midA), 0f, Mathf.Sin(midA));
+                AddOutwardTri(verts, norms, tris, p00, p01, p11, outDir);
+                AddOutwardTri(verts, norms, tris, p00, p11, p10, outDir);
             }
         }
-        oceanMesh.uv = uvs;
-        lastBuiltDamBreached = tf.DamBreached;
+
+        var funnelMesh = new Mesh { name = "Waterspout_LowPolyFunnel" };
+        funnelMesh.SetVertices(verts);
+        funnelMesh.SetNormals(norms);
+        funnelMesh.SetTriangles(tris, 0);
+
+        var colGo = new GameObject("FunnelColumn");
+        colGo.transform.SetParent(spin, false);
+        colGo.AddComponent<MeshFilter>().sharedMesh = funnelMesh;
+        colGo.AddComponent<MeshRenderer>().sharedMaterial = matVortexFunnel;
+
+        // Layered angular storm-cloud cluster at funnel top + crisp helical wind ribbons
+        for (int c = 0; c < 4; c++)
+        {
+            float ca = c * 1.57f;
+            var cld = MakeFacetedWedge($"StormCloud_{c}", spin,
+                new Vector3(Mathf.Cos(ca) * 7.5f, 38.0f + (c % 2) * 2.0f, Mathf.Sin(ca) * 7.5f),
+                24f, 5.2f, 20f, 0.55f, matDark);
+            cld.transform.localRotation = Quaternion.Euler(0f, c * 42f, 0f);
+        }
+        for (int k = 0; k < 10; k++)
+        {
+            float ang = (k * Mathf.PI * 2f) / 10f;
+            float yLvl = 1.5f + (k % 5) * 6.2f;
+            float rad = Mathf.Lerp(11.5f, 5.4f, Mathf.Clamp01(yLvl / 14f)) + (yLvl > 16f ? (yLvl - 16f) * 0.55f : 0f);
+            var w = MakeFacetedWedge($"SprayWedge_{k}", spin,
+                new Vector3(Mathf.Cos(ang) * rad, yLvl, Mathf.Sin(ang) * rad),
+                6.2f, 1.8f, 2.4f, 0.25f, matVortexSpray);
+            w.transform.localRotation = Quaternion.Euler(14f, -ang * Mathf.Rad2Deg + 90f, 22f);
+        }
+
+        waterspoutRootTr = root;
+        waterspoutSpinTr = spin;
+        root.gameObject.SetActive(World.Terrain.Waterspout.Active != 0);
+    }
+
+    void BuildSeaMonsterVisual()
+    {
+        var root = new GameObject("Stage12_SeaMonster").transform;
+        root.SetParent(labRoot.transform, false);
+        monsterSegs.Clear();
+
+        // Segment 0: Sharp faceted angular Leviathan head + jagged lower jaw + glowing cyan eyes
+        var head = new GameObject("MonsterSeg_0_Head").transform;
+        head.SetParent(root, false);
+        MakeFacetedWedge("Skull", head, new Vector3(1.5f, 1.0f, 0f), 11.5f, 4.4f, 6.2f, 0.35f, matMonsterScale);
+        MakeFacetedWedge("Snout", head, new Vector3(8.5f, 0.6f, 0f), 6.2f, 2.5f, 3.2f, 0.12f, matMonsterScale);
+        MakeFacetedWedge("LowerJaw", head, new Vector3(4.5f, -1.6f, 0f), 8.2f, 1.6f, 4.0f, 0.22f, matMonsterBelly);
+        MakeFacetedWedge("CrestHorn", head, new Vector3(-2.5f, 3.2f, 0f), 6.8f, 2.4f, 1.6f, 0.10f, matMonsterBelly).transform.localRotation = Quaternion.Euler(0f, 0f, 18f);
+        MakePrim("EyeL", PrimitiveType.Cube, head, new Vector3(3.4f, 1.5f, 2.5f), new Vector3(1.8f, 0.65f, 0.45f), matMonsterEye);
+        MakePrim("EyeR", PrimitiveType.Cube, head, new Vector3(3.4f, 1.5f, -2.5f), new Vector3(1.8f, 0.65f, 0.45f), matMonsterEye);
+        monsterSegs.Add(head);
+
+        float[] segWid = { 6.6f, 6.0f, 5.0f, 3.9f, 2.8f, 1.8f };
+        float[] segHgt = { 5.2f, 4.8f, 4.1f, 3.2f, 2.4f, 1.5f };
+        for (int s = 0; s < 6; s++)
+        {
+            var seg = new GameObject($"MonsterSeg_{s + 1}").transform;
+            seg.SetParent(root, false);
+            MakeFacetedWedge("Torso", seg, Vector3.zero, 7.6f, segHgt[s], segWid[s], 0.72f, matMonsterScale);
+            var spine = MakeFacetedWedge("DorsalBlade", seg, new Vector3(-0.6f, segHgt[s] * 0.68f, 0f),
+                4.2f, 3.8f - s * 0.35f, 0.9f, 0.12f, matMonsterBelly);
+            spine.transform.localRotation = Quaternion.Euler(0f, 0f, 32f);
+
+            if (s == 0)
+            {
+                var finL = MakeFacetedWedge("PecFinL", seg, new Vector3(-1f, -0.8f, 5.6f), 5.2f, 0.9f, 8.2f, 0.25f, matMonsterBelly);
+                finL.transform.localRotation = Quaternion.Euler(0f, -28f, -14f);
+                var finR = MakeFacetedWedge("PecFinR", seg, new Vector3(-1f, -0.8f, -5.6f), 5.2f, 0.9f, 8.2f, 0.25f, matMonsterBelly);
+                finR.transform.localRotation = Quaternion.Euler(0f, 28f, -14f);
+            }
+            if (s == 5)
+            {
+                var flL = MakeFacetedWedge("TailFlukeL", seg, new Vector3(-4.2f, 0.5f, 3.4f), 6.2f, 0.75f, 6.4f, 0.18f, matMonsterBelly);
+                flL.transform.localRotation = Quaternion.Euler(0f, 30f, 8f);
+                var flR = MakeFacetedWedge("TailFlukeR", seg, new Vector3(-4.2f, 0.5f, -3.4f), 6.2f, 0.75f, 6.4f, 0.18f, matMonsterBelly);
+                flR.transform.localRotation = Quaternion.Euler(0f, -30f, 8f);
+            }
+            monsterSegs.Add(seg);
+        }
+
+        seaMonsterRootTr = root;
+        root.gameObject.SetActive(World.Terrain.SeaMonster.Active != 0);
     }
 
     GameObject MakePrim(string nm, PrimitiveType pt, Transform p, Vector3 lp, Vector3 ls, Material m)
@@ -623,16 +909,18 @@ public class Stage12OceanLabController : MonoBehaviour
                 sp.GetComponent<MeshRenderer>().sharedMaterial = fxSplashMat;
                 activeFx.Add(new ActiveFx { Go = sp, ExpireAt = Time.time + 0.42f, Vel = new Vector3(0f, 1.8f, 0f) });
             }
-            else if (e.Type == OceanRenderEventType.BridgeCollapsed || e.Type == OceanRenderEventType.DamBreach || e.Type == OceanRenderEventType.WaveSlam)
+            else if (e.Type == OceanRenderEventType.BridgeCollapsed || e.Type == OceanRenderEventType.DamBreach || e.Type == OceanRenderEventType.WaveSlam ||
+                     e.Type == OceanRenderEventType.MonsterBreach || e.Type == OceanRenderEventType.MonsterSlamTsunami)
             {
                 Vector3 wp = SimToWorld(e.FromPos, e.AltitudeMm / 1000f + 0.4f);
                 var ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
                 Destroy(ring.GetComponent<Collider>());
                 ring.transform.position = wp;
-                float rScale = e.Type == OceanRenderEventType.DamBreach ? 11.5f : 6.8f;
-                ring.transform.localScale = new Vector3(rScale, 0.16f, rScale);
-                ring.GetComponent<MeshRenderer>().sharedMaterial = fxWarnMat;
-                activeFx.Add(new ActiveFx { Go = ring, ExpireAt = Time.time + 0.65f, Vel = new Vector3(0f, 0.9f, 0f) });
+                float rScale = e.Type == OceanRenderEventType.MonsterSlamTsunami ? 14.0f
+                    : (e.Type == OceanRenderEventType.DamBreach || e.Type == OceanRenderEventType.MonsterBreach ? 12.5f : 6.8f);
+                ring.transform.localScale = new Vector3(rScale, 0.20f, rScale);
+                ring.GetComponent<MeshRenderer>().sharedMaterial = (e.Type == OceanRenderEventType.MonsterBreach || e.Type == OceanRenderEventType.MonsterSlamTsunami) ? fxSplashMat : fxWarnMat;
+                activeFx.Add(new ActiveFx { Go = ring, ExpireAt = Time.time + 0.75f, Vel = new Vector3(0f, 1.1f, 0f) });
             }
         }
     }
@@ -663,6 +951,63 @@ public class Stage12OceanLabController : MonoBehaviour
         oceanMat.SetFloat("_ValleyFloodLevelM", tf.ValleyFloodLevelMm / 1000f);
         oceanMat.SetFloat("_DamBreached", tf.DamBreached != 0 ? 1f : 0f);
         oceanMat.SetFloat("_StormMix", tf.CurrentSeaState == SeaState.Typhoon12 ? 1f : (tf.CurrentSeaState == SeaState.ModerateSwell ? 0.35f : 0f));
+
+        // Sync Waterspout + Giant Sea Monster + Tsunami Rings to GPU shader!
+        var ws = tf.Waterspout;
+        oceanMat.SetVector("_VortexPosRadius", new Vector4(ToF(ws.Pos.X), ToF(ws.Pos.Z), ToF(ws.CoreRadiusM), ws.Active != 0 ? 1f : 0f));
+        oceanMat.SetVector("_VortexParams", new Vector4(ToF(ws.WallHeightM), ToF(ws.EyeDepthM), ToF(ws.SpinAngleRad), 0f));
+
+        var sm = tf.SeaMonster;
+        float mYawRad = ToF(sm.Yaw);
+        oceanMat.SetVector("_MonsterPosYaw", new Vector4(ToF(sm.Pos.X), ToF(sm.Pos.Z), Mathf.Cos(mYawRad), Mathf.Sin(mYawRad)));
+        oceanMat.SetVector("_MonsterSurge", new Vector4(sm.SurgeStrengthPermille / 1000f, sm.Active != 0 ? 1f : 0f, 0f, 0f));
+        oceanMat.SetVector("_TsunamiRing0", sm.Ring0.Active != 0 ? new Vector4(ToF(sm.Ring0.Center.X), ToF(sm.Ring0.Center.Z), ToF(sm.Ring0.RadiusM), ToF(sm.Ring0.AmpM)) : Vector4.zero);
+        oceanMat.SetVector("_TsunamiRing1", sm.Ring1.Active != 0 ? new Vector4(ToF(sm.Ring1.Center.X), ToF(sm.Ring1.Center.Z), ToF(sm.Ring1.RadiusM), ToF(sm.Ring1.AmpM)) : Vector4.zero);
+        oceanMat.SetFloat("_TsunamiWidthM", sm.Ring0.Active != 0 ? ToF(sm.Ring0.WidthM) : (sm.Ring1.Active != 0 ? ToF(sm.Ring1.WidthM) : 7.5f));
+
+        if (waterspoutRootTr != null)
+        {
+            waterspoutRootTr.gameObject.SetActive(ws.Active != 0);
+            if (ws.Active != 0)
+            {
+                waterspoutRootTr.position = SimToWorld(ws.Pos, tf.SeaLevelMm / 1000f);
+                if (waterspoutSpinTr != null)
+                    waterspoutSpinTr.localRotation = Quaternion.Euler(0f, ToF(ws.SpinAngleRad) * Mathf.Rad2Deg * 1.4f, 0f);
+            }
+        }
+
+        if (seaMonsterRootTr != null)
+        {
+            seaMonsterRootTr.gameObject.SetActive(sm.Active != 0);
+            if (sm.Active != 0 && monsterSegs.Count == 7)
+            {
+                float hy = sm.AltitudeMm / 1000f;
+                float hx = ToF(sm.Pos.X), hz = ToF(sm.Pos.Z);
+                float cy = Mathf.Cos(mYawRad), sy = Mathf.Sin(mYawRad);
+                float simT = ToF(World.SimTimeSec);
+                float headPitch = -sm.PitchDegTenths / 10f;
+                float headYawDeg = -(mYawRad * Mathf.Rad2Deg);
+                bool breaching = sm.Phase == SeaMonsterPhase.BreachLeap || sm.Phase == SeaMonsterPhase.SlamImpact;
+
+                monsterSegs[0].position = new Vector3(WorldOffsetX + hx, WorldOffsetY + hy, WorldOffsetZ + hz);
+                monsterSegs[0].rotation = Quaternion.Euler(0f, headYawDeg, 0f) * Quaternion.Euler(0f, 0f, -headPitch);
+
+                for (int s = 1; s < monsterSegs.Count; s++)
+                {
+                    float back = s * 5.2f;
+                    float sway = Mathf.Sin(simT * 4.2f - s * 0.95f) * (breaching ? 1.1f : 2.2f) * (s / 6f + 0.35f);
+                    float archY = breaching
+                        ? hy - s * 1.85f + Mathf.Sin(s * 0.45f) * 2.5f
+                        : (tf.SeaLevelMm / 1000f - 0.6f + Mathf.Cos(simT * 3.6f - s * 1.05f) * 1.9f);
+                    float segX = hx - cy * back - sy * sway;
+                    float segZ = hz - sy * back + cy * sway;
+                    monsterSegs[s].position = new Vector3(WorldOffsetX + segX, WorldOffsetY + archY, WorldOffsetZ + segZ);
+                    float segPitch = breaching ? (32f - s * 8f) : (Mathf.Sin(simT * 3.6f - s * 1.05f) * 18f);
+                    float segYaw = headYawDeg + Mathf.Cos(simT * 4.2f - s * 0.95f) * 16f;
+                    monsterSegs[s].rotation = Quaternion.Euler(0f, segYaw, 0f) * Quaternion.Euler(0f, 0f, segPitch);
+                }
+            }
+        }
 
         int wCnt = 0;
         for (int i = 0; i < World.UnitCount && wCnt < 16; i++)
@@ -779,25 +1124,35 @@ public class Stage12OceanLabController : MonoBehaviour
                 GUI.color = Color.white;
                 GUI.Label(new Rect(lx - bw * 0.5f, ly - 16f, bw, 20f), full, worldTagStyle);
             }
+
+            if (World.Terrain.Waterspout.Active != 0)
+                DrawWorldTag(cam, scale, logicalW, logicalH, World.Terrain.Waterspout.Pos, 17f, "海龙卷 [眼墙+7.2m / 涡旋吸力]", new Color(0.14f, 0.28f, 0.44f, 0.88f));
+            if (World.Terrain.SeaMonster.Active != 0)
+            {
+                string phCn = World.Terrain.SeaMonster.Phase == SeaMonsterPhase.BreachLeap ? "破水跃出!"
+                    : (World.Terrain.SeaMonster.Phase == SeaMonsterPhase.SlamImpact ? "重砸海啸!"
+                    : (World.Terrain.SeaMonster.Phase == SeaMonsterPhase.SurfaceSurge ? "破浪奔袭" : "潜游蓄势"));
+                DrawWorldTag(cam, scale, logicalW, logicalH, World.Terrain.SeaMonster.Pos, World.Terrain.SeaMonster.AltitudeMm / 1000f + 7.5f, $"巨型海怪 [{phCn}]", new Color(0.08f, 0.36f, 0.34f, 0.90f));
+            }
         }
 
         GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
 
-        // Top Scenario Bar (6 roomy tabs -> zero clipping!)
+        // Top Scenario Bar (7 crisp tabs -> zero clipping!)
         GUI.color = new Color(0.05f, 0.08f, 0.12f, 0.90f);
         GUI.DrawTexture(new Rect(0f, 0f, logicalW, 44f), whiteTex);
         GUI.color = Color.white;
 
         float tx = 8f;
-        for (int s = 0; s < 6; s++)
+        for (int s = 0; s < 7; s++)
         {
             var sid = (OceanScenarioId)s;
             bool cur = sid == CurrentScenario;
             GUI.backgroundColor = cur ? new Color(0.22f, 0.72f, 0.96f, 1f) : new Color(0.26f, 0.30f, 0.38f, 1f);
             GUI.contentColor = Color.white;
-            if (GUI.Button(new Rect(tx, 7f, 144f, 30f), OceanScenarioFactory.GetScenarioTitle(sid), btnStyle))
+            if (GUI.Button(new Rect(tx, 7f, 132f, 30f), OceanScenarioFactory.GetScenarioTitle(sid), btnStyle))
                 LoadScenario(sid);
-            tx += 150f;
+            tx += 136f;
         }
 
         GUI.backgroundColor = isPaused ? new Color(0.85f, 0.50f, 0.16f, 1f) : new Color(0.20f, 0.62f, 0.36f, 1f);
@@ -818,7 +1173,7 @@ public class Stage12OceanLabController : MonoBehaviour
         GUI.color = Color.white;
         DrawInspectorPanel(px + 10f, py + 8f, InspectorWidthLogical - 20f, ph - 16f);
 
-        // Scenario 6 Sandbox Controls on Left
+        // Scenario 7 Sandbox Controls on Left
         if (CurrentScenario == OceanScenarioId.FreeOceanSandbox)
             DrawSandboxPanel(10f, 54f, 326f);
 
@@ -828,11 +1183,26 @@ public class Stage12OceanLabController : MonoBehaviour
         GUI.color = new Color(0.85f, 0.92f, 0.98f, 1f);
         double avgMs = stepSamples > 0 ? accumStepMs / stepSamples : lastStepMs;
         string seaName = FormatSeaStateCn(World.Terrain.CurrentSeaState);
-        string bot = $"Stage 12 狂风巨浪海洋与2.5D工兵无头核 | t={ToF(World.SimTimeSec):0.0}s | 海况:{seaName} | Sim:{avgMs:0.000}ms | Hash:0x{World.LastStateHash:X12} | 增量重算:{World.Terrain.LastIncrementalRebuildUs}us | [1-6]切场景 [F10]退出";
+        string bot = $"Stage 12B 真Low-Poly海浪与龙卷/海怪无头核 | t={ToF(World.SimTimeSec):0.0}s | 海况:{seaName} | Sim:{avgMs:0.000}ms | Hash:0x{World.LastStateHash:X12} | 增量重算:{World.Terrain.LastIncrementalRebuildUs}us | [1-7]切场景 [F10]退出";
         GUI.Label(new Rect(12f, logicalH - 25f, logicalW - 24f, 22f), bot, smallStyle);
 
         GUI.matrix = Matrix4x4.identity;
         GUI.color = Color.white;
+    }
+
+    void DrawWorldTag(Camera cam, float scale, float logicalW, float logicalH, FixVec2 simPos, float heightM, string text, Color bg)
+    {
+        Vector3 sp = cam.WorldToScreenPoint(SimToWorld(simPos, heightM));
+        if (sp.z <= 0f) return;
+        float lx = sp.x / scale;
+        float ly = (Screen.height - sp.y) / scale;
+        if (lx > logicalW - InspectorWidthLogical - 28f || ly < 52f || ly > logicalH - 42f) return;
+        GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
+        float bw = Mathf.Clamp(text.Length * 9.5f + 16f, 140f, 240f);
+        GUI.color = bg;
+        GUI.DrawTexture(new Rect(lx - bw * 0.5f, ly - 16f, bw, 20f), whiteTex);
+        GUI.color = Color.white;
+        GUI.Label(new Rect(lx - bw * 0.5f, ly - 16f, bw, 20f), text, worldTagStyle);
     }
 
     void DrawInspectorPanel(float x, float y, float w, float h)
@@ -896,7 +1266,7 @@ public class Stage12OceanLabController : MonoBehaviour
     void DrawSandboxPanel(float x, float y, float w)
     {
         GUI.color = new Color(0.06f, 0.09f, 0.14f, 0.88f);
-        GUI.DrawTexture(new Rect(x, y, w, 270f), whiteTex);
+        GUI.DrawTexture(new Rect(x, y, w, 392f), whiteTex);
         GUI.color = Color.white;
 
         float iy = y + 8f;
@@ -939,6 +1309,33 @@ public class Stage12OceanLabController : MonoBehaviour
         {
             int gid = World.SpawnUnit(Team.Blue, OceanUnitKind.GroundEffectCraft, "新投放地效翼机", FixVec2.FromInts(-72, 18), Fix32.Zero);
             if (gid >= 0) { World.SetMoveGoal(gid, FixVec2.FromInts(10, 18)); selectedUnitId = gid; }
+        }
+        iy += 30f;
+
+        bool wsOn = World.Terrain.Waterspout.Active != 0;
+        if (GUI.Button(new Rect(x + 10f, iy, w - 20f, 26f), wsOn ? "消除海龙卷风柱" : "生成 12 级强海龙卷 (重塑海面涡旋)", btnStyle))
+        {
+            if (wsOn) World.ClearWaterspout();
+            else World.SpawnWaterspout(FixVec2.FromInts(-54, 14), new FixVec2(Fix32.FromMilli(2200), Fix32.FromMilli(-1000)));
+        }
+        iy += 30f;
+
+        bool smOn = World.Terrain.SeaMonster.Active != 0;
+        if (GUI.Button(new Rect(x + 10f, iy, w - 20f, 26f), smOn ? "隐藏巨型海怪" : "召唤巨型海怪 (破浪V型尾迹)", btnStyle))
+        {
+            if (smOn) World.ClearSeaMonster();
+            else World.SpawnSeaMonster(FixVec2.FromInts(-40, -14), Fix32.FromMilli(260));
+        }
+        iy += 30f;
+
+        if (GUI.Button(new Rect(x + 10f, iy, w - 20f, 26f), "触发海怪破水跃起 + 重砸兴浪海啸环", btnStyle))
+            World.TriggerMonsterBreach();
+        iy += 30f;
+
+        if (GUI.Button(new Rect(x + 10f, iy, w - 20f, 26f), sandboxFarView ? "切回近景机位" : "拉远机位检查远景 Low-Poly 折面", btnStyle))
+        {
+            sandboxFarView = !sandboxFarView;
+            FocusScenarioCamera(OceanScenarioId.FreeOceanSandbox);
         }
         GUI.backgroundColor = Color.white;
     }
@@ -1002,24 +1399,69 @@ public class Stage12OceanLabController : MonoBehaviour
                 bootstrap.stage8Controller.tankRoot.SetActive(false);
         }
 
-        // Verify exact CPU Fix32 wave equation vs GPU float equation parity across 8 sample points!
+        // Verify 16-point CPU Fix32 vs shader float parity (Stokes crests + Waterspout + Monster Surge + Tsunami Ring)!
+        var parityW = OceanScenarioFactory.CreateScenario(OceanScenarioId.WaterspoutAndLeviathan);
+        for (int t = 0; t < 55; t++) parityW.Step();
         float maxWaveParityDiffM = 0f;
-        Fix32 tCheck = Fix32.FromMilli(3250);
-        OceanWaveSpectrum.GetWaveUniforms(SeaState.Typhoon12, waveUniforms);
-        for (int p = 0; p < 8; p++)
+        OceanWaveSpectrum.GetWaveUniforms(parityW.Terrain.CurrentSeaState, waveUniforms);
+        float ftParity = ToF(parityW.SimTimeSec);
+        var pWs = parityW.Terrain.Waterspout;
+        var pSm = parityW.Terrain.SeaMonster;
+        float wsX = ToF(pWs.Pos.X), wsZ = ToF(pWs.Pos.Z), wsR = ToF(pWs.CoreRadiusM), wsWall = ToF(pWs.WallHeightM), wsEye = ToF(pWs.EyeDepthM), wsSpin = ToF(pWs.SpinAngleRad);
+        float mX = ToF(pSm.Pos.X), mZ = ToF(pSm.Pos.Z), mYaw = ToF(pSm.Yaw), mCy = Mathf.Cos(mYaw), mSy = Mathf.Sin(mYaw), mSf = pSm.SurgeStrengthPermille / 1000f;
+
+        for (int p = 0; p < 16; p++)
         {
-            Fix32 px = Fix32.FromInt(-50 + p * 13);
-            Fix32 pz = Fix32.FromInt(-30 + p * 8);
-            OceanWaveSpectrum.SampleWave(px, pz, tCheck, SeaState.Typhoon12, out Fix32 cpuY, out _, out _, out _, out _);
-            float gpuY = 0f;
-            float fx = ToF(px), fz = ToF(pz), ft = ToF(tCheck);
+            Fix32 px = Fix32.FromInt(-78 + (p % 4) * 18);
+            Fix32 pz = Fix32.FromInt(-28 + (p / 4) * 18);
+            OceanWaveSpectrum.SampleWave(px, pz, parityW.SimTimeSec, parityW.Terrain.CurrentSeaState, out Fix32 cpuWaveY, out _, out _, out _, out _);
+            Fix32 cpuDistY = parityW.Terrain.SampleDisturbanceHeightM(px, pz);
+            float cpuTotal = ToF(cpuWaveY) + ToF(cpuDistY);
+
+            float fx = ToF(px), fz = ToF(pz);
+            float gpuWaveY = 0f;
             for (int w = 0; w < 4; w++)
             {
                 float dot = fx * ToF(waveUniforms[w].DirX) + fz * ToF(waveUniforms[w].DirZ);
-                float ph = dot * ToF(waveUniforms[w].WaveK) - ToF(waveUniforms[w].SpeedMps) * ft + ToF(waveUniforms[w].Phase0);
-                gpuY += ToF(waveUniforms[w].AmpM) * Mathf.Sin(ph);
+                float ph = dot * ToF(waveUniforms[w].WaveK) - ToF(waveUniforms[w].SpeedMps) * ftParity + ToF(waveUniforms[w].Phase0);
+                float s = Mathf.Sin(ph);
+                gpuWaveY += ToF(waveUniforms[w].AmpM) * (s + 0.32f * (2f * s * s - 1f));
             }
-            float diff = Mathf.Abs(ToF(cpuY) - gpuY);
+            float gpuDistY = 0f;
+            if (pWs.Active != 0)
+            {
+                float dx = fx - wsX, dz = fz - wsZ;
+                float r = Mathf.Sqrt(dx * dx + dz * dz);
+                if (r < 46f)
+                {
+                    float u = r / wsR;
+                    float eyeDip = -wsEye / (1f + u * u * 1.8f);
+                    float wr = u - 1.15f;
+                    float wallRing = wsWall / (1f + wr * wr * 3.2f);
+                    float um = u - 1.5f;
+                    float spiral = (2.1f * Mathf.Sin(r * 0.42f - 3f * Mathf.Atan2(dz, dx) - wsSpin)) / (1f + um * um * 0.65f);
+                    gpuDistY += (eyeDip + wallRing + spiral) * Mathf.Clamp01((46f - r) / 10f);
+                }
+            }
+            if (pSm.Active != 0)
+            {
+                float dx = fx - mX, dz = fz - mZ;
+                if (dx * dx + dz * dz < 3844f)
+                {
+                    float fwd = dx * mCy + dz * mSy, side = -dx * mSy + dz * mCy;
+                    float bx = (fwd - 12f) / 11f, bz = side / 10f;
+                    float bow = 4.8f / (1f + (bx * bx + bz * bz) * 1.4f);
+                    float sx = (fwd + 14f) / 14f, sz = side / 11f;
+                    float stern = -3.8f / (1f + (sx * sx + sz * sz) * 1.3f);
+                    float armT = 5.5f + Mathf.Max(0f, 6f - fwd) * 0.45f;
+                    float ad = (Mathf.Abs(side) - armT) / 4.2f;
+                    float fwdFade = Mathf.Clamp01((fwd + 50f) / 18f) * Mathf.Clamp01((10f - fwd) / 10f);
+                    gpuDistY += (bow + stern + (2.6f * fwdFade) / (1f + ad * ad * 2.2f)) * mSf;
+                }
+                gpuDistY += EvalFloatRingParity(pSm.Ring0, fx, fz) + EvalFloatRingParity(pSm.Ring1, fx, fz);
+            }
+            gpuDistY = Mathf.Clamp(gpuDistY, -9.5f, 11.5f);
+            float diff = Mathf.Abs(cpuTotal - (gpuWaveY + gpuDistY));
             if (diff > maxWaveParityDiffM) maxWaveParityDiffM = diff;
         }
 
@@ -1030,7 +1472,8 @@ public class Stage12OceanLabController : MonoBehaviour
             (OceanScenarioId.LayeredBridgeAndCollapse, "s12_03_bridge_collapse.png", 360, 290, 3),
             (OceanScenarioId.DamBreachDynamicFlood, "s12_04_dam_flood.png", 240, 165, 1),
             (OceanScenarioId.CarrierDynamicDeckOps, "s12_05_carrier_deck.png", 150, 26, 1),
-            (OceanScenarioId.FreeOceanSandbox, "s12_06_sandbox.png", 45, 44, 0)
+            (OceanScenarioId.WaterspoutAndLeviathan, "s12_06_vortex_leviathan.png", 110, 26, 0),
+            (OceanScenarioId.FreeOceanSandbox, "s12_07_sandbox.png", 45, 44, 0)
         };
 
         var jsonSb = new StringBuilder(2048);
@@ -1051,7 +1494,10 @@ public class Stage12OceanLabController : MonoBehaviour
             bool sawGunboatUnder = false;
             bool sawCatapult = false;
             bool sawValleyBuoyancy = false;
+            bool sawMonsterBreach = false;
+            bool sawTsunamiRing = false;
             bool shotCaptured = false;
+            bool farShotCaptured = false;
             var sw = Stopwatch.StartNew();
 
             for (int t = 0; t < sp.SimTicks; t++)
@@ -1073,6 +1519,11 @@ public class Stage12OceanLabController : MonoBehaviour
                     sawValleyBuoyancy = true;
                 if (sp.Id == OceanScenarioId.CarrierDynamicDeckOps && World.Units[1].MotionMode == OceanMotionMode.CatapultLaunch)
                     sawCatapult = true;
+                if (sp.Id == OceanScenarioId.WaterspoutAndLeviathan)
+                {
+                    if (World.Terrain.SeaMonster.AltitudeMm >= 14000) sawMonsterBreach = true;
+                    if (World.Terrain.SeaMonster.Ring0.Active != 0) sawTsunamiRing = true;
+                }
 
                 if (captureShots && !shotCaptured && t >= sp.ShotTick)
                 {
@@ -1084,6 +1535,23 @@ public class Stage12OceanLabController : MonoBehaviour
                     {
                         File.WriteAllBytes(Path.Combine(outDir, sp.ShotName), tex.EncodeToPNG());
                         Destroy(tex);
+                    }
+                }
+
+                // Zoomed-out far view check during expanding Leviathan Tsunami Ring + Waterspout + angular Low-Poly sea
+                if (captureShots && sp.Id == OceanScenarioId.WaterspoutAndLeviathan && !farShotCaptured && t >= 68)
+                {
+                    farShotCaptured = true;
+                    if (bootstrap?.cameraController != null)
+                        bootstrap.cameraController.FocusPoint(new Vector3(WorldOffsetX - 48f, WorldOffsetY + 6f, WorldOffsetZ), 165f, 18f);
+                    SyncDynamicVisuals(0.05f);
+                    yield return null;
+                    yield return new WaitForEndOfFrame();
+                    var texFar = ScreenCapture.CaptureScreenshotAsTexture();
+                    if (texFar != null)
+                    {
+                        File.WriteAllBytes(Path.Combine(outDir, "s12_06b_far_lowpoly.png"), texFar.EncodeToPNG());
+                        Destroy(texFar);
                     }
                 }
 
@@ -1102,7 +1570,7 @@ public class Stage12OceanLabController : MonoBehaviour
             }
             sw.Stop();
 
-            bool pass = EvaluateScenario(sp.Id, sawGunboatUnder, sawCatapult, sawValleyBuoyancy, out string detail);
+            bool pass = EvaluateScenario(sp.Id, sawGunboatUnder, sawCatapult, sawValleyBuoyancy, sawMonsterBreach, sawTsunamiRing, out string detail);
             if (!pass) allPassed = false;
 
             jsonSb.Append("    {\"id\": ").Append((int)sp.Id + 1)
@@ -1124,7 +1592,19 @@ public class Stage12OceanLabController : MonoBehaviour
         Application.Quit(allPassed ? 0 : 1);
     }
 
-    bool EvaluateScenario(OceanScenarioId id, bool sawGunboatUnder, bool sawCatapult, bool sawValleyBuoyancy, out string detail)
+    static float EvalFloatRingParity(in TsunamiRingState ring, float x, float z)
+    {
+        if (ring.Active == 0) return 0f;
+        float cx = ToF(ring.Center.X), cz = ToF(ring.Center.Z);
+        float rad = ToF(ring.RadiusM), amp = ToF(ring.AmpM), w = ToF(ring.WidthM);
+        float dx = x - cx, dz = z - cz;
+        float r = Mathf.Sqrt(dx * dx + dz * dz);
+        float u = (r - rad) / w;
+        float ub = u + 1.15f;
+        return amp * (1f / (1f + u * u * 2.2f) - 0.52f / (1f + ub * ub * 2.0f));
+    }
+
+    bool EvaluateScenario(OceanScenarioId id, bool sawGunboatUnder, bool sawCatapult, bool sawValleyBuoyancy, bool sawMonsterBreach, bool sawTsunamiRing, out string detail)
     {
         switch (id)
         {
@@ -1165,6 +1645,15 @@ public class Stage12OceanLabController : MonoBehaviour
                            World.Units[2].MotionMode == OceanMotionMode.CarrierDeckDocked;
                 detail = $"Catapult={sawCatapult}, Jet1={World.Units[1].MotionMode}, Jet2DockedRoll={World.Units[2].RollDegTenths / 10.0:0.0}deg";
                 return ok5;
+            case OceanScenarioId.WaterspoutAndLeviathan:
+                bool ok6 = World.Terrain.Waterspout.Active != 0 &&
+                           World.Terrain.SeaMonster.Active != 0 &&
+                           sawMonsterBreach &&
+                           sawTsunamiRing &&
+                           World.Units[1].MotionMode == OceanMotionMode.Capsized &&
+                           World.Units[0].MotionMode == OceanMotionMode.SeaBuoyancy;
+                detail = $"Waterspout=Active, MonsterBreach={sawMonsterBreach}, Tsunami={sawTsunamiRing}, USV={World.Units[1].MotionMode}, DD={World.Units[0].MotionMode}";
+                return ok6;
             default:
                 detail = $"Sandbox units={World.UnitCount}, Sea={World.Terrain.CurrentSeaState}";
                 return World.UnitCount == 5;
