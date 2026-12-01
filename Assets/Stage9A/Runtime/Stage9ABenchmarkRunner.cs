@@ -105,6 +105,20 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                 ctrl12.StartBenchFromArgs(args);
                 return;
             }
+            if (string.Equals(args[i], "--bench13-paint", StringComparison.OrdinalIgnoreCase))
+            {
+                var ctrl13 = GetComponent<Stage13PaintLabController>() ?? gameObject.AddComponent<Stage13PaintLabController>();
+                ctrl13.bootstrap = bootstrap;
+                ctrl13.StartBenchFromArgs(args);
+                return;
+            }
+            if (string.Equals(args[i], "--bench14-destruct", StringComparison.OrdinalIgnoreCase))
+            {
+                var ctrl14 = GetComponent<Stage14DestructLabController>() ?? gameObject.AddComponent<Stage14DestructLabController>();
+                ctrl14.bootstrap = bootstrap;
+                ctrl14.StartBenchFromArgs(args);
+                return;
+            }
         }
     }
 

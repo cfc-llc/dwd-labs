@@ -98,6 +98,10 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public bool IsPhysicsLabActive => PhysicsLabController != null && PhysicsLabController.IsActive;
     public Stage12OceanLabController OceanLabController { get; set; }
     public bool IsOceanLabActive => OceanLabController != null && OceanLabController.IsActive;
+    public Stage13PaintLabController PaintLabController { get; set; }
+    public bool IsPaintLabActive => PaintLabController != null && PaintLabController.IsActive;
+    public Stage14DestructLabController DestructLabController { get; set; }
+    public bool IsDestructLabActive => DestructLabController != null && DestructLabController.IsActive;
     int lastAutoBattleIssueTick = -100;
     byte[] cachedGridBytes;
     string cachedTapeJson;
@@ -111,6 +115,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     Rect GetLlmButtonRect() => new Rect(Screen.width - 252f, 142f, 240f, 28f);
     Rect GetPhysLabButtonRect() => new Rect(Screen.width - 252f, 174f, 240f, 28f);
     Rect GetOceanLabButtonRect() => new Rect(Screen.width - 252f, 206f, 240f, 28f);
+    Rect GetPaintLabButtonRect() => new Rect(Screen.width - 252f, 238f, 240f, 28f);
+    Rect GetDestructLabButtonRect() => new Rect(Screen.width - 252f, 270f, 240f, 28f);
 
     float simAccumulator;
     const float FixedSimDt = 0.05f; // 20 Hz
@@ -193,6 +199,10 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         PhysicsLabController.bootstrap = this;
         OceanLabController = GetComponent<Stage12OceanLabController>() ?? gameObject.AddComponent<Stage12OceanLabController>();
         OceanLabController.bootstrap = this;
+        PaintLabController = GetComponent<Stage13PaintLabController>() ?? gameObject.AddComponent<Stage13PaintLabController>();
+        PaintLabController.bootstrap = this;
+        DestructLabController = GetComponent<Stage14DestructLabController>() ?? gameObject.AddComponent<Stage14DestructLabController>();
+        DestructLabController.bootstrap = this;
         IsAutomatedMode = HasAutomatedArgs();
         if (!IsAutomatedMode && !Application.isBatchMode)
         {
@@ -229,7 +239,9 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 string.Equals(args[i], "--test10a-reload-check", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench10b-llm", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench11-physics", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(args[i], "--bench12-ocean", StringComparison.OrdinalIgnoreCase))
+                string.Equals(args[i], "--bench12-ocean", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench13-paint", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench14-destruct", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -251,13 +263,31 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             cameraController.cam.enabled = true;
         }
 
-        if (IsAutomatedMode || HasLanCliArgs() || HasMultiMapCliArgs() || HasLlmCliArgs() || HasPhysicsLabCliArgs() || HasOceanLabCliArgs())
+        if (IsAutomatedMode || HasLanCliArgs() || HasMultiMapCliArgs() || HasLlmCliArgs() || HasPhysicsLabCliArgs() || HasOceanLabCliArgs() || HasPaintLabCliArgs() || HasDestructLabCliArgs())
         {
-            // BenchmarkRunner, Stage9DLockstepController, Stage10AMultiMapController, Stage10BLlmController, Stage11PhysicsLabController, or Stage12OceanLabController drives initialization
+            // BenchmarkRunner, Stage9D..Stage14 controllers drive initialization
             return;
         }
 
         InitializeMatchFromStreamingAssets();
+    }
+
+    static bool HasPaintLabCliArgs()
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length; i++)
+            if (string.Equals(args[i], "--paintlab", StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
+    static bool HasDestructLabCliArgs()
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length; i++)
+            if (string.Equals(args[i], "--destructlab", StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
     }
 
     static bool HasOceanLabCliArgs()
@@ -555,6 +585,10 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             return PhysicsLabController.IsPointerOverGui(guiPt);
         if (IsOceanLabActive)
             return OceanLabController.IsPointerOverGui(guiPt);
+        if (IsPaintLabActive)
+            return PaintLabController.IsPointerOverGui(guiPt);
+        if (IsDestructLabActive)
+            return DestructLabController.IsPointerOverGui(guiPt);
         if (debugOverlay != null && !debugOverlay.showHud) return false;
         return GetLightsButtonRect().Contains(guiPt)
             || GetResetButtonRect().Contains(guiPt)
@@ -565,6 +599,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             || GetLlmButtonRect().Contains(guiPt)
             || GetPhysLabButtonRect().Contains(guiPt)
             || GetOceanLabButtonRect().Contains(guiPt)
+            || GetPaintLabButtonRect().Contains(guiPt)
+            || GetDestructLabButtonRect().Contains(guiPt)
             || (IsLlmDirectorActive && LlmController.IsPointerOverGui(guiPt))
             || (LockstepController != null && LockstepController.IsPointerOverLanGui(guiPt));
     }
@@ -1282,7 +1318,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             }
         }
         if (!IsInitialized || IsAutomatedMode || World == null) return;
-        if (IsLockstepActive || IsMultiMapActive || IsLlmArenaActive || IsPhysicsLabActive || IsOceanLabActive) return;
+        if (IsLockstepActive || IsMultiMapActive || IsLlmArenaActive || IsPhysicsLabActive || IsOceanLabActive || IsPaintLabActive || IsDestructLabActive) return;
         if (AutoBattleEnabled && World.CurrentTick - lastAutoBattleIssueTick >= 20)
         {
             IssueAutoBattleForTeam(Team.Blue);
@@ -1905,7 +1941,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     void OnGUI()
     {
         if (!IsInitialized || World == null) return;
-        if (IsPhysicsLabActive || IsOceanLabActive) return;
+        if (IsPhysicsLabActive || IsOceanLabActive || IsPaintLabActive || IsDestructLabActive) return;
         if (Stage8Capture.IsCapturing) return;
 
         if (whiteTex == null)
@@ -2070,6 +2106,26 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 GUI.color = Color.white;
                 if (GUI.Button(ocRect, "12 狂风巨浪与工兵 [F10]"))
                     OceanLabController.ToggleActive();
+            }
+
+            if (!IsLockstepActive && !IsMultiMapActive && !IsLlmArenaActive && !IsPhysicsLabActive && !IsOceanLabActive && PaintLabController != null)
+            {
+                Rect pRect = GetPaintLabButtonRect();
+                GUI.color = new Color(0.28f, 0.22f, 0.40f, 0.94f);
+                GUI.DrawTexture(pRect, whiteTex);
+                GUI.color = Color.white;
+                if (GUI.Button(pRect, "13 自由涂鸦连续性 [F9]"))
+                    PaintLabController.ToggleActive();
+            }
+
+            if (!IsLockstepActive && !IsMultiMapActive && !IsLlmArenaActive && !IsPhysicsLabActive && !IsOceanLabActive && DestructLabController != null)
+            {
+                Rect dRect = GetDestructLabButtonRect();
+                GUI.color = new Color(0.38f, 0.18f, 0.18f, 0.94f);
+                GUI.DrawTexture(dRect, whiteTex);
+                GUI.color = Color.white;
+                if (GUI.Button(dRect, "14 多风格建筑破坏 [F12]"))
+                    DestructLabController.ToggleActive();
             }
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.68f);

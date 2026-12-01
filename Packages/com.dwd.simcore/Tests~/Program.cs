@@ -55,7 +55,8 @@ namespace Dwd.SimCore.Tests
             {
                 bool stage11Only = args.Length > 0 && args[0] == "--stage11-only";
                 bool stage12Only = args.Length > 0 && args[0] == "--stage12-only";
-                RunAllTests(stage11Only, stage12Only);
+                bool stage14Only = args.Length > 0 && args[0] == "--stage14-only";
+                RunAllTests(stage11Only, stage12Only, stage14Only);
                 Console.WriteLine("ALL SIMCORE TESTS PASSED");
                 return 0;
             }
@@ -72,8 +73,13 @@ namespace Dwd.SimCore.Tests
             Console.WriteLine("  PASS: " + msg);
         }
 
-        private static void RunAllTests(bool stage11Only = false, bool stage12Only = false)
+        private static void RunAllTests(bool stage11Only = false, bool stage12Only = false, bool stage14Only = false)
         {
+            if (stage14Only)
+            {
+                RunStage14Tests();
+                return;
+            }
             if (stage12Only)
             {
                 RunStage12Tests();
@@ -223,6 +229,29 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[40] Stage 12C 3D curling breaking rogue wave lifecycle, LoS occlusion & save/load parity");
             TestStage12CBreakingRogueWave();
+
+            RunStage14Tests();
+        }
+
+        private static void RunStage14Tests()
+        {
+            Console.WriteLine("[41] Stage 14 4-layer style blending invariants (0%, 10% Cyber/90% Steam, 50/50, 100%)");
+            TestStage14FourLayerStyleMixing();
+
+            Console.WriteLine("[42] Stage 14 Localized single-shell hit on Steampunk Skyscraper (non-binary hole + steam burst)");
+            TestStage14LocalizedSkyscraperHit();
+
+            Console.WriteLine("[43] Stage 14 Lower column severance -> BFS collapse -> rubble blocks plaza & convoy reroutes");
+            TestStage14SkyscraperCollapseAndReroute();
+
+            Console.WriteLine("[44] Stage 14 Cyberpunk Bridge local breach vs pier collapse & vehicle gap stop");
+            TestStage14CyberpunkBridgeDestruction();
+
+            Console.WriteLine("[45] Stage 14 Determinism replay & Deflate save/load parity across mid-air falling chunks");
+            TestStage14DeterminismAndSaveLoad();
+
+            Console.WriteLine("[46] Stage 14 Headless 16-structure (>1,500 bays) live bombardment throughput (<1.5ms/tick)");
+            TestStage14ThroughputScale();
         }
 
         private static void TestFix32Math()
@@ -2773,6 +2802,178 @@ namespace Dwd.SimCore.Tests
             Assert(wReloaded.LastStateHash == w.LastStateHash, $"40E Deflate save/load immediate parity ({saved.Length}B)");
             for (int t = 0; t < 60; t++) { w.Step(); wReloaded.Step(); }
             Assert(w.LastStateHash == wReloaded.LastStateHash, $"40F Post-reload +60 ticks bit-exact parity (0x{wReloaded.LastStateHash:X16})");
+        }
+
+        private static void TestStage14FourLayerStyleMixing()
+        {
+            var wPureSteam = new DestructibleWorld(DestructScenarioId.FreeBlendSandbox, 100u, 0, StructureArchetype.Skyscraper);
+            var st0 = wPureSteam.Structures[0];
+            Assert(st0.MacroSilhouetteStyle == StructureStyle.Steampunk && st0.CyberBayCount == 0 && st0.CyberPropCount == 0,
+                $"41A 0% mix -> 100% Steampunk macro & bays (steamBays={st0.SteamBayCount})");
+
+            var wMix10 = new DestructibleWorld(DestructScenarioId.MixedTower10Cyber90Steam, 100u);
+            var st10 = wMix10.Structures[0]; // 10% Cyber + 90% Steampunk hero tower
+            int steamPct = (st10.SteamBayCount * 100) / st10.Bays.Length;
+            Assert(st10.MacroSilhouetteStyle == StructureStyle.Steampunk && steamPct >= 90 && st10.CyberPropCount >= 4 && st10.SteamPropCount > st10.CyberPropCount,
+                $"41B 10% Cyber / 90% Steam -> Steampunk L1/L2 ({steamPct}% bays) + Cyber L3 retrofits ({st10.CyberPropCount} neon/optic vs {st10.SteamPropCount} steam props)");
+
+            var wMix50 = new DestructibleWorld(DestructScenarioId.Mixed50BridgeAndTower, 100u);
+            var br50 = wMix50.Structures[0];
+            var tw50 = wMix50.Structures[1];
+            Assert(tw50.CyberBayCount > 20 && tw50.SteamBayCount > 20 && br50.CyberPropCount > 0 && br50.SteamPropCount > 0,
+                $"41C 50/50 blend -> coherent dual-style bridge & skyscraper (twCyber={tw50.CyberBayCount}, twSteam={tw50.SteamBayCount})");
+
+            var wPureCyber = new DestructibleWorld(DestructScenarioId.CyberpunkBridge, 100u);
+            var br100 = wPureCyber.Structures[0];
+            Assert(br100.MacroSilhouetteStyle == StructureStyle.Cyberpunk && br100.SteamBayCount == 0 && br100.CyberPropCount > 0,
+                $"41D 100% Cyber bridge -> full Cyberpunk structure (cyberBays={br100.CyberBayCount}, cyberProps={br100.CyberPropCount})");
+        }
+
+        private static void TestStage14LocalizedSkyscraperHit()
+        {
+            var w = new DestructibleWorld(DestructScenarioId.SteampunkSkyscraper, 14002u);
+            var st = w.Structures[0];
+            int totalBays = st.Bays.Length;
+            // Pick one exterior wall bay on floor 5 (Gy=4, Gx=1, Gz=0)
+            int wallIdx = st.GetBayIndex(1, 4, 0);
+            Assert(wallIdx >= 0, "42A Found mid-height front wall bay");
+            ref readonly var target = ref st.Bays[wallIdx];
+
+            w.FireArtillery(target.CenterXMm, target.CenterYMm, target.CenterZMm - 1800, 2800, 230, 50);
+            var evs = new List<DestructEvent>();
+            w.DrainEvents(evs);
+            bool sawSteamBurst = evs.Exists(e => e.Type == DestructEventType.SteamPipeBurst);
+
+            Assert(st.BreachedCount >= 1 && st.BreachedCount <= 6 && st.CollapsedCount == 0,
+                $"42B Single shell creates localized breach without binary collapse (breached={st.BreachedCount}, collapsed={st.CollapsedCount})");
+            Assert(st.IntactCount * 100 / totalBays >= 85 && sawSteamBurst,
+                $"42C Majority of building remains intact ({st.IntactCount}/{totalBays}) + SteamPipeBurst emitted={sawSteamBurst}");
+        }
+
+        private static void TestStage14SkyscraperCollapseAndReroute()
+        {
+            var w = new DestructibleWorld(DestructScenarioId.SteampunkSkyscraper, 14003u);
+            var st = w.Structures[0];
+            // Sever all columns + core on floor 1 (Gy=1) so upper floors disconnect cleanly
+            int y1 = st.Bays[st.GetBayIndex(0, 1, 0)].CenterYMm;
+            for (int gx = 0; gx < 4; gx += 3)
+                for (int gz = 0; gz < 4; gz += 3)
+                {
+                    int ci = st.GetBayIndex(gx, 1, gz);
+                    w.FireArtillery(st.Bays[ci].CenterXMm, y1, st.Bays[ci].CenterZMm, 2600, 520, 60);
+                }
+            for (int gx = 1; gx <= 2; gx++)
+                for (int gz = 1; gz <= 2; gz++)
+                {
+                    int ci = st.GetBayIndex(gx, 1, gz);
+                    w.FireArtillery(st.Bays[ci].CenterXMm, y1, st.Bays[ci].CenterZMm, 2600, 520, 60);
+                }
+
+            Assert(w.FallingChunks.Count >= 1 && st.CollapsedCount >= 40,
+                $"43A Lower load-bearing destruction detaches upper floors into FallingChunk (chunks={w.FallingChunks.Count}, collapsed={st.CollapsedCount})");
+
+            // Step until chunks slam down and block main avenue; plaza convoy must reroute!
+            bool sawReroute = false;
+            for (int t = 0; t < 160; t++)
+            {
+                w.Step();
+                for (int u = 0; u < w.Convoys.Count; u++)
+                    if (w.Convoys[u].State == ConvoyMotionState.ReroutedAroundRubble)
+                        sawReroute = true;
+            }
+            Assert(w.FallingChunks.Count == 0 && w.RubbleMounds.Count >= 4,
+                $"43B FallingChunks hit plaza & spawn Low-Poly RubbleMounds (rubble={w.RubbleMounds.Count})");
+            Assert(sawReroute, "43C Plaza convoy detects fallen rubble in PathBlocked & reroutes around outer lane");
+        }
+
+        private static void TestStage14CyberpunkBridgeDestruction()
+        {
+            var w = new DestructibleWorld(DestructScenarioId.CyberpunkBridge, 14004u);
+            var br = w.Structures[0];
+            // 1. Local shell on deck center bay (Gx=6, Gy=2, Gz=0): breaches locally without collapsing piers
+            int dIdx = br.GetBayIndex(6, 2, 0);
+            w.FireArtillery(br.Bays[dIdx].CenterXMm, br.Bays[dIdx].CenterYMm, br.Bays[dIdx].CenterZMm, 2500, 260, 40);
+            var evs = new List<DestructEvent>();
+            w.DrainEvents(evs);
+            bool sawNeonShort = evs.Exists(e => e.Type == DestructEventType.NeonShortCircuit);
+            Assert(br.BreachedCount >= 1 && br.CollapsedCount == 0 && sawNeonShort,
+                $"44A Bridge local deck hit breaches without span collapse (breached={br.BreachedCount}, collapsed={br.CollapsedCount}, neon={sawNeonShort})");
+
+            // 2. Demolish river pier at Gx=4 (Gy=0..1, Gz=0..1) -> span Gx=3..5 & pylon detach!
+            for (int gy = 0; gy <= 1; gy++)
+                for (int gz = 0; gz < 2; gz++)
+                {
+                    int pi = br.GetBayIndex(4, gy, gz);
+                    if (pi >= 0) w.FireArtillery(br.Bays[pi].CenterXMm, br.Bays[pi].CenterYMm, br.Bays[pi].CenterZMm, 2600, 650, 80);
+                }
+
+            bool sawGapStop = false;
+            for (int t = 0; t < 180; t++)
+            {
+                w.Step();
+                for (int u = 0; u < w.Convoys.Count; u++)
+                    if (w.Convoys[u].State == ConvoyMotionState.StoppedBeforeGap)
+                        sawGapStop = true;
+            }
+            Assert(br.CollapsedCount >= 8 && w.RubbleMounds.Count >= 2 && sawGapStop,
+                $"44B Bridge pier severance collapses span + stops bridge runner before missing gap (collapsed={br.CollapsedCount}, gapStop={sawGapStop})");
+        }
+
+        private static void TestStage14DeterminismAndSaveLoad()
+        {
+            var wA = new DestructibleWorld(DestructScenarioId.MixedTower10Cyber90Steam, 14005u);
+            var wB = new DestructibleWorld(DestructScenarioId.MixedTower10Cyber90Steam, 14005u);
+            var stA = wA.Structures[0];
+            int c0 = stA.GetBayIndex(0, 1, 0);
+            int c1 = stA.GetBayIndex(0, 1, 3);
+            int c2 = stA.GetBayIndex(1, 1, 1);
+            int c3 = stA.GetBayIndex(1, 1, 2);
+            foreach (var w in new[] { wA, wB })
+            {
+                w.FireArtillery(stA.Bays[c0].CenterXMm, stA.Bays[c0].CenterYMm, stA.Bays[c0].CenterZMm, 3600, 740, 80);
+                w.FireArtillery(stA.Bays[c1].CenterXMm, stA.Bays[c1].CenterYMm, stA.Bays[c1].CenterZMm, 3600, 740, 80);
+                w.FireArtillery(stA.Bays[c2].CenterXMm, stA.Bays[c2].CenterYMm, stA.Bays[c2].CenterZMm, 3600, 740, 80);
+                w.FireArtillery(stA.Bays[c3].CenterXMm, stA.Bays[c3].CenterYMm, stA.Bays[c3].CenterZMm, 3600, 740, 80);
+                for (int t = 0; t < 18; t++) w.Step();
+            }
+            Assert(wA.LastStateHash == wB.LastStateHash && wA.FallingChunks.Count >= 1,
+                $"45A Mid-collapse replay parity exact with active FallingChunks={wA.FallingChunks.Count} (0x{wA.LastStateHash:X16})");
+
+            byte[] snap = wA.SerializeDeflate();
+            var wLoaded = DestructibleWorld.DeserializeDeflate(snap);
+            Assert(wLoaded.LastStateHash == wA.LastStateHash, $"45B Deflate snapshot immediate parity ({snap.Length}B)");
+            for (int t = 0; t < 60; t++) { wA.Step(); wLoaded.Step(); }
+            Assert(wA.LastStateHash == wLoaded.LastStateHash, $"45C Post-reload +60 ticks bit-exact parity (0x{wA.LastStateHash:X16})");
+        }
+
+        private static void TestStage14ThroughputScale()
+        {
+            var w = new DestructibleWorld(DestructScenarioId.FreeBlendSandbox, 14006u, 350, StructureArchetype.Skyscraper);
+            for (int i = 1; i < 16; i++)
+            {
+                int ox = (i % 4 - 1) * 28000;
+                int oz = (i / 4 - 1) * 28000;
+                if ((i & 1) == 0) w.AddSkyscraper(i, ox, oz, (i * 110) % 1000, 15000u + (uint)i);
+                else w.AddBridge(i, ox, oz, (i * 130) % 1000, 15000u + (uint)i);
+            }
+            int totalBays = 0;
+            for (int i = 0; i < w.Structures.Count; i++) totalBays += w.Structures[i].Bays.Length;
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int t = 0; t < 120; t++)
+            {
+                if (t % 10 == 0 && w.Structures.Count > 0)
+                {
+                    var st = w.Structures[(t / 10) % w.Structures.Count];
+                    var b = st.Bays[(t * 17) % st.Bays.Length];
+                    w.FireArtillery(b.CenterXMm, b.CenterYMm, b.CenterZMm, 3500, 380, 60);
+                }
+                w.Step();
+            }
+            sw.Stop();
+            double avgMs = sw.Elapsed.TotalMilliseconds / 120.0;
+            Assert(avgMs < 1.5 && totalBays >= 1500,
+                $"46A 16 mixed structures ({totalBays} bays) live bombardment + BFS throughput avg={avgMs:0.000}ms/tick (<1.5ms)");
         }
     }
 }
