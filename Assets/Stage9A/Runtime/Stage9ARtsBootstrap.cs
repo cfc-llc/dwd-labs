@@ -102,6 +102,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public bool IsPaintLabActive => PaintLabController != null && PaintLabController.IsActive;
     public Stage14DestructLabController DestructLabController { get; set; }
     public bool IsDestructLabActive => DestructLabController != null && DestructLabController.IsActive;
+    public Stage15ModLabController ModLabController { get; set; }
+    public bool IsModLabActive => ModLabController != null && ModLabController.IsActive;
     int lastAutoBattleIssueTick = -100;
     byte[] cachedGridBytes;
     string cachedTapeJson;
@@ -117,6 +119,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     Rect GetOceanLabButtonRect() => new Rect(Screen.width - 252f, 206f, 240f, 28f);
     Rect GetPaintLabButtonRect() => new Rect(Screen.width - 252f, 238f, 240f, 28f);
     Rect GetDestructLabButtonRect() => new Rect(Screen.width - 252f, 270f, 240f, 28f);
+    Rect GetModLabButtonRect() => new Rect(Screen.width - 252f, 302f, 240f, 28f);
 
     float simAccumulator;
     const float FixedSimDt = 0.05f; // 20 Hz
@@ -203,6 +206,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         PaintLabController.bootstrap = this;
         DestructLabController = GetComponent<Stage14DestructLabController>() ?? gameObject.AddComponent<Stage14DestructLabController>();
         DestructLabController.bootstrap = this;
+        ModLabController = GetComponent<Stage15ModLabController>() ?? gameObject.AddComponent<Stage15ModLabController>();
+        ModLabController.bootstrap = this;
         IsAutomatedMode = HasAutomatedArgs();
         if (!IsAutomatedMode && !Application.isBatchMode)
         {
@@ -241,7 +246,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 string.Equals(args[i], "--bench11-physics", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench12-ocean", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench13-paint", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(args[i], "--bench14-destruct", StringComparison.OrdinalIgnoreCase))
+                string.Equals(args[i], "--bench14-destruct", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench15-mod", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -263,13 +269,22 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             cameraController.cam.enabled = true;
         }
 
-        if (IsAutomatedMode || HasLanCliArgs() || HasMultiMapCliArgs() || HasLlmCliArgs() || HasPhysicsLabCliArgs() || HasOceanLabCliArgs() || HasPaintLabCliArgs() || HasDestructLabCliArgs())
+        if (IsAutomatedMode || HasLanCliArgs() || HasMultiMapCliArgs() || HasLlmCliArgs() || HasPhysicsLabCliArgs() || HasOceanLabCliArgs() || HasPaintLabCliArgs() || HasDestructLabCliArgs() || HasModLabCliArgs())
         {
-            // BenchmarkRunner, Stage9D..Stage14 controllers drive initialization
+            // BenchmarkRunner, Stage9D..Stage15 controllers drive initialization
             return;
         }
 
         InitializeMatchFromStreamingAssets();
+    }
+
+    static bool HasModLabCliArgs()
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length; i++)
+            if (string.Equals(args[i], "--modlab", StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
     }
 
     static bool HasPaintLabCliArgs()
@@ -589,6 +604,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             return PaintLabController.IsPointerOverGui(guiPt);
         if (IsDestructLabActive)
             return DestructLabController.IsPointerOverGui(guiPt);
+        if (IsModLabActive)
+            return ModLabController.IsPointerOverGui(guiPt);
         if (debugOverlay != null && !debugOverlay.showHud) return false;
         return GetLightsButtonRect().Contains(guiPt)
             || GetResetButtonRect().Contains(guiPt)
@@ -601,6 +618,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             || GetOceanLabButtonRect().Contains(guiPt)
             || GetPaintLabButtonRect().Contains(guiPt)
             || GetDestructLabButtonRect().Contains(guiPt)
+            || GetModLabButtonRect().Contains(guiPt)
             || (IsLlmDirectorActive && LlmController.IsPointerOverGui(guiPt))
             || (LockstepController != null && LockstepController.IsPointerOverLanGui(guiPt));
     }
@@ -1318,7 +1336,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             }
         }
         if (!IsInitialized || IsAutomatedMode || World == null) return;
-        if (IsLockstepActive || IsMultiMapActive || IsLlmArenaActive || IsPhysicsLabActive || IsOceanLabActive || IsPaintLabActive || IsDestructLabActive) return;
+        if (IsLockstepActive || IsMultiMapActive || IsLlmArenaActive || IsPhysicsLabActive || IsOceanLabActive || IsPaintLabActive || IsDestructLabActive || IsModLabActive) return;
         if (AutoBattleEnabled && World.CurrentTick - lastAutoBattleIssueTick >= 20)
         {
             IssueAutoBattleForTeam(Team.Blue);
@@ -1941,7 +1959,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     void OnGUI()
     {
         if (!IsInitialized || World == null) return;
-        if (IsPhysicsLabActive || IsOceanLabActive || IsPaintLabActive || IsDestructLabActive) return;
+        if (IsPhysicsLabActive || IsOceanLabActive || IsPaintLabActive || IsDestructLabActive || IsModLabActive) return;
         if (Stage8Capture.IsCapturing) return;
 
         if (whiteTex == null)
@@ -2126,6 +2144,16 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 GUI.color = Color.white;
                 if (GUI.Button(dRect, "14 多风格建筑破坏 [F12]"))
                     DestructLabController.ToggleActive();
+            }
+
+            if (!IsLockstepActive && !IsMultiMapActive && !IsLlmArenaActive && !IsPhysicsLabActive && !IsOceanLabActive && ModLabController != null)
+            {
+                Rect modRect = GetModLabButtonRect();
+                GUI.color = new Color(0.18f, 0.34f, 0.44f, 0.94f);
+                GUI.DrawTexture(modRect, whiteTex);
+                GUI.color = Color.white;
+                if (GUI.Button(modRect, "15 MOD三层架构验证 [F5]"))
+                    ModLabController.ToggleActive();
             }
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.68f);

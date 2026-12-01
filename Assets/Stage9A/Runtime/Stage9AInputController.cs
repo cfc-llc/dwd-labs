@@ -42,7 +42,7 @@ public class Stage9AInputController : MonoBehaviour
     {
         if (bootstrap == null || bootstrap.IsAutomatedMode) return;
         var kbCheck = Keyboard.current;
-        if (bootstrap.IsPhysicsLabActive || bootstrap.IsOceanLabActive || bootstrap.IsPaintLabActive || bootstrap.IsDestructLabActive) return;
+        if (bootstrap.IsPhysicsLabActive || bootstrap.IsOceanLabActive || bootstrap.IsPaintLabActive || bootstrap.IsDestructLabActive || bootstrap.IsModLabActive) return;
         if (kbCheck != null && kbCheck.f6Key.wasPressedThisFrame && bootstrap.PhysicsLabController != null && !bootstrap.IsLockstepActive && !bootstrap.IsMultiMapActive && !bootstrap.IsLlmArenaActive)
         {
             bootstrap.PhysicsLabController.ToggleActive();
@@ -61,6 +61,11 @@ public class Stage9AInputController : MonoBehaviour
         if (kbCheck != null && kbCheck.f12Key.wasPressedThisFrame && bootstrap.DestructLabController != null && !bootstrap.IsLockstepActive && !bootstrap.IsMultiMapActive && !bootstrap.IsLlmArenaActive && !bootstrap.IsPhysicsLabActive && !bootstrap.IsOceanLabActive && !bootstrap.IsPaintLabActive)
         {
             bootstrap.DestructLabController.ToggleActive();
+            return;
+        }
+        if (kbCheck != null && kbCheck.f5Key.wasPressedThisFrame && bootstrap.ModLabController != null && !bootstrap.IsLockstepActive && !bootstrap.IsMultiMapActive && !bootstrap.IsLlmArenaActive && !bootstrap.IsPhysicsLabActive && !bootstrap.IsOceanLabActive && !bootstrap.IsPaintLabActive && !bootstrap.IsDestructLabActive)
+        {
+            bootstrap.ModLabController.ToggleActive();
             return;
         }
         if (!bootstrap.IsInitialized) return;

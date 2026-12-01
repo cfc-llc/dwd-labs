@@ -56,7 +56,8 @@ namespace Dwd.SimCore.Tests
                 bool stage11Only = args.Length > 0 && args[0] == "--stage11-only";
                 bool stage12Only = args.Length > 0 && args[0] == "--stage12-only";
                 bool stage14Only = args.Length > 0 && args[0] == "--stage14-only";
-                RunAllTests(stage11Only, stage12Only, stage14Only);
+                bool stage15Only = args.Length > 0 && args[0] == "--stage15-only";
+                RunAllTests(stage11Only, stage12Only, stage14Only, stage15Only);
                 Console.WriteLine("ALL SIMCORE TESTS PASSED");
                 return 0;
             }
@@ -73,8 +74,13 @@ namespace Dwd.SimCore.Tests
             Console.WriteLine("  PASS: " + msg);
         }
 
-        private static void RunAllTests(bool stage11Only = false, bool stage12Only = false, bool stage14Only = false)
+        private static void RunAllTests(bool stage11Only = false, bool stage12Only = false, bool stage14Only = false, bool stage15Only = false)
         {
+            if (stage15Only)
+            {
+                RunStage15Tests();
+                return;
+            }
             if (stage14Only)
             {
                 RunStage14Tests();
@@ -252,6 +258,29 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[46] Stage 14 Headless 16-structure (>1,500 bays) live bombardment throughput (<1.5ms/tick)");
             TestStage14ThroughputScale();
+
+            RunStage15Tests();
+        }
+
+        private static void RunStage15Tests()
+        {
+            Console.WriteLine("[47] Stage 15 Tier 1 topological sort, wildcard/tag patches, provenance dump & cycle/JSON quarantine");
+            TestStage15Tier1TopologicalSortAndProvenance();
+
+            Console.WriteLine("[48] Stage 15 Tier 2 ModSandboxVm EMP/vampire replay & Deflate save/load bit-exact parity");
+            TestStage15Tier2SandboxReplayAndSaveLoad();
+
+            Console.WriteLine("[49] Stage 15 Tier 2 sandbox security whitelist block & infinite-loop fuel-limit quarantine");
+            TestStage15Tier2SecurityAndFuelQuarantine();
+
+            Console.WriteLine("[50] Stage 15 Tier 3 real compiled Tier3OrbitalBeaconMod.dll opt-in gate, execution & try/catch fault isolation");
+            TestStage15Tier3CompiledDllAndFaultIsolation();
+
+            Console.WriteLine("[51] Stage 15 Lockstep ModSetHash handshake verification & live disk hot-reload delta");
+            TestStage15LockstepHandshakeAndHotReload();
+
+            Console.WriteLine("[52] Stage 15 All-3-Tiers 200-unit combat throughput benchmark (<1.5ms/tick)");
+            TestStage15AllTiersThroughput200();
         }
 
         private static void TestFix32Math()
@@ -2974,6 +3003,312 @@ namespace Dwd.SimCore.Tests
             double avgMs = sw.Elapsed.TotalMilliseconds / 120.0;
             Assert(avgMs < 1.5 && totalBays >= 1500,
                 $"46A 16 mixed structures ({totalBays} bays) live bombardment + BFS throughput avg={avgMs:0.000}ms/tick (<1.5ms)");
+        }
+
+        private static string FindUnityRepoRoot()
+        {
+            string dir = AppContext.BaseDirectory;
+            for (int i = 0; i < 10 && !string.IsNullOrEmpty(dir); i++)
+            {
+                if (Directory.Exists(Path.Combine(dir, "ModSdkSamples"))) return dir;
+                dir = Directory.GetParent(dir)?.FullName;
+            }
+            return Path.GetFullPath(".");
+        }
+
+        private static string CreateTempModPackDir(string tag)
+        {
+            string root = Path.Combine(Path.GetTempPath(), $"dwd_modtest_{tag}_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(root);
+            return root;
+        }
+
+        private static void WriteTempModFile(string modsRoot, string modId, string relPath, string content)
+        {
+            string p = Path.Combine(modsRoot, modId, relPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(p));
+            File.WriteAllText(p, content, new UTF8Encoding(false));
+        }
+
+        private static void TestStage15Tier1TopologicalSortAndProvenance()
+        {
+            string tmp = CreateTempModPackDir("t1");
+            try
+            {
+                // Valid heavy tank unit mod (order hint 10)
+                WriteTempModFile(tmp, "mod_t1_nuclear_heavy", "mod.json",
+                    "{\n  \"id\": \"mod_t1_nuclear_heavy\",\n  \"name\": \"Nuclear Heavy\",\n  \"version\": \"1.0.0\",\n  \"tier\": 1,\n  \"load_order_hint\": 10,\n  \"units\": [{\n    \"id\": \"PLA_NuclearHeavy\", \"display_name\": \"Nuclear\", \"role\": \"GroundTank\", \"team_hint\": 1,\n    \"max_hp\": 920, \"armor_mm\": 210, \"damage\": 165, \"range_mm\": 38000, \"reload_ticks\": 30, \"move_speed_mm_s\": 6800,\n    \"weapon_name\": \"150mm_Plasma\", \"tags\": [\"PLA\", \"Heavy\", \"Nuclear\"]\n  }]\n}\n");
+
+                // Overhaul patch mod depending on mod_t1_nuclear_heavy (order hint intentionally LOW to test topo override!)
+                WriteTempModFile(tmp, "mod_t1_railgun_overhaul", "mod.json",
+                    "{\n  \"id\": \"mod_t1_railgun_overhaul\",\n  \"name\": \"Railgun Overhaul\",\n  \"version\": \"1.2.0\",\n  \"tier\": 1,\n  \"load_order_hint\": 1,\n  \"dependencies\": [\"mod_t1_nuclear_heavy\"],\n  \"patches\": [\n" +
+                    "    { \"target\": \"PLA_*\", \"field\": \"weapon_name\", \"op\": \"replace\", \"str_value\": \"155mm_Railgun\" },\n" +
+                    "    { \"target\": \"PLA_HeavyTank\", \"field\": \"damage\", \"op\": \"replace\", \"int_value\": 220 },\n" +
+                    "    { \"target\": \"*\", \"target_tag\": \"Heavy\", \"field\": \"damage\", \"op\": \"mul\", \"int_value\": 1350 },\n" +
+                    "    { \"target\": \"PLA_NuclearHeavy\", \"field\": \"max_hp\", \"op\": \"add\", \"int_value\": 180 },\n" +
+                    "    { \"target\": \"PLA_*\", \"field\": \"tags\", \"op\": \"add_tag\", \"str_value\": \"RailgunUpgraded\" }\n" +
+                    "  ]\n}\n");
+
+                // Cyclic pair + bad JSON
+                WriteTempModFile(tmp, "mod_cycle_a", "mod.json",
+                    "{ \"id\": \"mod_cycle_a\", \"tier\": 1, \"dependencies\": [\"mod_cycle_b\"] }");
+                WriteTempModFile(tmp, "mod_cycle_b", "mod.json",
+                    "{ \"id\": \"mod_cycle_b\", \"tier\": 1, \"dependencies\": [\"mod_cycle_a\"] }");
+                WriteTempModFile(tmp, "mod_fault_bad_json", "mod.json",
+                    "{\n  \"id\": \"mod_fault_bad_json\",\n  \"name\": \"Broken\"\n  \"tier\": 1\n}");
+
+                var enabled = new HashSet<string>(StringComparer.Ordinal)
+                {
+                    "mod_t1_nuclear_heavy", "mod_t1_railgun_overhaul", "mod_cycle_a", "mod_cycle_b", "mod_fault_bad_json"
+                };
+
+                ModBakeResult bake = ModCatalogBaker.Bake(tmp, enabled, allowUnsafeTier3Dlls: false, writeEffectiveDump: true);
+                Assert(bake.ResolvedLoadOrder.Count == 2 &&
+                       bake.ResolvedLoadOrder[0].Id == "mod_t1_nuclear_heavy" &&
+                       bake.ResolvedLoadOrder[1].Id == "mod_t1_railgun_overhaul",
+                    $"47A Kahn topo sort placed dependency before dependent despite low hint ({bake.ResolvedLoadOrder[0].Id} -> {bake.ResolvedLoadOrder[1].Id})");
+
+                var plaHeavy = bake.GetUnit("PLA_HeavyTank");
+                var plaNuke = bake.GetUnit("PLA_NuclearHeavy");
+                // PLA_HeavyTank: 120 -> replace 220 -> mul 1350‰ = 297
+                Assert(plaHeavy != null && plaHeavy.Damage == 297 && plaHeavy.WeaponName == "155mm_Railgun" && plaHeavy.HasTag("RailgunUpgraded"),
+                    $"47B Wildcard PLA_* & tag:Heavy mul patches baked cleanly (HeavyDmg={plaHeavy.Damage}, weapon={plaHeavy.WeaponName}, provSteps={plaHeavy.Provenance["damage"].Steps.Count})");
+                Assert(plaNuke != null && plaNuke.MaxHp == 1100 && plaNuke.Damage == 222,
+                    $"47C New unit PLA_NuclearHeavy received +180 HP add & 1.35x Heavy mul (MaxHp={plaNuke.MaxHp}, Dmg={plaNuke.Damage})");
+                Assert(bake.QuarantinedModIds.Contains("mod_fault_bad_json") &&
+                       bake.QuarantinedModIds.Contains("mod_cycle_a") &&
+                       bake.QuarantinedModIds.Contains("mod_cycle_b"),
+                    $"47D Cycle deps & broken JSON isolated cleanly without breaking valid mods (quarantined={bake.QuarantinedModIds.Count})");
+                Assert(!string.IsNullOrEmpty(bake.EffectiveDumpPath) && File.Exists(bake.EffectiveDumpPath) && File.ReadAllText(bake.EffectiveDumpPath).Contains("mod_t1_railgun_overhaul"),
+                    $"47E Flattened effective_dump.json written with provenance trail ({new FileInfo(bake.EffectiveDumpPath).Length}B)");
+            }
+            finally
+            {
+                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            }
+        }
+
+        private static void TestStage15Tier2SandboxReplayAndSaveLoad()
+        {
+            string tmp = CreateTempModPackDir("t2");
+            try
+            {
+                WriteTempModFile(tmp, "mod_t2_emp_vampire", "mod.json",
+                    "{ \"id\": \"mod_t2_emp_vampire\", \"name\": \"EMP+Vamp\", \"version\": \"1.0.0\", \"tier\": 2, \"scripts\": [\"scripts/emp_vampire.dwdscript\"] }");
+                WriteTempModFile(tmp, "mod_t2_emp_vampire", "scripts/emp_vampire.dwdscript",
+                    "hook on_hit(attacker, target, damage)\n" +
+                    "    if has_tag(attacker, \"Heavy\") then\n" +
+                    "        apply_slow(target, 400, 45)\n" +
+                    "        spawn_fx(target, \"emp_ring\")\n" +
+                    "        local drain = damage * 250 / 1000\n" +
+                    "        if drain > 0 then\n" +
+                    "            add_shield(attacker, drain)\n" +
+                    "            spawn_fx(attacker, \"vamp_pulse\")\n" +
+                    "        end\n" +
+                    "    end\n" +
+                    "end\n" +
+                    "hook on_kill(attacker, victim)\n" +
+                    "    if get_team(attacker) == 1 then\n" +
+                    "        heal_unit(attacker, 120)\n" +
+                    "    end\n" +
+                    "end\n");
+
+                var enabled = new HashSet<string> { "mod_t2_emp_vampire" };
+                var bakeA = ModCatalogBaker.Bake(tmp, enabled, false, false);
+                var bakeB = ModCatalogBaker.Bake(tmp, enabled, false, false);
+
+                var wA = new ModBattleWorld(bakeA, ModScenarioId.Tier2EmpVampireScript);
+                var wB = new ModBattleWorld(bakeB, ModScenarioId.Tier2EmpVampireScript);
+                for (int t = 0; t < 100; t++) { wA.Step(); wB.Step(); }
+
+                Assert(wA.LastStateHash == wB.LastStateHash && wA.TotalEmpSlowsApplied > 0 && wA.TotalVampShieldsGained > 0,
+                    $"48A Tier 2 script EMP slow & vampire shield active + 100-tick bit-exact replay (hash=0x{wA.LastStateHash:X16}, slows={wA.TotalEmpSlowsApplied}, shield={wA.TotalVampShieldsGained})");
+
+                byte[] snap = wA.SerializeDeflate();
+                var wLoaded = ModBattleWorld.DeserializeDeflate(snap, bakeA);
+                Assert(wLoaded.LastStateHash == wA.LastStateHash, $"48B Tier 2 Deflate snapshot parity ({snap.Length}B)");
+
+                for (int t = 0; t < 100; t++) { wA.Step(); wLoaded.Step(); }
+                Assert(wA.LastStateHash == wLoaded.LastStateHash,
+                    $"48C Post-reload +100 ticks bit-exact parity (hash=0x{wLoaded.LastStateHash:X16})");
+            }
+            finally
+            {
+                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            }
+        }
+
+        private static void TestStage15Tier2SecurityAndFuelQuarantine()
+        {
+            string tmp = CreateTempModPackDir("t2sec");
+            try
+            {
+                WriteTempModFile(tmp, "mod_hostile_api", "mod.json",
+                    "{ \"id\": \"mod_hostile_api\", \"tier\": 2, \"scripts\": [\"scripts/steal.dwdscript\"] }");
+                WriteTempModFile(tmp, "mod_hostile_api", "scripts/steal.dwdscript",
+                    "hook on_tick(tick)\n    io_read_file(\"C:/Windows/win.ini\")\nend\n");
+
+                WriteTempModFile(tmp, "mod_hostile_loop", "mod.json",
+                    "{ \"id\": \"mod_hostile_loop\", \"tier\": 2, \"scripts\": [\"scripts/loop.dwdscript\"] }");
+                WriteTempModFile(tmp, "mod_hostile_loop", "scripts/loop.dwdscript",
+                    "hook on_tick(tick)\n    local x = 0\n    while 1 == 1 do\n        x = x + 1\n    end\nend\n");
+
+                WriteTempModFile(tmp, "mod_benign_shield", "mod.json",
+                    "{ \"id\": \"mod_benign_shield\", \"tier\": 2, \"scripts\": [\"scripts/benign.dwdscript\"] }");
+                WriteTempModFile(tmp, "mod_benign_shield", "scripts/benign.dwdscript",
+                    "hook on_tick(tick)\n    if tick == 2 then\n        add_shield(0, 77)\n    end\nend\n");
+
+                var enabled = new HashSet<string> { "mod_hostile_api", "mod_hostile_loop", "mod_benign_shield" };
+                var bake = ModCatalogBaker.Bake(tmp, enabled, false, false);
+
+                bool blockedApi = bake.QuarantinedModIds.Contains("mod_hostile_api") &&
+                                  bake.Diagnostics.Exists(d => d.ModId == "mod_hostile_api" && d.Code == "SECURITY_BLOCKED" && d.Line == 2);
+                Assert(blockedApi, "49A Load-time sandbox rejected unauthorized io_read_file() with SECURITY_BLOCKED at line 2");
+
+                var w = new ModBattleWorld(bake, ModScenarioId.FaultQuarantineShowcase);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                for (int t = 0; t < 10; t++) w.Step();
+                sw.Stop();
+
+                bool loopQuarantined = bake.ScriptRuntimes.Exists(r => r.ModId == "mod_hostile_loop" && r.IsQuarantined) &&
+                                       bake.Diagnostics.Exists(d => d.ModId == "mod_hostile_loop" && d.Code == "FUEL_LIMIT");
+                var benignRt = bake.ScriptRuntimes.Find(r => r.ModId == "mod_benign_shield");
+                Assert(loopQuarantined && sw.Elapsed.TotalMilliseconds < 25.0,
+                    $"49B Infinite loop trapped deterministically by 2048-op fuel cap & quarantined in {sw.Elapsed.TotalMilliseconds:0.00}ms");
+                Assert(benignRt != null && !benignRt.IsQuarantined && w.TotalVampShieldsGained >= 77,
+                    $"49C Benign Tier 2 mod kept running unharmed after sibling mod quarantined (shield={w.TotalVampShieldsGained})");
+            }
+            finally
+            {
+                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            }
+        }
+
+        private static void TestStage15Tier3CompiledDllAndFaultIsolation()
+        {
+            string repoRoot = FindUnityRepoRoot();
+            string dllSrc = Path.Combine(repoRoot, "ModSdkSamples", "Tier3OrbitalBeaconMod", "bin", "Release", "netstandard2.1", "Tier3OrbitalBeaconMod.dll");
+            Assert(File.Exists(dllSrc), $"50A Built Tier3OrbitalBeaconMod.dll located at {dllSrc}");
+
+            string tmp = CreateTempModPackDir("t3");
+            try
+            {
+                string dllDst = Path.Combine(tmp, "mod_t3_orbital_beacon", "plugins", "Tier3OrbitalBeaconMod.dll");
+                Directory.CreateDirectory(Path.GetDirectoryName(dllDst));
+                File.Copy(dllSrc, dllDst, true);
+
+                WriteTempModFile(tmp, "mod_t3_orbital_beacon", "mod.json",
+                    "{\n  \"id\": \"mod_t3_orbital_beacon\",\n  \"name\": \"Orbital Beacon\",\n  \"version\": \"1.0.0\",\n  \"tier\": 3,\n" +
+                    "  \"plugin_dll\": \"plugins/Tier3OrbitalBeaconMod.dll\",\n  \"plugin_type\": \"Tier3OrbitalBeaconMod.OrbitalBeaconPlugin\"\n}");
+
+                var enabled = new HashSet<string> { "mod_t3_orbital_beacon" };
+
+                // 1. Security gate OFF -> refused cleanly
+                var bakeLocked = ModCatalogBaker.Bake(tmp, enabled, allowUnsafeTier3Dlls: false, writeEffectiveDump: false);
+                Assert(bakeLocked.Tier3Plugins.Count == 0 && bakeLocked.Diagnostics.Exists(d => d.Code == "TIER3_GATE_LOCKED"),
+                    "50B Tier 3 DLL blocked cleanly while opt-in security gate is OFF");
+
+                // 2. Security gate ON -> loads via byte[] (zero file lock), executes deterministic orbital strikes
+                var bakeA = ModCatalogBaker.Bake(tmp, enabled, allowUnsafeTier3Dlls: true, writeEffectiveDump: false);
+                var bakeB = ModCatalogBaker.Bake(tmp, enabled, allowUnsafeTier3Dlls: true, writeEffectiveDump: false);
+                Assert(bakeA.Tier3Plugins.Count == 1 && bakeA.Tier3Plugins[0].Instance != null,
+                    $"50C Real compiled Tier3OrbitalBeaconMod.dll loaded via byte[] (sha={bakeA.Tier3Plugins[0].Sha256Hex.Substring(0, 12)})");
+
+                var wA = new ModBattleWorld(bakeA, ModScenarioId.Tier3OrbitalBeaconDll);
+                var wB = new ModBattleWorld(bakeB, ModScenarioId.Tier3OrbitalBeaconDll);
+                bool sawBeamFx = false;
+                var fxBuf = new List<ModBattleFxEvent>();
+                for (int t = 0; t < 80; t++)
+                {
+                    wA.Step();
+                    wB.Step();
+                    wA.DrainFxEvents(fxBuf);
+                    if (fxBuf.Exists(e => e.Kind == ModFxKind.OrbitalBeam)) sawBeamFx = true;
+                }
+                Assert(wA.TotalOrbitalDamageDealt > 0 && sawBeamFx && wA.LastStateHash == wB.LastStateHash,
+                    $"50D Tier 3 C# DLL fired orbital ion strike deterministically (dmg={wA.TotalOrbitalDamageDealt}, hash=0x{wA.LastStateHash:X16})");
+
+                // 3. Throwing C# DLL class quarantined via try/catch without crashing host
+                WriteTempModFile(tmp, "mod_t3_fault", "mod.json",
+                    "{\n  \"id\": \"mod_t3_fault\",\n  \"tier\": 3,\n" +
+                    "  \"plugin_dll\": \"../mod_t3_orbital_beacon/plugins/Tier3OrbitalBeaconMod.dll\",\n" +
+                    "  \"plugin_type\": \"Tier3OrbitalBeaconMod.FaultyThrowPlugin\"\n}");
+                var faultSet = new HashSet<string> { "mod_t3_fault" };
+                var bakeFault = ModCatalogBaker.Bake(tmp, faultSet, allowUnsafeTier3Dlls: true, writeEffectiveDump: false);
+                var wFault = new ModBattleWorld(bakeFault, ModScenarioId.FaultQuarantineShowcase);
+                wFault.Step();
+                Assert(bakeFault.Tier3Plugins.Count == 1 && bakeFault.Tier3Plugins[0].IsQuarantined &&
+                       bakeFault.Diagnostics.Exists(d => d.ModId == "mod_t3_fault" && d.Code == "PLUGIN_RUNTIME_FAULT"),
+                    "50E Throwing Tier 3 C# plugin caught via try/catch & quarantined cleanly");
+            }
+            finally
+            {
+                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            }
+        }
+
+        private static void TestStage15LockstepHandshakeAndHotReload()
+        {
+            string tmp = CreateTempModPackDir("lock");
+            try
+            {
+                WriteTempModFile(tmp, "mod_a", "mod.json",
+                    "{ \"id\": \"mod_a\", \"version\": \"1.0.0\", \"tier\": 1, \"patches\": [{ \"target\": \"PLA_HeavyTank\", \"field\": \"damage\", \"op\": \"add\", \"int_value\": 50 }] }");
+                var en = new HashSet<string> { "mod_a" };
+
+                var hostBake = ModCatalogBaker.Bake(tmp, en, false, false);
+                var clientMatch = ModCatalogBaker.Bake(tmp, en, false, false);
+                Assert(ModCatalogBaker.VerifyLockstepModHandshake(hostBake, clientMatch, out string okMsg),
+                    $"51A Identical disk ModSet passed Lockstep handshake ({okMsg})");
+
+                // Simulate disk edit + live hot-reload without restarting
+                WriteTempModFile(tmp, "mod_a", "mod.json",
+                    "{ \"id\": \"mod_a\", \"version\": \"1.0.0\", \"tier\": 1, \"patches\": [{ \"target\": \"PLA_HeavyTank\", \"field\": \"damage\", \"op\": \"add\", \"int_value\": 55 }] }");
+                var clientEdited = ModCatalogBaker.Bake(tmp, en, false, false);
+                Assert(!ModCatalogBaker.VerifyLockstepModHandshake(hostBake, clientEdited, out string failMsg),
+                    $"51B Single-integer disk edit detected by ModSetHash mismatch & rejected ({failMsg})");
+            }
+            finally
+            {
+                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            }
+        }
+
+        private static void TestStage15AllTiersThroughput200()
+        {
+            string repoRoot = FindUnityRepoRoot();
+            string dllSrc = Path.Combine(repoRoot, "ModSdkSamples", "Tier3OrbitalBeaconMod", "bin", "Release", "netstandard2.1", "Tier3OrbitalBeaconMod.dll");
+            string tmp = CreateTempModPackDir("perf");
+            try
+            {
+                string dllDst = Path.Combine(tmp, "mod_t3", "plugins", "Tier3OrbitalBeaconMod.dll");
+                Directory.CreateDirectory(Path.GetDirectoryName(dllDst));
+                File.Copy(dllSrc, dllDst, true);
+
+                WriteTempModFile(tmp, "mod_t1", "mod.json",
+                    "{ \"id\": \"mod_t1\", \"tier\": 1, \"patches\": [{ \"target\": \"PLA_*\", \"field\": \"damage\", \"op\": \"mul\", \"int_value\": 1250 }] }");
+                WriteTempModFile(tmp, "mod_t2", "mod.json",
+                    "{ \"id\": \"mod_t2\", \"tier\": 2, \"scripts\": [\"scripts/t2.dwdscript\"] }");
+                WriteTempModFile(tmp, "mod_t2", "scripts/t2.dwdscript",
+                    "hook on_hit(a, b, d)\n    if has_tag(a, \"Heavy\") then\n        apply_slow(b, 300, 20)\n        add_shield(a, 15)\n    end\nend\n");
+                WriteTempModFile(tmp, "mod_t3", "mod.json",
+                    "{ \"id\": \"mod_t3\", \"tier\": 3, \"plugin_dll\": \"plugins/Tier3OrbitalBeaconMod.dll\", \"plugin_type\": \"Tier3OrbitalBeaconMod.OrbitalBeaconPlugin\" }");
+
+                var bake = ModCatalogBaker.Bake(tmp, new HashSet<string> { "mod_t1", "mod_t2", "mod_t3" }, allowUnsafeTier3Dlls: true, writeEffectiveDump: false);
+                var w = new ModBattleWorld(bake, ModScenarioId.Tier3OrbitalBeaconDll);
+                w.SpawnStressScale(200);
+
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                for (int t = 0; t < 100; t++) w.Step();
+                sw.Stop();
+                double avgMs = sw.Elapsed.TotalMilliseconds / 100.0;
+                Assert(avgMs < 1.5 && w.UnitCount == 200,
+                    $"52A All-3-Tiers 200-unit combined combat throughput avg={avgMs:0.000}ms/tick (<1.5ms, emp={w.TotalEmpSlowsApplied}, orbitalDmg={w.TotalOrbitalDamageDealt})");
+            }
+            finally
+            {
+                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            }
         }
     }
 }

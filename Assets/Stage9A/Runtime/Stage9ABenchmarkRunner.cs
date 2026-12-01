@@ -119,6 +119,13 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                 ctrl14.StartBenchFromArgs(args);
                 return;
             }
+            if (string.Equals(args[i], "--bench15-mod", StringComparison.OrdinalIgnoreCase))
+            {
+                var ctrl15 = GetComponent<Stage15ModLabController>() ?? gameObject.AddComponent<Stage15ModLabController>();
+                ctrl15.bootstrap = bootstrap;
+                ctrl15.StartBenchFromArgs(args);
+                return;
+            }
         }
     }
 
