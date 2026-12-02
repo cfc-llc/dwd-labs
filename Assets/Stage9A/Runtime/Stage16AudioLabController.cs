@@ -55,7 +55,7 @@ public class Stage16AudioLabController : MonoBehaviour
     // Runtime controls
     BlastAudioSourceMode blastSourceMode = BlastAudioSourceMode.HybridRealDry;
     RadioPresetMode radioPreset = RadioPresetMode.AnalogVhfFm;
-    TtsEngineMode voiceEngine = TtsEngineMode.KokoroCpu;
+    TtsEngineMode voiceEngine = TtsEngineMode.Qwen3Gpu;
     TextSourceMode textSource = TextSourceMode.RuleTemplate;
     AudioOrdnanceKind selectedOrdnance = AudioOrdnanceKind.Howitzer155mm;
     AudioSurfaceMaterial selectedMaterial = AudioSurfaceMaterial.Steel;
@@ -199,7 +199,7 @@ public class Stage16AudioLabController : MonoBehaviour
         World = new AcousticPhysicsWorld { SpeedOfSoundEnabled = true, ListenerXMm = 0, ListenerZMm = 0 };
         BuildRangeEnvironment();
         UpdateCamera();
-        StartCoroutine(BootTtsSidecarRoutine(preloadQwen: false));
+        StartCoroutine(BootTtsSidecarRoutine(preloadQwen: true));
     }
 
     public void ExitLab()
@@ -475,6 +475,8 @@ public class Stage16AudioLabController : MonoBehaviour
         if (!string.IsNullOrEmpty(probe.Result))
         {
             ParseTtsHealth(probe.Result);
+            if (preloadQwen && ttsOnline && !qwenReady)
+                StartCoroutine(PollQwenWarmupRoutine());
             yield break;
         }
 
@@ -487,7 +489,7 @@ public class Stage16AudioLabController : MonoBehaviour
             yield break;
         }
 
-        ttsStatusText = preloadQwen ? "启动 Kokoro+Qwen3-TTS 服务中..." : "启动 Kokoro CPU 语音服务中...";
+        ttsStatusText = preloadQwen ? "正在启动后端并预热 Qwen3-1.7B (CUDA图约18s)..." : "启动 Kokoro CPU 语音服务中...";
         try
         {
             int selfPid = Process.GetCurrentProcess().Id;
@@ -509,7 +511,7 @@ public class Stage16AudioLabController : MonoBehaviour
             yield break;
         }
 
-        float deadline = Time.realtimeSinceStartup + (preloadQwen ? 60f : 25f);
+        float deadline = Time.realtimeSinceStartup + 25f;
         while (Time.realtimeSinceStartup < deadline)
         {
             Task<string> poll = TryGetHealthJsonAsync($"http://127.0.0.1:{TtsPort}/health");
@@ -517,11 +519,30 @@ public class Stage16AudioLabController : MonoBehaviour
             if (!string.IsNullOrEmpty(poll.Result))
             {
                 ParseTtsHealth(poll.Result);
+                if (preloadQwen && ttsOnline && !qwenReady)
+                    StartCoroutine(PollQwenWarmupRoutine());
                 yield break;
             }
             yield return new WaitForSecondsRealtime(0.4f);
         }
         ttsStatusText = "TTS 启动超时";
+    }
+
+    bool qwenWarmupPolling;
+    IEnumerator PollQwenWarmupRoutine()
+    {
+        if (qwenWarmupPolling) yield break;
+        qwenWarmupPolling = true;
+        float deadline = Time.realtimeSinceStartup + 75f;
+        while (IsActive && ttsOnline && !qwenReady && Time.realtimeSinceStartup < deadline)
+        {
+            yield return new WaitForSecondsRealtime(0.8f);
+            Task<string> poll = TryGetHealthJsonAsync($"http://127.0.0.1:{TtsPort}/health");
+            while (!poll.IsCompleted) yield return null;
+            if (!string.IsNullOrEmpty(poll.Result))
+                ParseTtsHealth(poll.Result);
+        }
+        qwenWarmupPolling = false;
     }
 
     IEnumerator EnsureLocalLlmRunningRoutine()
@@ -596,7 +617,12 @@ public class Stage16AudioLabController : MonoBehaviour
     {
         ttsOnline = json.Contains("\"kokoro_ready\": true") || json.Contains("\"kokoro_ready\":true");
         qwenReady = json.Contains("\"qwen_ready\": true") || json.Contains("\"qwen_ready\":true");
-        ttsStatusText = ttsOnline ? (qwenReady ? "Kokoro(CPU)+Qwen3-TTS(GPU) 就绪" : "Kokoro(CPU)就绪 | Qwen按需首载") : "TTS异常";
+        bool qLoading = json.Contains("\"qwen_loading\": true") || json.Contains("\"qwen_loading\":true");
+        ttsStatusText = ttsOnline
+            ? (qwenReady ? "Qwen3-1.7B(GPU真情绪·极速) + Kokoro 就绪"
+                : (qLoading ? "正在预热 Qwen3-1.7B (CUDA图加速约18s，可先试爆炸)..."
+                    : "Kokoro(CPU)就绪 | Qwen1.7B按需首载"))
+            : "TTS异常";
     }
 
     // ==================== Explosion Triggering & Visual/Audio Sync ====================
@@ -765,7 +791,7 @@ public class Stage16AudioLabController : MonoBehaviour
         World.EnqueueRadioReport(roleId, emo, lineText, EmotionKeys[(int)emo]);
 
         if (voiceEngine == TtsEngineMode.Qwen3Gpu && !qwenReady)
-            ttsStatusText = "首次加载 Qwen3-TTS GPU (请稍候约6s)...";
+            ttsStatusText = "正在加载/预热 Qwen3-1.7B GPU (首次约18s，后续~1.8s)...";
 
         if (!ttsOnline)
             yield return BootTtsSidecarRoutine(voiceEngine == TtsEngineMode.Qwen3Gpu);
@@ -785,7 +811,7 @@ public class Stage16AudioLabController : MonoBehaviour
                 lastTtsVramMb = res.VramMb;
                 lastSpeakerTag = res.SpeakerTag;
                 if (engStr == "qwen") qwenReady = true;
-                ttsStatusText = ttsOnline ? (qwenReady ? "Kokoro(CPU)+Qwen3-TTS(GPU) 就绪" : "Kokoro(CPU)就绪") : "TTS异常";
+                ttsStatusText = ttsOnline ? (qwenReady ? "Qwen3-1.7B(GPU真情绪·极速) + Kokoro 就绪" : "Kokoro(CPU)就绪") : "TTS异常";
 
                 // Convert to mono float[] for clean radio DSP & optional export
                 float[] mono = pcm;
@@ -1232,7 +1258,7 @@ public class Stage16AudioLabController : MonoBehaviour
         float topH = 38f * sc;
         topBarRect = new Rect(10f, 8f, Screen.width - 20f, topH);
         DrawBox(topBarRect, new Color(0.06f, 0.08f, 0.12f, 0.90f));
-        string engName = voiceEngine == TtsEngineMode.Qwen3Gpu ? "Qwen3-TTS-0.6B(GPU)" : "Kokoro-82M(CPU)";
+        string engName = voiceEngine == TtsEngineMode.Qwen3Gpu ? "Qwen3-1.7B(GPU真情绪·极速)" : "Kokoro-82M(CPU对照·无情绪)";
         string blastName = blastSourceMode == BlastAudioSourceMode.HybridRealDry ? "真实干声+物理声学" : "纯程序化(无正弦)";
         string presetName = radioPreset == RadioPresetMode.AnalogVhfFm ? "VHF模拟电台" : (radioPreset == RadioPresetMode.DigitalPrc152 ? "PRC-152数字加密" : "车载内通");
         GUI.Label(new Rect(20f, 13f, topBarRect.width - 20f, 26f * sc),
@@ -1317,10 +1343,10 @@ public class Stage16AudioLabController : MonoBehaviour
         ry += 26f * sc;
 
         float halfW = (rw - 6f) * 0.5f;
-        if (GUI.Button(new Rect(rx, ry, halfW, 26f * sc), "Kokoro-82M (纯CPU ~2s)", voiceEngine == TtsEngineMode.KokoroCpu ? btnActiveStyle : btnSmallStyle))
-            voiceEngine = TtsEngineMode.KokoroCpu;
-        if (GUI.Button(new Rect(rx + halfW + 6f, ry, halfW, 26f * sc), "Qwen3-TTS (GPU情绪 ~30s)", voiceEngine == TtsEngineMode.Qwen3Gpu ? btnActiveStyle : btnSmallStyle))
+        if (GUI.Button(new Rect(rx, ry, halfW, 26f * sc), "Qwen3-1.7B (GPU真情绪·极速)", voiceEngine == TtsEngineMode.Qwen3Gpu ? btnActiveStyle : btnSmallStyle))
             voiceEngine = TtsEngineMode.Qwen3Gpu;
+        if (GUI.Button(new Rect(rx + halfW + 6f, ry, halfW, 26f * sc), "Kokoro-82M (CPU对照·无情绪)", voiceEngine == TtsEngineMode.KokoroCpu ? btnActiveStyle : btnSmallStyle))
+            voiceEngine = TtsEngineMode.KokoroCpu;
         ry += 29f * sc;
 
         if (GUI.Button(new Rect(rx, ry, halfW, 24f * sc), "战况规则模板 (<1ms)", textSource == TextSourceMode.RuleTemplate ? btnActiveStyle : btnSmallStyle))
@@ -1482,9 +1508,17 @@ public class Stage16AudioLabController : MonoBehaviour
         smoothedFps = Mathf.Min(240f, (float)idleFps);
         float idleRadioRms = radioFilter != null ? radioFilter.LiveOutputRms : 99f;
 
-        // Start TTS sidecar with Qwen3-TTS preloaded + start CPU Local LLM server
+        // Start TTS sidecar with async Qwen3-1.7B CUDA-Graph warmup + start CPU Local LLM server
         yield return BootTtsSidecarRoutine(preloadQwen: true);
         yield return EnsureLocalLlmRunningRoutine();
+        float qwenWaitDeadline = Time.realtimeSinceStartup + 75f;
+        while (ttsOnline && !qwenReady && Time.realtimeSinceStartup < qwenWaitDeadline)
+        {
+            yield return new WaitForSecondsRealtime(0.5f);
+            Task<string> pollQ = TryGetHealthJsonAsync($"http://127.0.0.1:{TtsPort}/health");
+            while (!pollQ.IsCompleted) yield return null;
+            if (!string.IsNullOrEmpty(pollQ.Result)) ParseTtsHealth(pollQ.Result);
+        }
 
         IEnumerator Capture(string fileName)
         {
@@ -1552,14 +1586,14 @@ public class Stage16AudioLabController : MonoBehaviour
         orbitYaw = 64f; orbitPitch = 22f; orbitDist = 32f; focusLocal = new Vector3(-2f, 1.8f, 0f);
         yield return Capture("s16_02_kokoro_cpu_radio_hud.png");
 
-        // Shot 3: GPU Qwen3-TTS Calm baseline + Panic with 0% / 55% / 90% EW Jamming & PRC-152 75% comparison WAVs
+        // Shot 3: Qwen3-1.7B GPU Emotions Showcase (Calm, Panic, Desperate, Victory) + 0%/55%/90% EW Jamming & PRC-152
         voiceEngine = TtsEngineMode.Qwen3Gpu;
         jammingLevel = 0f;
-        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Calm, null, Path.Combine(samplesDir, "qwen_gpu_role0_calm")));
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Calm, null, Path.Combine(samplesDir, "qwen17b_calm")));
         while (!pendingSpeakQueueDone) yield return null;
         double qwenCalmMs = lastTtsMs;
 
-        string panicBase = Path.Combine(samplesDir, "qwen_gpu_role0_panic");
+        string panicBase = Path.Combine(samplesDir, "qwen17b_panic");
         StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, panicBase));
         double qwenFpsAccum = 0; int qwenFrames = 0;
         while (!pendingSpeakQueueDone)
@@ -1574,6 +1608,15 @@ public class Stage16AudioLabController : MonoBehaviour
         double qwenRtf = lastTtsRtf;
         double qwenVramMb = lastTtsVramMb;
         double qwenConcurrentFps = qwenFpsAccum > 0.001 ? qwenFrames / qwenFpsAccum : idleFps;
+
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(2, RadioEmotionState.Desperate, null, Path.Combine(samplesDir, "qwen17b_desperate")));
+        while (!pendingSpeakQueueDone) yield return null;
+        double qwenDesperateMs = lastTtsMs;
+
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(3, RadioEmotionState.Victory, null, Path.Combine(samplesDir, "qwen17b_victory")));
+        while (!pendingSpeakQueueDone) yield return null;
+        double qwenVictoryMs = lastTtsMs;
+
         smoothedFps = Mathf.Min(240f, (float)qwenConcurrentFps);
 
         // Export multi-jamming levels from the same Panic dry WAV for instant listening comparison
@@ -1590,14 +1633,15 @@ public class Stage16AudioLabController : MonoBehaviour
                 ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(pDry, pSr, RadioPresetMode.DigitalPrc152, 0.75f, true), pSr, 1);
         }
 
-        // Showcase 85% EW Jamming live on screen + replay Panic clip!
+        // Showcase 85% EW Jamming live on screen with Panic clip!
         radioPreset = RadioPresetMode.AnalogVhfFm;
         jammingLevel = 0.85f;
-        ReplayLastRadioClip();
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, null));
+        while (!pendingSpeakQueueDone) yield return null;
         yield return new WaitForSecondsRealtime(0.45f);
         yield return Capture("s16_03_qwen_gpu_emotion_panic.png");
 
-        // Shot 4: End-to-End Local LLM (Qwen3-0.6B CPU) -> Qwen3-TTS (GPU) -> PRC-152 Digital (75% Jamming)
+        // Shot 4: End-to-End Local LLM (Qwen3-0.6B CPU) -> Qwen3-1.7B (GPU) -> PRC-152 Digital (75% Jamming)
         textSource = TextSourceMode.LocalLlm;
         voiceEngine = TtsEngineMode.Qwen3Gpu;
         radioPreset = RadioPresetMode.DigitalPrc152;
@@ -1607,10 +1651,11 @@ public class Stage16AudioLabController : MonoBehaviour
         yield return new WaitForSecondsRealtime(0.40f);
         yield return Capture("s16_04_llm_to_tts_end2end.png");
 
-        bool allPassed = ttsOnline && kokoroMs > 0 && (qwenReady || qwenPanicMs > 0) &&
+        bool allPassed = ttsOnline && kokoroMs > 0 && qwenReady && qwenPanicMs > 0 && qwenRtf < 1.0 &&
                          idleRadioRms < 0.0001f && dryBank.IsReady &&
                          File.Exists(Path.Combine(samplesDir, "blast_hybrid_18m_steel.wav")) &&
-                         File.Exists(panicBase + "_radio_jam90.wav");
+                         File.Exists(panicBase + "_radio_jam90.wav") &&
+                         File.Exists(Path.Combine(samplesDir, "qwen17b_victory_dry.wav"));
         string json = string.Format(CultureInfo.InvariantCulture,
             "{{\n" +
             "  \"all_passed\": {0},\n" +
@@ -1624,8 +1669,10 @@ public class Stage16AudioLabController : MonoBehaviour
             "  \"kokoro_cpu_ms\": {5:0.0},\n" +
             "  \"kokoro_rtf\": {6:0.000},\n" +
             "  \"kokoro_concurrent_fps\": {7:0.0},\n" +
-            "  \"qwen_gpu_calm_ms\": {8:0.0},\n" +
-            "  \"qwen_gpu_panic_ms\": {9:0.0},\n" +
+            "  \"qwen_17b_calm_ms\": {8:0.0},\n" +
+            "  \"qwen_17b_panic_ms\": {9:0.0},\n" +
+            "  \"qwen_17b_desperate_ms\": {19:0.0},\n" +
+            "  \"qwen_17b_victory_ms\": {20:0.0},\n" +
             "  \"qwen_rtf\": {10:0.000},\n" +
             "  \"qwen_vram_mb\": {11:0.0},\n" +
             "  \"qwen_concurrent_fps\": {12:0.0},\n" +
@@ -1651,7 +1698,9 @@ public class Stage16AudioLabController : MonoBehaviour
             EscapeJsonStr(lastBroadcastLine),
             lastLineFromLlm ? "true" : "false",
             idleRadioRms,
-            dryBank.LoadedCount);
+            dryBank.LoadedCount,
+            qwenDesperateMs,
+            qwenVictoryMs);
         File.WriteAllText(Path.Combine(outDir, "bench16_audio_summary.json"), json, new UTF8Encoding(false));
         Debug.Log($"[Stage16Bench] DONE all_passed={allPassed} kokoro={kokoroMs:0}ms qwen={qwenPanicMs:0}ms llm={lastLlmMs:0}ms vram={qwenVramMb:0}MB");
 
