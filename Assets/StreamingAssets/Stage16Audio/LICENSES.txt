@@ -1,0 +1,22 @@
+Stage 16 Physical Audio Lab - Curated CC0 / Public Domain Dry Samples (44100 Hz PCM16 Mono)
+All sources below are verified CC0 1.0 Universal (Public Domain Dedication) or Public Domain:
+
+1. cc0_blast_30mm.wav / cc0_blast_125mm.wav:
+   Source: https://opengameart.org/content/25-cc0-bang-sfx (cannon_04.ogg, cannon_01.ogg)
+   License: CC0 1.0 Public Domain
+
+2. cc0_blast_155mm.wav:
+   Source: https://opengameart.org/content/cannon-fire (cannon_fire.ogg)
+   License: CC0 1.0 Public Domain
+
+3. cc0_blast_fuel.wav:
+   Source: https://opengameart.org/content/cannon-hit (cannon_hit.ogg) + https://opengameart.org/content/chunky-explosion (Chunky Explosion.mp3)
+   License: CC0 1.0 Public Domain
+
+4. cc0_debris_steel.wav / cc0_debris_concrete.wav:
+   Source: https://opengameart.org/content/100-cc0-sfx (metal_02.ogg, metal_11.ogg, hit_01..03.ogg)
+   License: CC0 1.0 Public Domain
+
+5. cc0_debris_water.wav:
+   Source: https://opengameart.org/content/100-cc0-sfx (splash_01.ogg, splash_02.ogg)
+   License: CC0 1.0 Public Domain

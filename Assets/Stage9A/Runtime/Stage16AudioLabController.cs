@@ -53,12 +53,16 @@ public class Stage16AudioLabController : MonoBehaviour
     static readonly string[] EmotionKeys = { "calm", "alert", "panic", "desperate", "victory" };
 
     // Runtime controls
+    BlastAudioSourceMode blastSourceMode = BlastAudioSourceMode.HybridRealDry;
+    RadioPresetMode radioPreset = RadioPresetMode.AnalogVhfFm;
     TtsEngineMode voiceEngine = TtsEngineMode.KokoroCpu;
     TextSourceMode textSource = TextSourceMode.RuleTemplate;
     AudioOrdnanceKind selectedOrdnance = AudioOrdnanceKind.Howitzer155mm;
     AudioSurfaceMaterial selectedMaterial = AudioSurfaceMaterial.Steel;
     int selectedRoleId = 0;
     RadioEmotionState selectedEmotion = RadioEmotionState.Alert;
+    float jammingLevel = 0f;
+    readonly DrySampleBank dryBank = new DrySampleBank();
 
     // Telemetry & sidecar status
     Process ownedTtsProc;
@@ -79,6 +83,7 @@ public class Stage16AudioLabController : MonoBehaviour
     string lastBroadcastLine = "等待无线电呼入...";
     string lastBlastTelemetry = "155mm | 钢靶 | 等待开火";
     bool isSynthesizing;
+    float synthStartRealtime;
     float activeSpeakerRingTimer;
     int activeSpeakerUnit = -1;
 
@@ -90,8 +95,12 @@ public class Stage16AudioLabController : MonoBehaviour
     MilitaryRadioDspFilter radioFilter;
     readonly List<AudioSource> blastPool = new List<AudioSource>(12);
     int blastPoolCursor;
-    AudioClip pttOnClip;
-    AudioClip pttOffClip;
+    AudioClip pttOnAnalogClip, pttOffAnalogClip;
+    AudioClip pttOnDigitalClip, pttOffDigitalClip;
+    AudioClip lastVoiceClip;
+    float lastVoiceAudioSec;
+    int lastVoiceRoleId;
+    float carrierReleaseAt;
     readonly List<AudioClip> runtimeClips = new List<AudioClip>(64);
     float sidechainDuckMul = 1f;
     float blastBusRms;
@@ -125,8 +134,8 @@ public class Stage16AudioLabController : MonoBehaviour
     string savedAtmosphereState = "noon";
 
     // GUI
-    Texture2D whiteTex;
-    GUIStyle titleStyle, bodyStyle, smallStyle, btnStyle, badgeStyle;
+    Texture2D whiteTex, btnNormTex, btnHoverTex, btnActiveTex, btnPrimaryTex, btnPrimaryHoverTex, btnBusyTex, btnReplayTex, btnReplayHoverTex;
+    GUIStyle titleStyle, bodyStyle, smallStyle, btnStyle, btnSmallStyle, btnActiveStyle, btnPrimaryStyle, btnBusyStyle, btnReplayStyle, badgeStyle;
     Rect topBarRect, leftPanelRect, rightPanelRect, scopeRect;
     Vector2 logScroll;
     bool pendingSpeakQueueDone;
@@ -207,14 +216,21 @@ public class Stage16AudioLabController : MonoBehaviour
     {
         ShutdownSidecars();
         DestroyLabObjects();
-        if (pttOnClip != null) { Destroy(pttOnClip); pttOnClip = null; }
-        if (pttOffClip != null) { Destroy(pttOffClip); pttOffClip = null; }
+        void DestroyTex(ref Texture2D t) { if (t != null) { Destroy(t); t = null; } }
+        if (pttOnAnalogClip != null) { Destroy(pttOnAnalogClip); pttOnAnalogClip = null; }
+        if (pttOffAnalogClip != null) { Destroy(pttOffAnalogClip); pttOffAnalogClip = null; }
+        if (pttOnDigitalClip != null) { Destroy(pttOnDigitalClip); pttOnDigitalClip = null; }
+        if (pttOffDigitalClip != null) { Destroy(pttOffDigitalClip); pttOffDigitalClip = null; }
         if (ringMesh != null) { Destroy(ringMesh); ringMesh = null; }
-        if (whiteTex != null) { Destroy(whiteTex); whiteTex = null; }
+        DestroyTex(ref whiteTex);
+        DestroyTex(ref btnNormTex); DestroyTex(ref btnHoverTex); DestroyTex(ref btnActiveTex);
+        DestroyTex(ref btnPrimaryTex); DestroyTex(ref btnPrimaryHoverTex);
+        DestroyTex(ref btnBusyTex); DestroyTex(ref btnReplayTex); DestroyTex(ref btnReplayHoverTex);
     }
 
     void EnsureAudioInfrastructure()
     {
+        dryBank.EnsureLoaded();
         Camera cam = (bootstrap != null && bootstrap.cameraController != null && bootstrap.cameraController.cam != null)
             ? bootstrap.cameraController.cam
             : Camera.main;
@@ -235,6 +251,9 @@ public class Stage16AudioLabController : MonoBehaviour
             radioSource.playOnAwake = false;
             radioSource.volume = 0.95f;
             radioFilter = radioGo.AddComponent<MilitaryRadioDspFilter>();
+            radioFilter.CarrierOpen = false;
+            radioFilter.JammingLevel = jammingLevel;
+            radioFilter.PresetIndex = (int)radioPreset;
 
             var pttGo = new GameObject("PttClickSource");
             pttGo.transform.SetParent(audioBusRoot.transform, false);
@@ -243,8 +262,10 @@ public class Stage16AudioLabController : MonoBehaviour
             pttSource.playOnAwake = false;
             pttSource.volume = 0.65f;
 
-            pttOnClip = ProceduralAudioDsp.BuildPttClickClip(true);
-            pttOffClip = ProceduralAudioDsp.BuildPttClickClip(false);
+            pttOnAnalogClip = ProceduralAudioDsp.BuildPttClickClip(true, RadioPresetMode.AnalogVhfFm);
+            pttOffAnalogClip = ProceduralAudioDsp.BuildPttClickClip(false, RadioPresetMode.AnalogVhfFm);
+            pttOnDigitalClip = ProceduralAudioDsp.BuildPttClickClip(true, RadioPresetMode.DigitalPrc152);
+            pttOffDigitalClip = ProceduralAudioDsp.BuildPttClickClip(false, RadioPresetMode.DigitalPrc152);
 
             blastPool.Clear();
             for (int i = 0; i < 12; i++)
@@ -633,7 +654,7 @@ public class Stage16AudioLabController : MonoBehaviour
 
     void PlayArrivedBlastAudio(in AcousticPropagationEvent ev)
     {
-        AudioClip clip = ProceduralAudioDsp.SynthesizeBlastClip(in ev, World.ListenerXMm, World.ListenerZMm);
+        AudioClip clip = ProceduralAudioDsp.SynthesizeBlastClip(in ev, blastSourceMode, dryBank, World.ListenerXMm, World.ListenerZMm);
         runtimeClips.Add(clip);
         if (runtimeClips.Count > 48)
         {
@@ -695,10 +716,21 @@ public class Stage16AudioLabController : MonoBehaviour
         StartCoroutine(SynthesizeAndPlayRadioRoutine(roleId, emo, overrideText, exportWavBasePath: null));
     }
 
+    public void ReplayLastRadioClip()
+    {
+        if (lastVoiceClip == null)
+        {
+            TriggerSoldierRadioSpeech(selectedRoleId, selectedEmotion);
+            return;
+        }
+        PlayClipThroughRadioBus(lastVoiceClip, lastVoiceRoleId, lastVoiceAudioSec);
+    }
+
     IEnumerator SynthesizeAndPlayRadioRoutine(int roleId, RadioEmotionState emo, string overrideText, string exportWavBasePath)
     {
         if (isSynthesizing) yield break;
         isSynthesizing = true;
+        synthStartRealtime = Time.realtimeSinceStartup;
         selectedRoleId = roleId;
         selectedEmotion = emo;
         pendingSpeakQueueDone = false;
@@ -768,7 +800,7 @@ public class Stage16AudioLabController : MonoBehaviour
                 {
                     ProceduralAudioDsp.ExportWavFile(exportWavBasePath + "_dry.wav", mono, sr, 1);
                     float[] radioOut = ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(
-                        mono, sr, radioFilter.InterferenceLevel, radioFilter.SaturationDrive, true);
+                        mono, sr, radioPreset, jammingLevel, true);
                     ProceduralAudioDsp.ExportWavFile(exportWavBasePath + "_radio.wav", radioOut, sr, 1);
                 }
 
@@ -776,6 +808,9 @@ public class Stage16AudioLabController : MonoBehaviour
                 clip.SetData(mono, 0);
                 runtimeClips.Add(clip);
 
+                lastVoiceClip = clip;
+                lastVoiceRoleId = roleId;
+                lastVoiceAudioSec = (float)res.AudioSec;
                 PlayClipThroughRadioBus(clip, roleId, (float)res.AudioSec);
                 string srcTag = lastLineFromLlm ? "[LLM]" : "[模板]";
                 AddRadioLog($"{srcTag} {RoleNames[roleId]} [{EmotionNames[(int)emo]}] ({res.Engine}/{res.SpeakerTag}, {res.LatencyMs:0}ms, RTF={res.Rtf:0.00}): {lineText}");
@@ -783,13 +818,15 @@ public class Stage16AudioLabController : MonoBehaviour
             else
             {
                 AddRadioLog($"[Fallback] {RoleNames[roleId]}: {lineText} (HTTP Error: {res.Error})");
-                if (pttSource != null && pttOnClip != null) pttSource.PlayOneShot(pttOnClip);
+                AudioClip onClip = radioPreset == RadioPresetMode.DigitalPrc152 ? pttOnDigitalClip : pttOnAnalogClip;
+                if (pttSource != null && onClip != null) pttSource.PlayOneShot(onClip);
             }
         }
         else
         {
             AddRadioLog($"[Offline] {RoleNames[roleId]}: {lineText}");
-            if (pttSource != null && pttOnClip != null) pttSource.PlayOneShot(pttOnClip);
+            AudioClip onClip = radioPreset == RadioPresetMode.DigitalPrc152 ? pttOnDigitalClip : pttOnAnalogClip;
+            if (pttSource != null && onClip != null) pttSource.PlayOneShot(onClip);
         }
 
         isSynthesizing = false;
@@ -798,7 +835,15 @@ public class Stage16AudioLabController : MonoBehaviour
 
     void PlayClipThroughRadioBus(AudioClip clip, int roleId, float audioSec)
     {
-        if (pttSource != null && pttOnClip != null) pttSource.PlayOneShot(pttOnClip);
+        AudioClip onClip = radioPreset == RadioPresetMode.DigitalPrc152 ? pttOnDigitalClip : pttOnAnalogClip;
+        if (pttSource != null && onClip != null) pttSource.PlayOneShot(onClip);
+        if (radioFilter != null)
+        {
+            radioFilter.PresetIndex = (int)radioPreset;
+            radioFilter.JammingLevel = jammingLevel;
+            radioFilter.CarrierOpen = true;
+        }
+        carrierReleaseAt = Time.realtimeSinceStartup + Mathf.Max(0.25f, audioSec) + 0.14f;
         if (radioSource != null)
         {
             radioSource.Stop();
@@ -807,14 +852,16 @@ public class Stage16AudioLabController : MonoBehaviour
         }
         activeSpeakerUnit = Mathf.Clamp(roleId, 0, 3);
         activeSpeakerRingTimer = Mathf.Max(0.8f, audioSec + 0.15f);
+        StopCoroutine(nameof(PlayEndSquelchRoutine));
         StartCoroutine(PlayEndSquelchRoutine(Mathf.Max(0.2f, audioSec)));
     }
 
     IEnumerator PlayEndSquelchRoutine(float delay)
     {
         yield return new WaitForSecondsRealtime(delay);
-        if (pttSource != null && pttOffClip != null && IsActive)
-            pttSource.PlayOneShot(pttOffClip);
+        AudioClip offClip = radioPreset == RadioPresetMode.DigitalPrc152 ? pttOffDigitalClip : pttOffAnalogClip;
+        if (pttSource != null && offClip != null && IsActive)
+            pttSource.PlayOneShot(offClip);
     }
 
     void AddRadioLog(string entry)
@@ -965,6 +1012,16 @@ public class Stage16AudioLabController : MonoBehaviour
         if (activeSpeakerRingTimer > 0f) activeSpeakerRingTimer -= udt;
         else activeSpeakerUnit = -1;
 
+        // Sync live radio DSP parameters and enforce strict carrier Squelch gate
+        if (radioFilter != null)
+        {
+            radioFilter.PresetIndex = (int)radioPreset;
+            radioFilter.JammingLevel = jammingLevel;
+            bool playing = radioSource != null && radioSource.isPlaying;
+            if (radioFilter.CarrierOpen && !playing && Time.realtimeSinceStartup >= carrierReleaseAt)
+                radioFilter.CarrierOpen = false;
+        }
+
         for (int i = 0; i < speakerBeacons.Count; i++)
         {
             if (speakerBeacons[i] == null) continue;
@@ -1031,6 +1088,14 @@ public class Stage16AudioLabController : MonoBehaviour
             if (kb.f7Key.wasPressedThisFrame) { ExitLab(); return; }
             if (kb.spaceKey.wasPressedThisFrame) FireBarrageBurst();
             if (kb.eKey.wasPressedThisFrame && radioFilter != null) radioFilter.RadioFilterEnabled = !radioFilter.RadioFilterEnabled;
+            if (kb.rKey.wasPressedThisFrame) ReplayLastRadioClip();
+            if (kb.jKey.wasPressedThisFrame)
+            {
+                if (jammingLevel < 0.20f) jammingLevel = 0.45f;
+                else if (jammingLevel < 0.60f) jammingLevel = 0.75f;
+                else if (jammingLevel < 0.88f) jammingLevel = 0.95f;
+                else jammingLevel = 0f;
+            }
             if (kb.digit1Key.wasPressedThisFrame) TriggerSoldierRadioSpeech(selectedRoleId, RadioEmotionState.Calm);
             if (kb.digit2Key.wasPressedThisFrame) TriggerSoldierRadioSpeech(selectedRoleId, RadioEmotionState.Alert);
             if (kb.digit3Key.wasPressedThisFrame) TriggerSoldierRadioSpeech(selectedRoleId, RadioEmotionState.Panic);
@@ -1084,13 +1149,48 @@ public class Stage16AudioLabController : MonoBehaviour
 
     // ==================== HUD & Live Oscilloscope ====================
 
+    static Texture2D MakeSolidTex(Color c)
+    {
+        var t = new Texture2D(1, 1);
+        t.SetPixel(0, 0, c);
+        t.Apply();
+        return t;
+    }
+
+    static GUIStyle BuildStyledButton(int fontSize, Texture2D norm, Texture2D hover, Color textCol, FontStyle fs = FontStyle.Bold)
+    {
+        var st = new GUIStyle(GUI.skin.button)
+        {
+            fontSize = fontSize,
+            fontStyle = fs,
+            alignment = TextAnchor.MiddleCenter,
+            wordWrap = false
+        };
+        st.normal.background = norm;
+        st.hover.background = hover;
+        st.active.background = hover;
+        st.focused.background = norm;
+        st.normal.textColor = textCol;
+        st.hover.textColor = Color.white;
+        st.active.textColor = Color.white;
+        st.focused.textColor = textCol;
+        st.padding = new RectOffset(6, 6, 3, 3);
+        return st;
+    }
+
     void EnsureGuiStyles()
     {
         if (whiteTex == null)
         {
-            whiteTex = new Texture2D(1, 1);
-            whiteTex.SetPixel(0, 0, Color.white);
-            whiteTex.Apply();
+            whiteTex = MakeSolidTex(Color.white);
+            btnNormTex = MakeSolidTex(new Color(0.20f, 0.25f, 0.33f, 0.96f));
+            btnHoverTex = MakeSolidTex(new Color(0.28f, 0.36f, 0.48f, 1.00f));
+            btnActiveTex = MakeSolidTex(new Color(0.22f, 0.48f, 0.76f, 1.00f));
+            btnPrimaryTex = MakeSolidTex(new Color(0.16f, 0.56f, 0.34f, 1.00f));
+            btnPrimaryHoverTex = MakeSolidTex(new Color(0.22f, 0.68f, 0.42f, 1.00f));
+            btnBusyTex = MakeSolidTex(new Color(0.68f, 0.45f, 0.12f, 1.00f));
+            btnReplayTex = MakeSolidTex(new Color(0.14f, 0.44f, 0.58f, 1.00f));
+            btnReplayHoverTex = MakeSolidTex(new Color(0.20f, 0.56f, 0.72f, 1.00f));
         }
         float sc = GetUiScale();
         int fT = Mathf.RoundToInt(14f * sc);
@@ -1104,7 +1204,12 @@ public class Stage16AudioLabController : MonoBehaviour
             bodyStyle.normal.textColor = new Color(0.88f, 0.92f, 0.96f);
             smallStyle = new GUIStyle(GUI.skin.label) { fontSize = fS, wordWrap = true };
             smallStyle.normal.textColor = new Color(0.76f, 0.85f, 0.94f);
-            btnStyle = new GUIStyle(GUI.skin.button) { fontSize = fB, fontStyle = FontStyle.Bold };
+            btnStyle = BuildStyledButton(fB, btnNormTex, btnHoverTex, new Color(0.94f, 0.97f, 1f));
+            btnSmallStyle = BuildStyledButton(fS, btnNormTex, btnHoverTex, new Color(0.92f, 0.96f, 1f), FontStyle.Normal);
+            btnActiveStyle = BuildStyledButton(fS, btnActiveTex, btnActiveTex, Color.white);
+            btnPrimaryStyle = BuildStyledButton(fB, btnPrimaryTex, btnPrimaryHoverTex, Color.white);
+            btnBusyStyle = BuildStyledButton(fB, btnBusyTex, btnBusyTex, Color.white);
+            btnReplayStyle = BuildStyledButton(fS, btnReplayTex, btnReplayHoverTex, Color.white);
             badgeStyle = new GUIStyle(GUI.skin.label) { fontSize = fS, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
             badgeStyle.normal.textColor = Color.white;
         }
@@ -1126,46 +1231,52 @@ public class Stage16AudioLabController : MonoBehaviour
         // Top Bar
         float topH = 38f * sc;
         topBarRect = new Rect(10f, 8f, Screen.width - 20f, topH);
-        DrawBox(topBarRect, new Color(0.06f, 0.08f, 0.12f, 0.88f));
+        DrawBox(topBarRect, new Color(0.06f, 0.08f, 0.12f, 0.90f));
         string engName = voiceEngine == TtsEngineMode.Qwen3Gpu ? "Qwen3-TTS-0.6B(GPU)" : "Kokoro-82M(CPU)";
-        string rfTag = (radioFilter != null && radioFilter.RadioFilterEnabled) ? "开(300-3400Hz)" : "关(直通)";
-        GUI.Label(new Rect(20f, 14f, topBarRect.width - 20f, 26f * sc),
-            $"Stage 16 物理音效与实时战地语音 | 引擎: {engName} | 文案: {(textSource == TextSourceMode.LocalLlm ? "本地LLM" : "规则模板")} | 电台滤镜: {rfTag} | TTS延迟: {lastTtsMs:0}ms (RTF:{lastTtsRtf:0.00}) | VRAM: {lastTtsVramMb:0}MB | FPS: {smoothedFps:0}",
+        string blastName = blastSourceMode == BlastAudioSourceMode.HybridRealDry ? "真实干声+物理声学" : "纯程序化(无正弦)";
+        string presetName = radioPreset == RadioPresetMode.AnalogVhfFm ? "VHF模拟电台" : (radioPreset == RadioPresetMode.DigitalPrc152 ? "PRC-152数字加密" : "车载内通");
+        GUI.Label(new Rect(20f, 13f, topBarRect.width - 20f, 26f * sc),
+            $"Stage 16 物理音效与战地无线电 | 爆炸: {blastName} | 语音: {engName} | 电台: {presetName} | 干扰: {jammingLevel * 100f:0}% | TTS: {lastTtsMs:0}ms (RTF:{lastTtsRtf:0.00}) | VRAM: {lastTtsVramMb:0}MB | FPS: {smoothedFps:0}",
             titleStyle);
 
         float panelTop = topH + 16f;
         float panelH = Screen.height - panelTop - 12f;
-        float lpW = 345f * sc;
-        float rpW = 420f * sc;
+        float lpW = 352f * sc;
+        float rpW = 438f * sc;
 
         // Left Panel: Physics Explosions & Acoustics
         leftPanelRect = new Rect(10f, panelTop, lpW, panelH);
-        DrawBox(leftPanelRect, new Color(0.06f, 0.08f, 0.12f, 0.86f));
+        DrawBox(leftPanelRect, new Color(0.06f, 0.08f, 0.12f, 0.88f));
         float lx = leftPanelRect.x + 10f, ly = leftPanelRect.y + 10f, lw = lpW - 20f;
 
-        GUI.Label(new Rect(lx, ly, lw, 24f * sc), "一、物理爆炸声学合成 (左键点地开炮)", titleStyle);
-        ly += 26f * sc;
+        GUI.Label(new Rect(lx, ly, lw, 22f * sc), "一、物理爆炸声学对比 (左键点地开炮)", titleStyle);
+        ly += 24f * sc;
+
+        float halfL = (lw - 6f) * 0.5f;
+        if (GUI.Button(new Rect(lx, ly, halfL, 26f * sc), $"真实干声+物理 ({dryBank.LoadedCount}档)", blastSourceMode == BlastAudioSourceMode.HybridRealDry ? btnActiveStyle : btnSmallStyle))
+            blastSourceMode = BlastAudioSourceMode.HybridRealDry;
+        if (GUI.Button(new Rect(lx + halfL + 6f, ly, halfL, 26f * sc), "纯程序化(去正弦)", blastSourceMode == BlastAudioSourceMode.PureProcedural ? btnActiveStyle : btnSmallStyle))
+            blastSourceMode = BlastAudioSourceMode.PureProcedural;
+        ly += 30f * sc;
 
         GUI.Label(new Rect(lx, ly, lw, 18f * sc), "1. 弹药当量:", smallStyle); ly += 18f * sc;
         string[] ordLabels = { "30mm机炮", "125mm穿甲", "155mm重炮", "油罐殉爆" };
         float oW = (lw - 12f) / 4f;
         for (int i = 0; i < 4; i++)
         {
-            if ((int)selectedOrdnance == i) DrawBox(new Rect(lx + i * (oW + 4f), ly, oW, 24f * sc), new Color(0.24f, 0.45f, 0.70f));
-            if (GUI.Button(new Rect(lx + i * (oW + 4f), ly, oW, 24f * sc), ordLabels[i], smallStyle))
+            if (GUI.Button(new Rect(lx + i * (oW + 4f), ly, oW, 25f * sc), ordLabels[i], (int)selectedOrdnance == i ? btnActiveStyle : btnSmallStyle))
                 selectedOrdnance = (AudioOrdnanceKind)i;
         }
-        ly += 30f * sc;
+        ly += 29f * sc;
 
         GUI.Label(new Rect(lx, ly, lw, 18f * sc), "2. 命中物理介质:", smallStyle); ly += 18f * sc;
-        string[] matLabels = { "钢板跳弹", "混凝土块", "沙漠闷响", "水面水柱" };
+        string[] matLabels = { "钢板破片", "混凝土块", "沙漠闷响", "水面水柱" };
         for (int i = 0; i < 4; i++)
         {
-            if ((int)selectedMaterial == i) DrawBox(new Rect(lx + i * (oW + 4f), ly, oW, 24f * sc), new Color(0.24f, 0.45f, 0.70f));
-            if (GUI.Button(new Rect(lx + i * (oW + 4f), ly, oW, 24f * sc), matLabels[i], smallStyle))
+            if (GUI.Button(new Rect(lx + i * (oW + 4f), ly, oW, 25f * sc), matLabels[i], (int)selectedMaterial == i ? btnActiveStyle : btnSmallStyle))
                 selectedMaterial = (AudioSurfaceMaterial)i;
         }
-        ly += 32f * sc;
+        ly += 31f * sc;
 
         GUI.Label(new Rect(lx, ly, lw, 18f * sc), "3. 分距实测 (343m/s 声速延迟 + 空气滤波):", smallStyle); ly += 20f * sc;
         float[] testDists = { 18f, 85f, 180f, 260f };
@@ -1179,12 +1290,12 @@ public class Stage16AudioLabController : MonoBehaviour
 
         if (GUI.Button(new Rect(lx, ly, lw, 30f * sc), "四距离密集齐射 [Space] (测混音优先级)", btnStyle))
             FireBarrageBurst();
-        ly += 36f * sc;
+        ly += 34f * sc;
 
         World.SpeedOfSoundEnabled = GUI.Toggle(new Rect(lx, ly, lw, 22f * sc), World.SpeedOfSoundEnabled, " 开启 343 m/s 声速传播延迟与波前环");
-        ly += 26f * sc;
+        ly += 24f * sc;
 
-        DrawBox(new Rect(lx, ly, lw, 86f * sc), new Color(0.10f, 0.14f, 0.20f, 0.90f));
+        DrawBox(new Rect(lx, ly, lw, 86f * sc), new Color(0.10f, 0.14f, 0.20f, 0.92f));
         GUI.Label(new Rect(lx + 8f, ly + 6f, lw - 16f, 74f * sc),
             $"最新遥测: {lastBlastTelemetry}\n" +
             $"声部上限防爆音(<=6/拍): 已发射 {World.TotalBlastsFired} | 已到达 {World.TotalBlastsArrived} | 裁剪 {World.TotalBlastsCulledByVoiceLimit}\n" +
@@ -1194,77 +1305,117 @@ public class Stage16AudioLabController : MonoBehaviour
         if (GUI.Button(new Rect(lx, leftPanelRect.yMax - 36f * sc, lw, 28f * sc), "退出音频实验室 [F7]", btnStyle))
             ExitLab();
 
-        // Right Panel: Dual-Tier Voice + Radio DSP + LLM
+        // Right Panel: Dual-Tier Voice + True Squelched Military Radio + EW Jamming
         rightPanelRect = new Rect(Screen.width - rpW - 10f, panelTop, rpW, panelH);
-        DrawBox(rightPanelRect, new Color(0.06f, 0.08f, 0.12f, 0.86f));
-        float rx = rightPanelRect.x + 10f, ry = rightPanelRect.y + 10f, rw = rpW - 20f;
+        DrawBox(rightPanelRect, new Color(0.06f, 0.08f, 0.12f, 0.88f));
+        float rx = rightPanelRect.x + 10f, ry = rightPanelRect.y + 8f, rw = rpW - 20f;
 
-        GUI.Label(new Rect(rx, ry, rw, 24f * sc), "二、实时战地无线电语音 (双档 + 情绪)", titleStyle);
-        ry += 24f * sc;
-        DrawBox(new Rect(rx, ry, rw, 24f * sc), ttsOnline ? new Color(0.10f, 0.26f, 0.18f, 0.90f) : new Color(0.32f, 0.16f, 0.12f, 0.90f));
-        GUI.Label(new Rect(rx + 6f, ry + 3f, rw - 12f, 20f * sc), $"语音后端: {ttsStatusText}", smallStyle);
-        ry += 28f * sc;
+        GUI.Label(new Rect(rx, ry, rw, 22f * sc), "二、战地无线电语音 (先选角色/情绪，点绿键发报)", titleStyle);
+        ry += 22f * sc;
+        DrawBox(new Rect(rx, ry, rw, 22f * sc), ttsOnline ? new Color(0.10f, 0.26f, 0.18f, 0.92f) : new Color(0.32f, 0.16f, 0.12f, 0.92f));
+        GUI.Label(new Rect(rx + 6f, ry + 2f, rw - 12f, 18f * sc), $"语音后端: {ttsStatusText}", smallStyle);
+        ry += 26f * sc;
 
         float halfW = (rw - 6f) * 0.5f;
-        DrawBox(new Rect(rx, ry, halfW, 28f * sc), voiceEngine == TtsEngineMode.KokoroCpu ? new Color(0.16f, 0.44f, 0.36f) : new Color(0.14f, 0.17f, 0.22f));
-        if (GUI.Button(new Rect(rx, ry, halfW, 28f * sc), "Kokoro-82M (纯CPU)", smallStyle)) voiceEngine = TtsEngineMode.KokoroCpu;
-        DrawBox(new Rect(rx + halfW + 6f, ry, halfW, 28f * sc), voiceEngine == TtsEngineMode.Qwen3Gpu ? new Color(0.42f, 0.24f, 0.58f) : new Color(0.14f, 0.17f, 0.22f));
-        if (GUI.Button(new Rect(rx + halfW + 6f, ry, halfW, 28f * sc), "Qwen3-TTS-0.6B (GPU情绪)", smallStyle)) voiceEngine = TtsEngineMode.Qwen3Gpu;
-        ry += 34f * sc;
+        if (GUI.Button(new Rect(rx, ry, halfW, 26f * sc), "Kokoro-82M (纯CPU ~2s)", voiceEngine == TtsEngineMode.KokoroCpu ? btnActiveStyle : btnSmallStyle))
+            voiceEngine = TtsEngineMode.KokoroCpu;
+        if (GUI.Button(new Rect(rx + halfW + 6f, ry, halfW, 26f * sc), "Qwen3-TTS (GPU情绪 ~30s)", voiceEngine == TtsEngineMode.Qwen3Gpu ? btnActiveStyle : btnSmallStyle))
+            voiceEngine = TtsEngineMode.Qwen3Gpu;
+        ry += 29f * sc;
 
-        DrawBox(new Rect(rx, ry, halfW, 24f * sc), textSource == TextSourceMode.RuleTemplate ? new Color(0.20f, 0.40f, 0.62f) : new Color(0.12f, 0.15f, 0.20f));
-        if (GUI.Button(new Rect(rx, ry, halfW, 24f * sc), "战况规则模板 (<1ms)", smallStyle)) textSource = TextSourceMode.RuleTemplate;
-        DrawBox(new Rect(rx + halfW + 6f, ry, halfW, 24f * sc), textSource == TextSourceMode.LocalLlm ? new Color(0.20f, 0.40f, 0.62f) : new Color(0.12f, 0.15f, 0.20f));
-        if (GUI.Button(new Rect(rx + halfW + 6f, ry, halfW, 24f * sc), "本地LLM实时写战报", smallStyle)) textSource = TextSourceMode.LocalLlm;
+        if (GUI.Button(new Rect(rx, ry, halfW, 24f * sc), "战况规则模板 (<1ms)", textSource == TextSourceMode.RuleTemplate ? btnActiveStyle : btnSmallStyle))
+            textSource = TextSourceMode.RuleTemplate;
+        if (GUI.Button(new Rect(rx + halfW + 6f, ry, halfW, 24f * sc), "本地LLM实时写战报", textSource == TextSourceMode.LocalLlm ? btnActiveStyle : btnSmallStyle))
+            textSource = TextSourceMode.LocalLlm;
         ry += 28f * sc;
 
-        // Radio DSP toggles & sliders
-        if (radioFilter != null)
-        {
-            radioFilter.RadioFilterEnabled = GUI.Toggle(new Rect(rx, ry, rw * 0.55f, 22f * sc), radioFilter.RadioFilterEnabled, " [E] 战场电台滤镜 (300-3400Hz)");
-            radioFilter.BlastBleedEnabled = GUI.Toggle(new Rect(rx + rw * 0.56f, ry, rw * 0.44f, 22f * sc), radioFilter.BlastBleedEnabled, " 近爆电流干扰");
-            ry += 22f * sc;
-            GUI.Label(new Rect(rx, ry, 115f * sc, 20f * sc), $"电流嘶嘶:{radioFilter.InterferenceLevel:0.00}", smallStyle);
-            radioFilter.InterferenceLevel = GUI.HorizontalSlider(new Rect(rx + 118f * sc, ry + 5f, rw - 122f * sc, 16f * sc), radioFilter.InterferenceLevel, 0f, 0.85f);
-            ry += 22f * sc;
-        }
-
-        // 4 Speakers selector
-        GUI.Label(new Rect(rx, ry, rw, 18f * sc), "选择发言士兵/车组 (4 独立声线):", smallStyle); ry += 18f * sc;
+        // 4 Speakers selector (real bordered buttons)
+        GUI.Label(new Rect(rx, ry, rw, 17f * sc), "1. 选择发言士兵 (4 独立声线):", smallStyle); ry += 17f * sc;
         for (int i = 0; i < 4; i++)
         {
             int col = i % 2, row = i / 2;
-            Rect rr = new Rect(rx + col * (halfW + 6f), ry + row * 24f * sc, halfW, 22f * sc);
-            if (selectedRoleId == i) DrawBox(rr, new Color(0.20f, 0.48f, 0.68f));
-            if (GUI.Button(rr, RoleNames[i], smallStyle)) selectedRoleId = i;
+            Rect rr = new Rect(rx + col * (halfW + 6f), ry + row * 25f * sc, halfW, 23f * sc);
+            if (GUI.Button(rr, RoleNames[i], selectedRoleId == i ? btnActiveStyle : btnSmallStyle))
+                selectedRoleId = i;
         }
-        ry += 52f * sc;
+        ry += 53f * sc;
 
-        // 5 Emotions trigger buttons [1..5]
-        GUI.Label(new Rect(rx, ry, rw, 18f * sc), "按当前战况情绪立刻喊话 [1-5]:", smallStyle); ry += 18f * sc;
+        // 5 Emotions buttons (clicking selects AND immediately fires!)
+        GUI.Label(new Rect(rx, ry, rw, 17f * sc), "2. 选择战况情绪 [1-5] (点击立刻合成发报):", smallStyle); ry += 17f * sc;
+        string[] emoShort = { "[1] 冷静", "[2] 警戒", "[3] 惊恐", "[4] 绝境", "[5] 狂喜" };
+        float eW = (rw - 16f) / 5f;
         for (int e = 0; e < 5; e++)
         {
-            bool busy = isSynthesizing;
-            if (GUI.Button(new Rect(rx, ry, rw, 24f * sc), $"[{e + 1}] {EmotionNames[e]} -> 生成并发报", smallStyle) && !busy)
+            Rect er = new Rect(rx + e * (eW + 4f), ry, eW, 26f * sc);
+            if (GUI.Button(er, emoShort[e], (int)selectedEmotion == e ? btnActiveStyle : btnSmallStyle) && !isSynthesizing)
                 TriggerSoldierRadioSpeech(selectedRoleId, (RadioEmotionState)e);
-            ry += 26f * sc;
         }
-        ry += 4f * sc;
+        ry += 30f * sc;
 
-        // Live Broadcast Line + Latency + History Log
-        DrawBox(new Rect(rx, ry, rw, 70f * sc), new Color(0.08f, 0.14f, 0.18f, 0.92f));
-        GUI.Label(new Rect(rx + 6f, ry + 4f, rw - 12f, 62f * sc),
-            $"当前电台播报 ({lastSpeakerTag}): {lastBroadcastLine}\n" +
+        // Giant unmistakable primary CTA + Instant Replay [R]
+        float mainBtnW = rw * 0.62f;
+        float replayBtnW = rw - mainBtnW - 6f;
+        string speakLabel = isSynthesizing
+            ? $"⏳ 合成中 (已耗时 {Time.realtimeSinceStartup - synthStartRealtime:0.0}s)..."
+            : $"▶ 让 {RoleNames[selectedRoleId].Substring(0, 4)} 立刻喊话";
+        if (GUI.Button(new Rect(rx, ry, mainBtnW, 32f * sc), speakLabel, isSynthesizing ? btnBusyStyle : btnPrimaryStyle) && !isSynthesizing)
+            TriggerSoldierRadioSpeech(selectedRoleId, selectedEmotion);
+        if (GUI.Button(new Rect(rx + mainBtnW + 6f, ry, replayBtnW, 32f * sc), "↻ 重放对比 [R]", btnReplayStyle))
+            ReplayLastRadioClip();
+        ry += 37f * sc;
+
+        // 3. Real Military Radio Presets + EW Jamming (0%-100%)
+        GUI.Label(new Rect(rx, ry, rw, 17f * sc), "3. 战地电台制式与电磁干扰 (EW):", smallStyle); ry += 17f * sc;
+        float pW = (rw - 8f) / 3f;
+        string[] pLabels = { "模拟野战VHF", "数字PRC-152", "装甲车内通" };
+        for (int p = 0; p < 3; p++)
+        {
+            if (GUI.Button(new Rect(rx + p * (pW + 4f), ry, pW, 24f * sc), pLabels[p], (int)radioPreset == p ? btnActiveStyle : btnSmallStyle))
+                radioPreset = (RadioPresetMode)p;
+        }
+        ry += 27f * sc;
+
+        if (radioFilter != null)
+        {
+            radioFilter.RadioFilterEnabled = GUI.Toggle(new Rect(rx, ry, rw * 0.56f, 20f * sc), radioFilter.RadioFilterEnabled, " [E] 军用窄带电台 (带静噪)");
+            radioFilter.BlastBleedEnabled = GUI.Toggle(new Rect(rx + rw * 0.58f, ry, rw * 0.42f, 20f * sc), radioFilter.BlastBleedEnabled, " 近爆电磁耦合");
+            ry += 21f * sc;
+        }
+
+        int clarityPct = Mathf.RoundToInt((1f - jammingLevel) * 100f);
+        GUI.Label(new Rect(rx, ry, rw, 18f * sc), $"电磁干扰(EW): {jammingLevel * 100f:0}%  (语音可懂度≈{clarityPct}% | 无人说话时静噪=0dB)", smallStyle);
+        ry += 18f * sc;
+        jammingLevel = GUI.HorizontalSlider(new Rect(rx, ry + 2f, rw, 16f * sc), jammingLevel, 0f, 1f);
+        ry += 20f * sc;
+
+        float qW = (rw - 12f) / 4f;
+        float[] jVals = { 0f, 0.45f, 0.75f, 0.95f };
+        string[] jTags = { "0% 清晰", "45% 衰落", "75% 强压制", "95% 难听清" };
+        for (int j = 0; j < 4; j++)
+        {
+            bool near = Mathf.Abs(jammingLevel - jVals[j]) < 0.08f;
+            if (GUI.Button(new Rect(rx + j * (qW + 4f), ry, qW, 22f * sc), jTags[j], near ? btnActiveStyle : btnSmallStyle))
+                jammingLevel = jVals[j];
+        }
+        ry += 26f * sc;
+
+        // Live Broadcast Box (strict Squelch indicator!)
+        bool txOpen = radioFilter != null && radioFilter.CarrierOpen;
+        string squelchTag = txOpen ? "TX 信道开启" : "静噪待机(0dB静音)";
+        string jamNotice = jammingLevel >= 0.75f ? " [强干扰·信号几近淹没]" : (jammingLevel >= 0.40f ? " [信号衰落断续]" : "");
+        DrawBox(new Rect(rx, ry, rw, 68f * sc), new Color(0.08f, 0.14f, 0.18f, 0.94f));
+        GUI.Label(new Rect(rx + 6f, ry + 4f, rw - 12f, 60f * sc),
+            $"[{squelchTag}{jamNotice}] ({lastSpeakerTag}): {lastBroadcastLine}\n" +
             $"LLM耗时={lastLlmMs:0}ms | TTS耗时={lastTtsMs:0}ms (时长={lastAudioSec:0.00}s, RTF={lastTtsRtf:0.00})",
             smallStyle);
-        ry += 76f * sc;
+        ry += 72f * sc;
 
-        float logH = rightPanelRect.yMax - ry - 10f;
-        logScroll = GUI.BeginScrollView(new Rect(rx, ry, rw, logH), logScroll, new Rect(0f, 0f, rw - 18f, Mathf.Max(logH, radioLog.Count * 56f * sc)));
+        float logH = Mathf.Max(60f, rightPanelRect.yMax - ry - 8f);
+        logScroll = GUI.BeginScrollView(new Rect(rx, ry, rw, logH), logScroll, new Rect(0f, 0f, rw - 18f, Mathf.Max(logH, radioLog.Count * 54f * sc)));
         for (int i = 0; i < radioLog.Count; i++)
         {
-            DrawBox(new Rect(0f, i * 56f * sc, rw - 20f, 52f * sc), new Color(0.10f, 0.12f, 0.17f, 0.85f));
-            GUI.Label(new Rect(6f, i * 56f * sc + 3f, rw - 30f, 46f * sc), radioLog[i], smallStyle);
+            DrawBox(new Rect(0f, i * 54f * sc, rw - 20f, 50f * sc), new Color(0.10f, 0.12f, 0.17f, 0.88f));
+            GUI.Label(new Rect(6f, i * 54f * sc + 3f, rw - 30f, 44f * sc), radioLog[i], smallStyle);
         }
         GUI.EndScrollView();
 
@@ -1272,12 +1423,11 @@ public class Stage16AudioLabController : MonoBehaviour
         float scopeW = Screen.width - lpW - rpW - 44f;
         float scopeH = 88f * sc;
         scopeRect = new Rect(lpW + 22f, Screen.height - scopeH - 12f, scopeW, scopeH);
-        DrawBox(scopeRect, new Color(0.04f, 0.06f, 0.09f, 0.88f));
-        GUI.Label(new Rect(scopeRect.x + 10f, scopeRect.y + 4f, 320f * sc, 20f * sc),
-            $"实时电台示波器 (RMS:{(radioFilter != null ? radioFilter.LiveOutputRms : 0f):0.00}) | 爆炸总线峰值:{blastBusRms:0.00}",
+        DrawBox(scopeRect, new Color(0.04f, 0.06f, 0.09f, 0.90f));
+        GUI.Label(new Rect(scopeRect.x + 10f, scopeRect.y + 4f, 430f * sc, 20f * sc),
+            $"实时电台示波器 ({squelchTag}, RMS:{(radioFilter != null ? radioFilter.LiveOutputRms : 0f):0.000}) | 爆炸总线峰值:{blastBusRms:0.00}",
             smallStyle);
 
-        // Draw oscilloscope waveform bars
         if (radioFilter != null)
         {
             int bars = 96;
@@ -1324,12 +1474,13 @@ public class Stage16AudioLabController : MonoBehaviour
         World = new AcousticPhysicsWorld { SpeedOfSoundEnabled = true };
         BuildRangeEnvironment();
 
-        // Warm up idle FPS baseline first
+        // Warm up idle FPS + verify strict Squelch silence (idle_radio_rms == 0.0)
         var fpsSw = Stopwatch.StartNew();
         for (int f = 0; f < 45; f++) yield return null;
         fpsSw.Stop();
         double idleFps = 45.0 / Math.Max(0.001, fpsSw.Elapsed.TotalSeconds);
         smoothedFps = Mathf.Min(240f, (float)idleFps);
+        float idleRadioRms = radioFilter != null ? radioFilter.LiveOutputRms : 99f;
 
         // Start TTS sidecar with Qwen3-TTS preloaded + start CPU Local LLM server
         yield return BootTtsSidecarRoutine(preloadQwen: true);
@@ -1351,14 +1502,20 @@ public class Stage16AudioLabController : MonoBehaviour
             }
         }
 
-        // Export 4 procedural physical explosion .wav samples & verify Shot 1 visual wavefront
+        // Export Hybrid CC0 real-dry + Pure Procedural (de-sined) explosion WAV samples & verify Shot 1
+        blastSourceMode = BlastAudioSourceMode.HybridRealDry;
         AudioSurfaceMaterial[] mats = { AudioSurfaceMaterial.Steel, AudioSurfaceMaterial.Concrete, AudioSurfaceMaterial.Sand, AudioSurfaceMaterial.Water };
         float[] dists = { 18f, 85f, 180f, 260f };
         for (int i = 0; i < 4; i++)
         {
             var ev = World.TriggerBlast(AudioOrdnanceKind.Howitzer155mm, mats[i], Mathf.RoundToInt(dists[i] * 1000f), (i - 1) * 4000, (uint)(1600 + i));
-            float[] stereo = ProceduralAudioDsp.SynthesizeBlastStereoPcm(in ev, 0, 0);
-            ProceduralAudioDsp.ExportWavFile(Path.Combine(samplesDir, $"blast_{(int)dists[i]}m_{mats[i].ToString().ToLowerInvariant()}.wav"), stereo, ProceduralAudioDsp.SynthSampleRate, 2);
+            float[] stereoH = ProceduralAudioDsp.SynthesizeHybridBlastStereoPcm(in ev, dryBank, 0, 0);
+            ProceduralAudioDsp.ExportWavFile(Path.Combine(samplesDir, $"blast_hybrid_{(int)dists[i]}m_{mats[i].ToString().ToLowerInvariant()}.wav"), stereoH, ProceduralAudioDsp.SynthSampleRate, 2);
+            if (i == 0 || i == 3)
+            {
+                float[] stereoP = ProceduralAudioDsp.SynthesizeBlastStereoPcm(in ev, 0, 0);
+                ProceduralAudioDsp.ExportWavFile(Path.Combine(samplesDir, $"blast_proc_{(int)dists[i]}m_{mats[i].ToString().ToLowerInvariant()}.wav"), stereoP, ProceduralAudioDsp.SynthSampleRate, 2);
+            }
             SpawnExplosionFlash(ev);
         }
         // Step a few ticks so wavefronts & 18m/85m blasts are actively playing
@@ -1369,15 +1526,16 @@ public class Stage16AudioLabController : MonoBehaviour
             yield return new WaitForSecondsRealtime(0.05f);
         }
         orbitYaw = 68f; orbitPitch = 20f; orbitDist = 38f; focusLocal = new Vector3(14f, 2f, 0f);
-        lastBlastTelemetry = "155mm 四距离齐射 | 18m(+50ms/16kHz) .. 260m(+750ms/820Hz)";
+        lastBlastTelemetry = "混合CC0实录+物理声学 | 18m(+50ms/16kHz)..260m(+750ms/820Hz)";
         yield return Capture("s16_01_physics_explosion_wavefront.png");
 
-        // Shot 2: Pure CPU Kokoro-82M voice synthesis + Radio DSP + concurrent Unity FPS
+        // Shot 2: Pure CPU Kokoro-82M voice synthesis + Analog VHF (0% jam)
         voiceEngine = TtsEngineMode.KokoroCpu;
         textSource = TextSourceMode.RuleTemplate;
+        radioPreset = RadioPresetMode.AnalogVhfFm;
+        jammingLevel = 0f;
         StartCoroutine(SynthesizeAndPlayRadioRoutine(1, RadioEmotionState.Alert, null, Path.Combine(samplesDir, "kokoro_cpu_role1_alert")));
         double kokoroFpsAccum = 0; int kokoroFrames = 0;
-        var kSw = Stopwatch.StartNew();
         while (!pendingSpeakQueueDone)
         {
             var fsw = Stopwatch.StartNew();
@@ -1386,7 +1544,6 @@ public class Stage16AudioLabController : MonoBehaviour
             kokoroFpsAccum += fsw.Elapsed.TotalSeconds;
             kokoroFrames++;
         }
-        kSw.Stop();
         double kokoroMs = lastTtsMs;
         double kokoroRtf = lastTtsRtf;
         double kokoroConcurrentFps = kokoroFpsAccum > 0.001 ? kokoroFrames / kokoroFpsAccum : idleFps;
@@ -1395,13 +1552,15 @@ public class Stage16AudioLabController : MonoBehaviour
         orbitYaw = 64f; orbitPitch = 22f; orbitDist = 32f; focusLocal = new Vector3(-2f, 1.8f, 0f);
         yield return Capture("s16_02_kokoro_cpu_radio_hud.png");
 
-        // Shot 3: GPU Qwen3-TTS-0.6B Calm baseline WAV + Panic Emotion showcase
+        // Shot 3: GPU Qwen3-TTS Calm baseline + Panic with 0% / 55% / 90% EW Jamming & PRC-152 75% comparison WAVs
         voiceEngine = TtsEngineMode.Qwen3Gpu;
+        jammingLevel = 0f;
         StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Calm, null, Path.Combine(samplesDir, "qwen_gpu_role0_calm")));
         while (!pendingSpeakQueueDone) yield return null;
         double qwenCalmMs = lastTtsMs;
 
-        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, Path.Combine(samplesDir, "qwen_gpu_role0_panic")));
+        string panicBase = Path.Combine(samplesDir, "qwen_gpu_role0_panic");
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, panicBase));
         double qwenFpsAccum = 0; int qwenFrames = 0;
         while (!pendingSpeakQueueDone)
         {
@@ -1416,18 +1575,42 @@ public class Stage16AudioLabController : MonoBehaviour
         double qwenVramMb = lastTtsVramMb;
         double qwenConcurrentFps = qwenFpsAccum > 0.001 ? qwenFrames / qwenFpsAccum : idleFps;
         smoothedFps = Mathf.Min(240f, (float)qwenConcurrentFps);
-        yield return new WaitForSecondsRealtime(0.35f);
+
+        // Export multi-jamming levels from the same Panic dry WAV for instant listening comparison
+        if (File.Exists(panicBase + "_dry.wav") &&
+            ProceduralAudioDsp.TryDecodeWav(File.ReadAllBytes(panicBase + "_dry.wav"), out float[] pDry, out int pCh, out int pSr))
+        {
+            ProceduralAudioDsp.ExportWavFile(panicBase + "_radio_jam00.wav",
+                ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(pDry, pSr, RadioPresetMode.AnalogVhfFm, 0.00f, true), pSr, 1);
+            ProceduralAudioDsp.ExportWavFile(panicBase + "_radio_jam55.wav",
+                ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(pDry, pSr, RadioPresetMode.AnalogVhfFm, 0.55f, true), pSr, 1);
+            ProceduralAudioDsp.ExportWavFile(panicBase + "_radio_jam90.wav",
+                ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(pDry, pSr, RadioPresetMode.AnalogVhfFm, 0.90f, true), pSr, 1);
+            ProceduralAudioDsp.ExportWavFile(panicBase + "_prc152_jam75.wav",
+                ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(pDry, pSr, RadioPresetMode.DigitalPrc152, 0.75f, true), pSr, 1);
+        }
+
+        // Showcase 85% EW Jamming live on screen + replay Panic clip!
+        radioPreset = RadioPresetMode.AnalogVhfFm;
+        jammingLevel = 0.85f;
+        ReplayLastRadioClip();
+        yield return new WaitForSecondsRealtime(0.45f);
         yield return Capture("s16_03_qwen_gpu_emotion_panic.png");
 
-        // Shot 4: End-to-End Local LLM (Qwen3-0.6B CPU) -> Qwen3-TTS (GPU) -> Military Radio DSP
+        // Shot 4: End-to-End Local LLM (Qwen3-0.6B CPU) -> Qwen3-TTS (GPU) -> PRC-152 Digital (75% Jamming)
         textSource = TextSourceMode.LocalLlm;
         voiceEngine = TtsEngineMode.Qwen3Gpu;
+        radioPreset = RadioPresetMode.DigitalPrc152;
+        jammingLevel = 0.75f;
         StartCoroutine(SynthesizeAndPlayRadioRoutine(2, RadioEmotionState.Desperate, null, Path.Combine(samplesDir, "e2e_llm_qwen_desperate")));
         while (!pendingSpeakQueueDone) yield return null;
-        yield return new WaitForSecondsRealtime(0.35f);
+        yield return new WaitForSecondsRealtime(0.40f);
         yield return Capture("s16_04_llm_to_tts_end2end.png");
 
-        bool allPassed = ttsOnline && kokoroMs > 0 && (qwenReady || qwenPanicMs > 0) && File.Exists(Path.Combine(samplesDir, "blast_18m_steel.wav"));
+        bool allPassed = ttsOnline && kokoroMs > 0 && (qwenReady || qwenPanicMs > 0) &&
+                         idleRadioRms < 0.0001f && dryBank.IsReady &&
+                         File.Exists(Path.Combine(samplesDir, "blast_hybrid_18m_steel.wav")) &&
+                         File.Exists(panicBase + "_radio_jam90.wav");
         string json = string.Format(CultureInfo.InvariantCulture,
             "{{\n" +
             "  \"all_passed\": {0},\n" +
@@ -1435,6 +1618,8 @@ public class Stage16AudioLabController : MonoBehaviour
             "  \"qwen_ready\": {2},\n" +
             "  \"llm_online\": {3},\n" +
             "  \"llm_live_text_ok\": {16},\n" +
+            "  \"idle_radio_rms\": {17:0.0000},\n" +
+            "  \"dry_bank_count\": {18},\n" +
             "  \"idle_fps\": {4:0.0},\n" +
             "  \"kokoro_cpu_ms\": {5:0.0},\n" +
             "  \"kokoro_rtf\": {6:0.000},\n" +
@@ -1464,7 +1649,9 @@ public class Stage16AudioLabController : MonoBehaviour
             lastLlmMs,
             lastTtsMs,
             EscapeJsonStr(lastBroadcastLine),
-            lastLineFromLlm ? "true" : "false");
+            lastLineFromLlm ? "true" : "false",
+            idleRadioRms,
+            dryBank.LoadedCount);
         File.WriteAllText(Path.Combine(outDir, "bench16_audio_summary.json"), json, new UTF8Encoding(false));
         Debug.Log($"[Stage16Bench] DONE all_passed={allPassed} kokoro={kokoroMs:0}ms qwen={qwenPanicMs:0}ms llm={lastLlmMs:0}ms vram={qwenVramMb:0}MB");
 

@@ -4,28 +4,234 @@ using System.Text;
 using Dwd.SimCore;
 using UnityEngine;
 
+public enum BlastAudioSourceMode { HybridRealDry = 0, PureProcedural = 1 }
+public enum RadioPresetMode { AnalogVhfFm = 0, DigitalPrc152 = 1, VehicleIntercom = 2 }
+
 /// <summary>
-/// Stage 16: Real-time Procedural Physics Explosion Synthesizer,
-/// Military Radio DSP Filter (OnAudioFilterRead), WAV Codec & Exporter.
+/// Stage 16 R2: Cached CC0 / Public Domain real dry explosion & debris bank
+/// loaded from StreamingAssets/Stage16Audio (44.1 kHz mono float[]).
+/// </summary>
+public sealed class DrySampleBank
+{
+    public float[] Blast30mm { get; private set; }
+    public float[] Blast125mm { get; private set; }
+    public float[] Blast155mm { get; private set; }
+    public float[] BlastFuel { get; private set; }
+    public float[] DebrisSteel { get; private set; }
+    public float[] DebrisConcrete { get; private set; }
+    public float[] DebrisWater { get; private set; }
+    public int LoadedCount { get; private set; }
+    public bool IsReady => LoadedCount >= 4;
+
+    bool attempted;
+
+    public void EnsureLoaded()
+    {
+        if (attempted) return;
+        attempted = true;
+        string dir = Path.Combine(Application.streamingAssetsPath, "Stage16Audio");
+        if (!Directory.Exists(dir)) return;
+
+        Blast30mm = LoadMono44k(Path.Combine(dir, "cc0_blast_30mm.wav"));
+        Blast125mm = LoadMono44k(Path.Combine(dir, "cc0_blast_125mm.wav"));
+        Blast155mm = LoadMono44k(Path.Combine(dir, "cc0_blast_155mm.wav"));
+        BlastFuel = LoadMono44k(Path.Combine(dir, "cc0_blast_fuel.wav"));
+        DebrisSteel = LoadMono44k(Path.Combine(dir, "cc0_debris_steel.wav"));
+        DebrisConcrete = LoadMono44k(Path.Combine(dir, "cc0_debris_concrete.wav"));
+        DebrisWater = LoadMono44k(Path.Combine(dir, "cc0_debris_water.wav"));
+
+        int c = 0;
+        if (Blast30mm != null) c++;
+        if (Blast125mm != null) c++;
+        if (Blast155mm != null) c++;
+        if (BlastFuel != null) c++;
+        if (DebrisSteel != null) c++;
+        if (DebrisConcrete != null) c++;
+        if (DebrisWater != null) c++;
+        LoadedCount = c;
+    }
+
+    public float[] GetOrdnanceDry(AudioOrdnanceKind ord)
+    {
+        switch (ord)
+        {
+            case AudioOrdnanceKind.Autocannon30mm: return Blast30mm ?? Blast125mm;
+            case AudioOrdnanceKind.TankApfsds125mm: return Blast125mm ?? Blast155mm;
+            case AudioOrdnanceKind.Howitzer155mm: return Blast155mm ?? Blast125mm;
+            default: return BlastFuel ?? Blast155mm;
+        }
+    }
+
+    public float[] GetDebrisDry(AudioSurfaceMaterial mat)
+    {
+        switch (mat)
+        {
+            case AudioSurfaceMaterial.Steel: return DebrisSteel;
+            case AudioSurfaceMaterial.Concrete: return DebrisConcrete;
+            case AudioSurfaceMaterial.Water: return DebrisWater;
+            default: return null; // Sand damps debris into low earth thud
+        }
+    }
+
+    static float[] LoadMono44k(string path)
+    {
+        if (!File.Exists(path)) return null;
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            if (!ProceduralAudioDsp.TryDecodeWav(bytes, out float[] pcm, out int ch, out int sr) || pcm == null || pcm.Length == 0)
+                return null;
+            float[] mono = pcm;
+            if (ch > 1)
+            {
+                int frames = pcm.Length / ch;
+                mono = new float[frames];
+                for (int i = 0; i < frames; i++)
+                {
+                    float acc = 0f;
+                    for (int c = 0; c < ch; c++) acc += pcm[i * ch + c];
+                    mono[i] = acc / ch;
+                }
+            }
+            if (sr != ProceduralAudioDsp.SynthSampleRate)
+            {
+                int newLen = Mathf.Max(1, Mathf.RoundToInt(mono.Length * (ProceduralAudioDsp.SynthSampleRate / (float)sr)));
+                float[] res = new float[newLen];
+                float ratio = (mono.Length - 1) / (float)Mathf.Max(1, newLen - 1);
+                for (int i = 0; i < newLen; i++)
+                {
+                    float fIdx = i * ratio;
+                    int i0 = Mathf.Clamp((int)fIdx, 0, mono.Length - 1);
+                    int i1 = Mathf.Min(i0 + 1, mono.Length - 1);
+                    res[i] = Mathf.Lerp(mono[i0], mono[i1], fIdx - i0);
+                }
+                return res;
+            }
+            return mono;
+        }
+        catch { return null; }
+    }
+}
+
+/// <summary>
+/// Stage 16 R2: Pure-sine-free Procedural + Hybrid CC0 Physics Explosion Synthesizer,
+/// Strict-Squelch Military Radio DSP (Analog VHF / Digital PRC-152 / Vehicle Intercom + 0-100% EW Jamming),
+/// WAV Codec & Exporter.
 /// </summary>
 public static class ProceduralAudioDsp
 {
     public const int SynthSampleRate = 44100;
 
-    public static AudioClip SynthesizeBlastClip(in AcousticPropagationEvent ev, int listenerXMm, int listenerZMm)
+    static float NextRand(ref uint rng)
     {
-        float[] stereo = SynthesizeBlastStereoPcm(in ev, listenerXMm, listenerZMm);
-        var clip = AudioClip.Create($"Blast_{ev.EventId}_{ev.Ordnance}_{ev.Material}", stereo.Length / 2, 2, SynthSampleRate, false);
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        return ((rng & 0xFFFF) / 32767.5f) - 1f;
+    }
+
+    public static AudioClip SynthesizeBlastClip(
+        in AcousticPropagationEvent ev,
+        BlastAudioSourceMode sourceMode,
+        DrySampleBank bank,
+        int listenerXMm,
+        int listenerZMm)
+    {
+        float[] stereo = (sourceMode == BlastAudioSourceMode.HybridRealDry && bank != null && bank.IsReady)
+            ? SynthesizeHybridBlastStereoPcm(in ev, bank, listenerXMm, listenerZMm)
+            : SynthesizeBlastStereoPcm(in ev, listenerXMm, listenerZMm);
+
+        var clip = AudioClip.Create($"Blast_{ev.EventId}_{sourceMode}_{ev.Ordnance}_{ev.Material}", stereo.Length / 2, 2, SynthSampleRate, false);
         clip.SetData(stereo, 0);
         return clip;
     }
 
+    /// <summary>
+    /// Hybrid real-dry (CC0 recordings) + physical acoustics:
+    /// Layers real ordnance core + real material debris with speed-of-sound cutoff, early canyon reflections & azimuth panning.
+    /// </summary>
+    public static float[] SynthesizeHybridBlastStereoPcm(in AcousticPropagationEvent ev, DrySampleBank bank, int listenerXMm, int listenerZMm)
+    {
+        if (bank == null || !bank.IsReady)
+            return SynthesizeBlastStereoPcm(in ev, listenerXMm, listenerZMm);
+
+        bank.EnsureLoaded();
+        float[] dryCore = bank.GetOrdnanceDry(ev.Ordnance);
+        if (dryCore == null || dryCore.Length == 0)
+            return SynthesizeBlastStereoPcm(in ev, listenerXMm, listenerZMm);
+
+        int sr = SynthSampleRate;
+        uint rng = ev.Seed != 0u ? ev.Seed : 0x16B007u;
+        float rateJitter = 1f + NextRand(ref rng) * 0.055f;
+        float baseSec = dryCore.Length / (sr * rateJitter);
+        float duration = Mathf.Clamp(Mathf.Max(baseSec + 0.25f, 0.85f + ev.ReverbTailMs / 1000f), 0.9f, 2.5f);
+        int frames = Mathf.CeilToInt(duration * sr);
+        float[] mono = new float[frames];
+
+        // 1. Real CC0 ordnance detonation body (with slight deterministic pitch jitter)
+        for (int i = 0; i < frames; i++)
+        {
+            float srcIdx = i * rateJitter;
+            int i0 = (int)srcIdx;
+            if (i0 >= dryCore.Length - 1) break;
+            float frac = srcIdx - i0;
+            mono[i] = Mathf.Lerp(dryCore[i0], dryCore[i0 + 1], frac) * 0.92f;
+        }
+
+        // 2. Physical sub-sonic pressure punch (Friedlander N-wave, zero tonal sweep)
+        float tntNorm = Mathf.Clamp01(Mathf.Log10(Mathf.Max(100f, ev.TntGrams)) / 4.6f);
+        float subW = (ev.SubBassWeightPermille / 1000f) * (0.28f + 0.25f * tntNorm);
+        float[] subArr = new float[frames];
+        float brown = 0f;
+        for (int i = 0; i < frames; i++)
+        {
+            float t = i / (float)sr;
+            float n = NextRand(ref rng);
+            brown = brown * 0.992f + n * 0.095f;
+            float friedlander = (1f - t / 0.045f) * Mathf.Exp(-t * 28f);
+            float thumpEnv = Mathf.Exp(-t * Mathf.Lerp(6.5f, 2.2f, tntNorm));
+            subArr[i] = (friedlander * 0.35f + brown * thumpEnv * 1.4f) * subW;
+        }
+        ApplyBiquadLowPassInPlace(subArr, sr, 130f, 0.707f);
+        for (int i = 0; i < frames; i++) mono[i] += subArr[i];
+
+        // 3. Staggered CC0 material debris (or sand muffled damping)
+        float debrisW = ev.DebrisWeightPermille / 1000f;
+        float[] debDry = bank.GetDebrisDry(ev.Material);
+        if (debDry != null && debDry.Length > 0 && ev.Material != AudioSurfaceMaterial.Sand)
+        {
+            float delaySec = ev.Material == AudioSurfaceMaterial.Steel ? 0.035f
+                           : (ev.Material == AudioSurfaceMaterial.Concrete ? 0.085f : 0.165f);
+            float debRate = 1f + NextRand(ref rng) * 0.07f;
+            float debGain = (ev.Material == AudioSurfaceMaterial.Water ? 0.72f : 0.54f) * Mathf.Clamp(debrisW, 0.35f, 1.0f);
+            int startFrame = Mathf.RoundToInt(delaySec * sr);
+            for (int i = startFrame; i < frames; i++)
+            {
+                float sIdx = (i - startFrame) * debRate;
+                int d0 = (int)sIdx;
+                if (d0 >= debDry.Length - 1) break;
+                mono[i] += Mathf.Lerp(debDry[d0], debDry[d0 + 1], sIdx - d0) * debGain;
+            }
+        }
+        else if (ev.Material == AudioSurfaceMaterial.Sand)
+        {
+            // Loose dry sand swallows sharp highs into low earth displacement thud
+            ApplyBiquadLowPassInPlace(mono, sr, 1950f, 0.707f);
+        }
+
+        return FinalizePhysicalBlastStereoPcm(mono, in ev, listenerXMm, listenerZMm);
+    }
+
+    /// <summary>
+    /// 100% pure-sine-free procedural explosion synthesizer:
+    /// Friedlander N-wave transient + low-passed pressure rumble + turbulent pink/brown fireball roar
+    /// + strictly broadband band-limited material debris bursts (no pure tonal oscillators or water chirps).
+    /// </summary>
     public static float[] SynthesizeBlastStereoPcm(in AcousticPropagationEvent ev, int listenerXMm, int listenerZMm)
     {
         int sr = SynthSampleRate;
         float duration = Mathf.Clamp(0.85f + ev.ReverbTailMs / 1000f, 0.9f, 2.5f);
         int frames = Mathf.CeilToInt(duration * sr);
-        float[] mono = new float[frames];
 
         float crackW = ev.CrackWeightPermille / 1000f;
         float subW = ev.SubBassWeightPermille / 1000f;
@@ -34,94 +240,103 @@ public static class ProceduralAudioDsp
         float tntNorm = Mathf.Clamp01(Mathf.Log10(Mathf.Max(100f, ev.TntGrams)) / 4.6f);
 
         uint rng = ev.Seed != 0u ? ev.Seed : 0x16A0D10u;
-        float NextNoise()
-        {
-            rng ^= rng << 13;
-            rng ^= rng >> 17;
-            rng ^= rng << 5;
-            return ((rng & 0xFFFF) / 32767.5f) - 1f;
-        }
 
-        // Pink noise filter state for roar
+        float[] crackAndRoar = new float[frames];
+        float[] subPressure = new float[frames];
+        float[] debrisRaw = new float[frames];
+
         float b0 = 0f, b1 = 0f, b2 = 0f;
-        float subPhase = 0f;
+        float crackDecay = Mathf.Lerp(105f, 44f, tntNorm);
+        float roarDecay = Mathf.Lerp(5.4f, 1.38f, tntNorm);
 
-        // Layer decay constants scaled by TNT mass
-        float crackDecay = Mathf.Lerp(95f, 42f, tntNorm);
-        float subDur = Mathf.Lerp(0.16f, 0.56f, tntNorm);
-        float roarDecay = Mathf.Lerp(5.8f, 1.45f, tntNorm);
-
-        // Precompute material debris taps (up to 10 random micro-impacts)
-        int tapCount = ev.Material == AudioSurfaceMaterial.Water ? 8 : 10;
+        int tapCount = ev.Material == AudioSurfaceMaterial.Sand ? 5 : 9;
         float[] tapTimes = new float[tapCount];
-        float[] tapFreqs = new float[tapCount];
+        float[] tapDecays = new float[tapCount];
         float[] tapAmps = new float[tapCount];
         for (int k = 0; k < tapCount; k++)
         {
-            float rn0 = (NextNoise() + 1f) * 0.5f;
-            float rn1 = (NextNoise() + 1f) * 0.5f;
-            tapTimes[k] = 0.055f + rn0 * (ev.Material == AudioSurfaceMaterial.Water ? 0.95f : 0.72f);
-            tapFreqs[k] = ev.Material == AudioSurfaceMaterial.Steel ? Mathf.Lerp(560f, 2350f, rn1)
-                        : (ev.Material == AudioSurfaceMaterial.Concrete ? Mathf.Lerp(140f, 640f, rn1)
-                        : (ev.Material == AudioSurfaceMaterial.Water ? Mathf.Lerp(90f, 480f, rn1)
-                        : Mathf.Lerp(110f, 340f, rn1)));
-            tapAmps[k] = (0.35f + 0.65f * ((NextNoise() + 1f) * 0.5f)) * debrisW;
+            float r0 = (NextRand(ref rng) + 1f) * 0.5f;
+            float r1 = (NextRand(ref rng) + 1f) * 0.5f;
+            tapTimes[k] = (ev.Material == AudioSurfaceMaterial.Water ? 0.14f : 0.045f)
+                        + r0 * (ev.Material == AudioSurfaceMaterial.Water ? 0.95f : 0.65f);
+            tapDecays[k] = ev.Material == AudioSurfaceMaterial.Steel ? Mathf.Lerp(45f, 95f, r1)
+                         : (ev.Material == AudioSurfaceMaterial.Concrete ? Mathf.Lerp(26f, 52f, r1)
+                         : (ev.Material == AudioSurfaceMaterial.Water ? Mathf.Lerp(6.5f, 14f, r1)
+                         : Mathf.Lerp(18f, 34f, r1)));
+            tapAmps[k] = (0.35f + 0.65f * r1) * debrisW;
         }
 
+        float brownSub = 0f;
         for (int i = 0; i < frames; i++)
         {
             float t = i / (float)sr;
-            float n = NextNoise();
+            float n = NextRand(ref rng);
 
-            // 1. Supersonic shock transient crack
+            // 1. Supersonic Friedlander shock transient + white/pink snap
+            float friedlander = (1f - t / 0.024f) * Mathf.Exp(-t * 58f);
             float crackEnv = Mathf.Exp(-t * crackDecay);
-            float crack = (n * 0.85f + Mathf.Sign(n) * 0.25f) * crackEnv * crackW;
+            float crack = (n * crackEnv * 0.85f + friedlander * 0.45f) * crackW;
 
-            // 2. Pitch-swept chest-thump sub-bass
-            float subFreq = Mathf.Lerp(122f, 24f, Mathf.Clamp01(t / subDur));
-            subPhase += 2f * Mathf.PI * subFreq / sr;
-            float subEnv = Mathf.Exp(-t * (4.8f - tntNorm * 2.7f));
-            float sub = (float)Math.Tanh(Mathf.Sin(subPhase) * 1.4f) * subEnv * subW;
+            // 2. Broadband sub-pressure shock body (filtered later at 115 Hz — zero tonal oscillator sweep)
+            brownSub = brownSub * 0.989f + n * 0.14f;
+            float subEnv = Mathf.Clamp01(t / 0.008f) * Mathf.Exp(-t * Mathf.Lerp(5.8f, 2.1f, tntNorm));
+            subPressure[i] = (brownSub * 1.85f + n * 0.25f) * subEnv * subW;
 
-            // 3. Fireball & blast wave pink roar
-            b0 = 0.997f * b0 + n * 0.045f;
-            b1 = 0.985f * b1 + n * 0.075f;
-            b2 = 0.945f * b2 + n * 0.14f;
-            float roarAttack = Mathf.Clamp01(t / 0.022f);
-            float roarEnv = roarAttack * Mathf.Exp(-t * roarDecay);
-            float roar = (b0 + b1 + b2) * 1.6f * roarEnv * roarW;
+            // 3. Fireball turbulent pink roar
+            b0 = 0.996f * b0 + n * 0.055f;
+            b1 = 0.982f * b1 + n * 0.085f;
+            b2 = 0.935f * b2 + n * 0.155f;
+            float roarEnv = Mathf.Clamp01(t / 0.018f) * Mathf.Exp(-t * roarDecay);
+            float roar = (b0 + b1 + b2) * 1.45f * roarEnv * roarW;
 
-            // 4. Material-specific debris & splash response
-            float debris = 0f;
+            crackAndRoar[i] = crack * 0.72f + roar * 0.84f;
+
+            // 4. Strictly broadband non-tonal debris noise envelopes
+            float deb = 0f;
             for (int k = 0; k < tapCount; k++)
             {
                 float dt = t - tapTimes[k];
-                if (dt < 0f || dt > 0.35f) continue;
-                if (ev.Material == AudioSurfaceMaterial.Steel)
-                {
-                    float ring = Mathf.Sin(2f * Mathf.PI * tapFreqs[k] * dt) * Mathf.Exp(-dt * 24f);
-                    debris += ring * tapAmps[k] * 0.35f;
-                }
-                else if (ev.Material == AudioSurfaceMaterial.Concrete)
-                {
-                    float chunk = (n * 0.7f + Mathf.Sin(2f * Mathf.PI * tapFreqs[k] * dt) * 0.4f) * Mathf.Exp(-dt * 38f);
-                    debris += chunk * tapAmps[k] * 0.42f;
-                }
-                else if (ev.Material == AudioSurfaceMaterial.Water)
-                {
-                    float bubble = Mathf.Sin(2f * Mathf.PI * (tapFreqs[k] + dt * 220f) * dt) * Mathf.Exp(-dt * 12f);
-                    float spray = n * Mathf.Exp(-dt * 7.5f) * 0.45f;
-                    debris += (bubble * 0.3f + spray) * tapAmps[k] * 0.40f;
-                }
-                else // Sand muffled grit
-                {
-                    float grit = (b1 * 0.8f + n * 0.25f) * Mathf.Exp(-dt * 22f);
-                    debris += grit * tapAmps[k] * 0.38f;
-                }
+                if (dt < 0f || dt > 0.45f) continue;
+                deb += n * Mathf.Exp(-dt * tapDecays[k]) * tapAmps[k];
             }
-
-            mono[i] = crack * 0.72f + sub * 0.82f + roar * 0.78f + debris * 0.58f;
+            debrisRaw[i] = deb * 0.62f;
         }
+
+        // Shape sub-pressure & material debris strictly via biquad spectral bands (ZERO pure sines!)
+        ApplyBiquadLowPassInPlace(subPressure, sr, 115f, 0.707f);
+        ApplyBiquadLowPassInPlace(subPressure, sr, 115f, 0.707f);
+
+        if (ev.Material == AudioSurfaceMaterial.Steel)
+        {
+            ApplyBiquadHighPassInPlace(debrisRaw, sr, 950f, 0.9f);
+            ApplyBiquadLowPassInPlace(debrisRaw, sr, 4400f, 0.8f);
+        }
+        else if (ev.Material == AudioSurfaceMaterial.Concrete)
+        {
+            ApplyBiquadHighPassInPlace(debrisRaw, sr, 240f, 0.707f);
+            ApplyBiquadLowPassInPlace(debrisRaw, sr, 1850f, 0.707f);
+        }
+        else if (ev.Material == AudioSurfaceMaterial.Water)
+        {
+            ApplyBiquadHighPassInPlace(debrisRaw, sr, 420f, 0.707f);
+            ApplyBiquadLowPassInPlace(debrisRaw, sr, 5200f, 0.707f);
+        }
+        else // Sand
+        {
+            ApplyBiquadLowPassInPlace(debrisRaw, sr, 460f, 0.707f);
+        }
+
+        float[] mono = new float[frames];
+        for (int i = 0; i < frames; i++)
+            mono[i] = crackAndRoar[i] + subPressure[i] + debrisRaw[i];
+
+        return FinalizePhysicalBlastStereoPcm(mono, in ev, listenerXMm, listenerZMm);
+    }
+
+    static float[] FinalizePhysicalBlastStereoPcm(float[] mono, in AcousticPropagationEvent ev, int listenerXMm, int listenerZMm)
+    {
+        int sr = SynthSampleRate;
+        int frames = mono.Length;
 
         // Canyon 3-tap early reflection tail (scaled by distance)
         float reflWet = Mathf.Clamp01(ev.DistanceMm / 260000f * 0.42f + 0.14f);
@@ -132,21 +347,20 @@ public static class ProceduralAudioDsp
         for (int i = 0; i < frames; i++)
         {
             float s = mono[i];
-            if (i >= d1) s += mono[i - d1] * 0.38f * reflWet;
-            if (i >= d2) s += mono[i - d2] * 0.25f * reflWet;
-            if (i >= d3) s += mono[i - d3] * 0.16f * reflWet;
+            if (i >= d1) s += mono[i - d1] * 0.36f * reflWet;
+            if (i >= d2) s += mono[i - d2] * 0.24f * reflWet;
+            if (i >= d3) s += mono[i - d3] * 0.15f * reflWet;
             withTail[i] = s;
         }
 
-        // Apply atmospheric distance low-pass biquad (at ev.LowPassCutoffHz)
+        // 24 dB/oct atmospheric distance absorption low-pass
         float cutoff = Mathf.Clamp(ev.LowPassCutoffHz, 450f, 18000f);
         if (cutoff < 15500f)
         {
             ApplyBiquadLowPassInPlace(withTail, sr, cutoff, 0.707f);
-            ApplyBiquadLowPassInPlace(withTail, sr, cutoff, 0.707f); // 24dB/oct atmospheric roll-off
+            ApplyBiquadLowPassInPlace(withTail, sr, cutoff, 0.707f);
         }
 
-        // Final soft-clip headroom + gain scaling + stereo azimuth panning
         float gain = Mathf.Clamp(ev.GainPermille / 1000f, 0.08f, 1.0f);
         float dx = (ev.OriginXMm - listenerXMm) / 1000f;
         float distM = Mathf.Max(5f, ev.DistanceMm / 1000f);
@@ -164,31 +378,52 @@ public static class ProceduralAudioDsp
         return stereo;
     }
 
-    public static AudioClip BuildPttClickClip(bool startTone)
+    /// <summary>
+    /// Authentic mechanical PTT microswitch clack + band-limited VHF squelch tail (ZERO sci-fi sine beeps).
+    /// </summary>
+    public static AudioClip BuildPttClickClip(bool startTone, RadioPresetMode preset = RadioPresetMode.AnalogVhfFm)
     {
         int sr = SynthSampleRate;
-        int len = Mathf.RoundToInt((startTone ? 0.055f : 0.130f) * sr);
+        float sec = startTone
+            ? (preset == RadioPresetMode.DigitalPrc152 ? 0.024f : 0.022f)
+            : (preset == RadioPresetMode.DigitalPrc152 ? 0.048f : 0.105f);
+        int len = Mathf.RoundToInt(sec * sr);
         float[] pcm = new float[len];
-        uint rng = startTone ? 0x1111u : 0x2222u;
+        uint rng = startTone ? 0x1117u : 0x2229u;
+
         for (int i = 0; i < len; i++)
         {
             float t = i / (float)sr;
-            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
-            float n = ((rng & 0xFFFF) / 32767.5f) - 1f;
+            float n = NextRand(ref rng);
             if (startTone)
             {
-                float click = Mathf.Sin(2f * Mathf.PI * 1920f * t) * Mathf.Exp(-t * 140f);
-                float burst = n * Mathf.Exp(-t * 95f) * 0.4f;
-                pcm[i] = Mathf.Clamp((click + burst) * 0.55f, -0.9f, 0.9f);
+                // Mechanical thumb-switch clack + sub-millisecond relay transient
+                float clack = n * Mathf.Exp(-t * 280f) * 0.85f;
+                float carrierBreak = n * (t > 0.006f ? Mathf.Exp(-(t - 0.006f) * 140f) * 0.25f : 0f);
+                pcm[i] = clack + carrierBreak;
+            }
+            else if (preset == RadioPresetMode.DigitalPrc152)
+            {
+                // PRC-152 digital carrier drop: short clipped transient + relay reset click
+                float drop = (Mathf.Floor(n * 4f) / 4f) * Mathf.Exp(-t * 95f) * 0.42f;
+                float relay = t > 0.026f ? n * Mathf.Exp(-(t - 0.026f) * 260f) * 0.55f : 0f;
+                pcm[i] = drop + relay;
             }
             else
             {
-                float squelch = n * (t < 0.085f ? 0.42f : Mathf.Exp(-(t - 0.085f) * 80f) * 0.42f);
-                float roger = Mathf.Sin(2f * Mathf.PI * 1340f * t) * (t < 0.035f ? 0.25f : 0f);
-                pcm[i] = Mathf.Clamp(squelch + roger, -0.9f, 0.9f);
+                // Analog VHF squelch tail ("shhh-tk!"): 75ms broadband carrier noise -> sharp snap + relay click
+                float hissBurst = t < 0.078f ? n * 0.36f * (1f - t / 0.14f) : n * Mathf.Exp(-(t - 0.078f) * 180f) * 0.30f;
+                float snapClick = t > 0.076f ? n * Mathf.Exp(-(t - 0.076f) * 310f) * 0.65f : 0f;
+                pcm[i] = hissBurst + snapClick;
             }
         }
-        var clip = AudioClip.Create(startTone ? "PTT_On" : "PTT_Squelch", len, 1, sr, false);
+
+        // Strict radio narrowband filtering so zero raw fullband white noise escapes
+        ApplyBiquadHighPassInPlace(pcm, sr, 450f, 0.707f);
+        ApplyBiquadLowPassInPlace(pcm, sr, 3000f, 0.707f);
+        for (int i = 0; i < len; i++) pcm[i] = Mathf.Clamp(pcm[i] * 0.85f, -0.88f, 0.88f);
+
+        var clip = AudioClip.Create(startTone ? $"PTT_On_{preset}" : $"PTT_Squelch_{preset}", len, 1, sr, false);
         clip.SetData(pcm, 0);
         return clip;
     }
@@ -196,17 +431,40 @@ public static class ProceduralAudioDsp
     public static void ApplyBiquadLowPassInPlace(float[] samples, int sr, float freq, float q)
     {
         float w0 = 2f * Mathf.PI * Mathf.Clamp(freq, 40f, sr * 0.45f) / sr;
-        float cw = Mathf.Cos(w0);
-        float sw = Mathf.Sin(w0);
-        float alpha = sw / (2f * q);
-        float b0 = (1f - cw) * 0.5f;
-        float b1 = 1f - cw;
-        float b2 = b0;
+        float cw = Mathf.Cos(w0), sw = Mathf.Sin(w0), alpha = sw / (2f * q);
         float a0 = 1f + alpha;
-        float a1 = -2f * cw;
-        float a2 = 1f - alpha;
+        float b0 = ((1f - cw) * 0.5f) / a0, b1 = (1f - cw) / a0, b2 = b0;
+        float a1 = (-2f * cw) / a0, a2 = (1f - alpha) / a0;
+        RunBiquadInPlace(samples, b0, b1, b2, a1, a2);
+    }
 
-        b0 /= a0; b1 /= a0; b2 /= a0; a1 /= a0; a2 /= a0;
+    public static void ApplyBiquadHighPassInPlace(float[] samples, int sr, float freq, float q)
+    {
+        float w0 = 2f * Mathf.PI * Mathf.Clamp(freq, 40f, sr * 0.45f) / sr;
+        float cw = Mathf.Cos(w0), sw = Mathf.Sin(w0), alpha = sw / (2f * q);
+        float a0 = 1f + alpha;
+        float b0 = ((1f + cw) * 0.5f) / a0, b1 = (-(1f + cw)) / a0, b2 = b0;
+        float a1 = (-2f * cw) / a0, a2 = (1f - alpha) / a0;
+        RunBiquadInPlace(samples, b0, b1, b2, a1, a2);
+    }
+
+    public static void ApplyBiquadPeakingInPlace(float[] samples, int sr, float freq, float q, float gainDb)
+    {
+        float w0 = 2f * Mathf.PI * Mathf.Clamp(freq, 80f, sr * 0.45f) / sr;
+        float cw = Mathf.Cos(w0), sw = Mathf.Sin(w0);
+        float A = Mathf.Pow(10f, gainDb / 40f);
+        float alpha = sw / (2f * q);
+        float a0 = 1f + alpha / A;
+        float b0 = (1f + alpha * A) / a0;
+        float b1 = (-2f * cw) / a0;
+        float b2 = (1f - alpha * A) / a0;
+        float a1 = (-2f * cw) / a0;
+        float a2 = (1f - alpha / A) / a0;
+        RunBiquadInPlace(samples, b0, b1, b2, a1, a2);
+    }
+
+    static void RunBiquadInPlace(float[] samples, float b0, float b1, float b2, float a1, float a2)
+    {
         float x1 = 0f, x2 = 0f, y1 = 0f, y2 = 0f;
         for (int i = 0; i < samples.Length; i++)
         {
@@ -217,58 +475,45 @@ public static class ProceduralAudioDsp
         }
     }
 
-    public static float[] ProcessVoiceThroughRadioOffline(float[] dryMono, int sr, float interference, float drive, bool enableRadio)
+    /// <summary>
+    /// Shared offline & live military radio DSP chain:
+    /// Ambient cabin/field bed + Rayleigh fading + EW Jamming (barrage noise OR digital packet loss & vocoder freeze)
+    /// -> 4th-order narrowband handset EQ (350-3200Hz + 2kHz +4.5dB peak) -> heavy AGC -> asymmetric tanh soft clip.
+    /// Zero noise outside the transmission window; ALL jamming goes inside the radio bandpass filter.
+    /// </summary>
+    public static float[] ProcessVoiceThroughRadioOffline(
+        float[] dryMono,
+        int sr,
+        RadioPresetMode preset,
+        float jammingLevel,
+        bool enableRadio)
     {
         float[] buf = new float[dryMono.Length];
         Array.Copy(dryMono, buf, dryMono.Length);
         if (!enableRadio) return buf;
 
-        // 2nd-order HighPass 300 Hz + LowPass 3400 Hz
-        ApplyBiquadHighPassInPlace(buf, sr, 300f, 0.707f);
-        ApplyBiquadLowPassInPlace(buf, sr, 3400f, 0.707f);
+        float jam = Mathf.Clamp01(jammingLevel);
+        var proc = new RadioSignalProcessorState(sr);
+        proc.Configure(preset, jam);
 
-        uint rng = 0x5A17D9u;
-        float rmsEnv = 0.05f;
+        // Pass 1: fading + EW jamming + environmental mic bed (pre-filter!)
         for (int i = 0; i < buf.Length; i++)
-        {
-            float s = buf[i];
-            rmsEnv = rmsEnv * 0.996f + Mathf.Abs(s) * 0.004f;
-            float gainComp = Mathf.Clamp(0.24f / Mathf.Max(0.03f, rmsEnv), 0.7f, 3.2f);
-            float driven = s * gainComp * Mathf.Max(1.0f, drive);
-            float clipped = (float)(Math.Tanh(driven + 0.11f) - Math.Tanh(0.11f));
+            buf[i] = proc.ProcessPreFilter(buf[i], i, sr, preset, jam);
 
-            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
-            float n = ((rng & 0xFFFF) / 32767.5f) - 1f;
-            float crackle = (rng % 410 == 0) ? n * 0.22f * interference : 0f;
-            float hiss = n * 0.038f * interference;
+        // Pass 2: 4th-order HPF + 4th-order LPF + 2kHz handset peak (identical to live filter)
+        float hpHz = preset == RadioPresetMode.VehicleIntercom ? 320f : Mathf.Lerp(350f, 480f, Mathf.Max(0f, jam - 0.35f) / 0.65f);
+        float lpHz = preset == RadioPresetMode.VehicleIntercom ? 2750f : Mathf.Lerp(3250f, 2050f, Mathf.Max(0f, jam - 0.35f) / 0.65f);
+        ApplyBiquadHighPassInPlace(buf, sr, hpHz, 0.707f);
+        ApplyBiquadHighPassInPlace(buf, sr, hpHz, 0.707f);
+        ApplyBiquadLowPassInPlace(buf, sr, lpHz, 0.707f);
+        ApplyBiquadLowPassInPlace(buf, sr, lpHz, 0.707f);
+        ApplyBiquadPeakingInPlace(buf, sr, 2000f, 1.6f, 4.5f);
 
-            buf[i] = Mathf.Clamp(clipped * 0.78f + hiss + crackle, -0.95f, 0.95f);
-        }
+        // Pass 3: Heavy military AGC compressor + asymmetric soft clip
+        for (int i = 0; i < buf.Length; i++)
+            buf[i] = proc.ProcessPostFilter(buf[i], preset, jam);
+
         return buf;
-    }
-
-    static void ApplyBiquadHighPassInPlace(float[] samples, int sr, float freq, float q)
-    {
-        float w0 = 2f * Mathf.PI * Mathf.Clamp(freq, 40f, sr * 0.45f) / sr;
-        float cw = Mathf.Cos(w0);
-        float sw = Mathf.Sin(w0);
-        float alpha = sw / (2f * q);
-        float b0 = (1f + cw) * 0.5f;
-        float b1 = -(1f + cw);
-        float b2 = b0;
-        float a0 = 1f + alpha;
-        float a1 = -2f * cw;
-        float a2 = 1f - alpha;
-
-        b0 /= a0; b1 /= a0; b2 /= a0; a1 /= a0; a2 /= a0;
-        float x1 = 0f, x2 = 0f, y1 = 0f, y2 = 0f;
-        for (int i = 0; i < samples.Length; i++)
-        {
-            float x = samples[i];
-            float y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-            x2 = x1; x1 = x; y2 = y1; y1 = y;
-            samples[i] = y;
-        }
     }
 
     public static bool TryDecodeWav(byte[] wavBytes, out float[] monoOrInterleaved, out int channels, out int sampleRate)
@@ -284,7 +529,7 @@ public static class ProceduralAudioDsp
             using (var br = new BinaryReader(ms))
             {
                 if (Encoding.ASCII.GetString(br.ReadBytes(4)) != "RIFF") return false;
-                br.ReadInt32(); // file size
+                br.ReadInt32();
                 if (Encoding.ASCII.GetString(br.ReadBytes(4)) != "WAVE") return false;
 
                 ushort audioFormat = 1;
@@ -303,8 +548,8 @@ public static class ProceduralAudioDsp
                         audioFormat = br.ReadUInt16();
                         channels = Math.Max(1, (int)br.ReadUInt16());
                         sampleRate = Math.Max(8000, br.ReadInt32());
-                        br.ReadInt32(); // byteRate
-                        br.ReadUInt16(); // blockAlign
+                        br.ReadInt32();
+                        br.ReadUInt16();
                         bitsPerSample = br.ReadUInt16();
                         ms.Position = end;
                     }
@@ -344,10 +589,7 @@ public static class ProceduralAudioDsp
                 return false;
             }
         }
-        catch
-        {
-            return false;
-        }
+        catch { return false; }
     }
 
     public static void ExportWavFile(string path, float[] samples, int sampleRate, int channels)
@@ -365,7 +607,7 @@ public static class ProceduralAudioDsp
             bw.Write(Encoding.ASCII.GetBytes("WAVE"));
             bw.Write(Encoding.ASCII.GetBytes("fmt "));
             bw.Write(16);
-            bw.Write((ushort)1); // PCM16
+            bw.Write((ushort)1);
             bw.Write((ushort)channels);
             bw.Write(sampleRate);
             bw.Write(sampleRate * channels * 2);
@@ -383,28 +625,211 @@ public static class ProceduralAudioDsp
 }
 
 /// <summary>
-/// Live Unity AudioFilterRead military radio DSP chain:
-/// 300-3400 Hz bandpass + asymmetric soft clipping + AGC compressor + VHF crackle + blast bleed.
+/// Shared stateful DSP kernel used by BOTH live MilitaryRadioDspFilter (Audio thread)
+/// and offline WAV export, ensuring live radio & exported samples match identically.
+/// </summary>
+internal struct RadioSignalProcessorState
+{
+    public uint Rng;
+    public float Brown;
+    public float CompEnv;
+    public float FadingLfo1, FadingLfo2;
+    public float EnginePhase;
+    public float HoldSample;
+    public int HoldCounter;
+
+    // Digital PRC-152 packet loss & 18ms vocoder frame stutter ring buffer
+    public float[] VocoderRing;
+    public int VocRingWrite;
+    public int StutterSamplesLeft;
+    public int StutterReadOffset;
+    public int DropSamplesLeft;
+
+    public RadioSignalProcessorState(int sr)
+    {
+        Rng = 0x5A17D9u;
+        Brown = 0f;
+        CompEnv = 0.08f;
+        FadingLfo1 = 0f;
+        FadingLfo2 = 0f;
+        EnginePhase = 0f;
+        HoldSample = 0f;
+        HoldCounter = 0;
+        int ringLen = Mathf.Max(256, Mathf.RoundToInt(0.022f * sr));
+        VocoderRing = new float[ringLen];
+        VocRingWrite = 0;
+        StutterSamplesLeft = 0;
+        StutterReadOffset = 0;
+        DropSamplesLeft = 0;
+    }
+
+    public void Configure(RadioPresetMode preset, float jam)
+    {
+        if (VocoderRing == null)
+            VocoderRing = new float[1024];
+    }
+
+    public float ProcessPreFilter(float voiceIn, int sampleCounter, int sr, RadioPresetMode preset, float jam)
+    {
+        Rng ^= Rng << 13; Rng ^= Rng >> 17; Rng ^= Rng << 5;
+        float n = ((Rng & 0xFFFF) / 32767.5f) - 1f;
+        Brown = Brown * 0.965f + n * 0.14f;
+
+        // 1. Optional armored vehicle hull intercom turbine/alternator bleed (before narrowband filter)
+        float envBed = 0f;
+        if (preset == RadioPresetMode.VehicleIntercom)
+        {
+            EnginePhase += 2f * Mathf.PI * 105f / sr;
+            if (EnginePhase > 6.283185f) EnginePhase -= 6.283185f;
+            float turbine = Mathf.Sin(EnginePhase) * 0.018f + Mathf.Sin(EnginePhase * 2.0f) * 0.010f;
+            envBed = turbine + Brown * 0.022f;
+        }
+        else if (preset == RadioPresetMode.AnalogVhfFm)
+        {
+            envBed = Brown * 0.008f;
+        }
+
+        // 2. Rayleigh multi-frequency signal fading (above 12% jamming)
+        float fadeMul = 1f;
+        if (jam > 0.12f)
+        {
+            FadingLfo1 += 2f * Mathf.PI * (2.3f + jam * 5.2f) / sr;
+            FadingLfo2 += 2f * Mathf.PI * (5.9f + jam * 9.4f) / sr;
+            if (FadingLfo1 > 6.283185f) FadingLfo1 -= 6.283185f;
+            if (FadingLfo2 > 6.283185f) FadingLfo2 -= 6.283185f;
+            float fadeWave = 0.5f + 0.5f * (Mathf.Sin(FadingLfo1) * 0.6f + Mathf.Sin(FadingLfo2) * 0.4f);
+            float fadeDepth = Mathf.Clamp01((jam - 0.12f) * 0.92f);
+            fadeMul = Mathf.Lerp(1f, fadeWave, fadeDepth);
+        }
+
+        float v = voiceIn * fadeMul;
+
+        // 3. Preset-specific jamming artifacts
+        if (preset == RadioPresetMode.DigitalPrc152)
+        {
+            if (VocoderRing == null) VocoderRing = new float[1024];
+            VocoderRing[VocRingWrite] = v;
+            VocRingWrite = (VocRingWrite + 1) % VocoderRing.Length;
+
+            // Digital packet-loss dropout OR 18ms robotic vocoder frame freeze
+            if (DropSamplesLeft > 0)
+            {
+                DropSamplesLeft--;
+                v = 0f;
+            }
+            else if (StutterSamplesLeft > 0)
+            {
+                int rIdx = (VocRingWrite - StutterReadOffset + VocoderRing.Length) % VocoderRing.Length;
+                v = VocoderRing[rIdx];
+                StutterSamplesLeft--;
+            }
+            else if (jam > 0.25f && (Rng % 900) < (uint)(jam * jam * 16f))
+            {
+                if ((Rng & 1u) == 0u)
+                    DropSamplesLeft = Mathf.RoundToInt(Mathf.Lerp(0.018f, 0.065f, jam) * sr);
+                else
+                {
+                    StutterSamplesLeft = Mathf.RoundToInt(Mathf.Lerp(0.035f, 0.110f, jam) * sr);
+                    StutterReadOffset = Mathf.RoundToInt(0.016f * sr);
+                }
+            }
+
+            // Downsample hold: ~11 kHz nominal -> ~4.8 kHz aliased robotic crunch at heavy jamming
+            int decim = Mathf.RoundToInt(Mathf.Lerp(3f, 8.5f, jam));
+            if (HoldCounter <= 0)
+            {
+                HoldSample = v;
+                HoldCounter = Mathf.Max(1, decim);
+            }
+            else
+            {
+                HoldCounter--;
+                v = HoldSample;
+            }
+
+            // Bit quantization crunch when heavily jammed
+            if (jam > 0.30f)
+            {
+                float levels = Mathf.Lerp(48f, 6f, (jam - 0.30f) / 0.70f);
+                v = Mathf.Round(v * levels) / levels;
+            }
+
+            // Digital vocoder noise floor is minimal until high BER (>0.55)
+            float digGlitch = jam > 0.50f ? n * Mathf.Pow((jam - 0.50f) / 0.50f, 1.4f) * 0.14f : 0f;
+            return v * Mathf.Lerp(1.0f, 0.55f, jam) + envBed + digGlitch;
+        }
+        else
+        {
+            // Analog VHF-FM / Vehicle Intercom: random carrier dropouts + dense barrage noise suppression
+            if (DropSamplesLeft > 0)
+            {
+                DropSamplesLeft--;
+                v *= 0.08f;
+            }
+            else if (jam > 0.42f && (Rng % 1400) < (uint)((jam - 0.40f) * 18f))
+            {
+                DropSamplesLeft = Mathf.RoundToInt(Mathf.Lerp(0.035f, 0.125f, jam) * sr);
+            }
+
+            // At 0% jam: ultra-clean minimal analog floor (~0.004); at 85-100% jam: heavy saturated pink barrage swallows speech!
+            float voiceAtten = Mathf.Lerp(1.0f, 0.24f, jam * jam);
+            float barrageAmp = 0.004f + Mathf.Pow(jam, 1.55f) * 0.24f;
+            float crackle = (jam > 0.15f && (Rng % 520) == 0) ? n * (0.04f + jam * 0.22f) : 0f;
+            float barrage = (Brown * 0.75f + n * 0.45f) * barrageAmp + crackle;
+            return v * voiceAtten + envBed + barrage;
+        }
+    }
+
+    public float ProcessPostFilter(float filteredMono, RadioPresetMode preset, float jam)
+    {
+        float absM = filteredMono >= 0f ? filteredMono : -filteredMono;
+        CompEnv = CompEnv * 0.9965f + absM * 0.0035f;
+        float target = Mathf.Lerp(0.28f, 0.36f, jam);
+        float agc = CompEnv > 0.020f ? (target / CompEnv) : 3.2f;
+        if (agc > 4.2f) agc = 4.2f;
+        if (agc < 0.65f) agc = 0.65f;
+
+        float drive = preset == RadioPresetMode.AnalogVhfFm ? 2.4f : (preset == RadioPresetMode.VehicleIntercom ? 2.8f : 1.9f);
+        drive *= Mathf.Lerp(1.0f, 1.55f, jam);
+        float driven = filteredMono * agc * drive;
+        float sat = (float)(Math.Tanh(driven + 0.12f) - Math.Tanh(0.12f)) * 0.82f;
+        if (sat > 0.95f) sat = 0.95f;
+        else if (sat < -0.95f) sat = -0.95f;
+        return sat;
+    }
+}
+
+/// <summary>
+/// Live Unity OnAudioFilterRead military radio DSP filter:
+/// Strict Squelch Gate (100% silence when idle!) + Analog VHF / Digital PRC-152 / Vehicle Intercom
+/// + 0-100% Electromagnetic Jamming BEFORE narrowband 350-3200Hz handset EQ + heavy AGC.
 /// </summary>
 public class MilitaryRadioDspFilter : MonoBehaviour
 {
     public volatile bool RadioFilterEnabled = true;
-    public volatile float InterferenceLevel = 0.28f;
-    public volatile float SaturationDrive = 2.6f;
+    public volatile bool CarrierOpen = false;
+    public volatile float JammingLevel = 0.0f;
+    public volatile int PresetIndex = 0;
     public volatile bool BlastBleedEnabled = true;
 
     public readonly float[] ScopeRing = new float[512];
     public volatile int ScopeWriteIdx;
     public volatile float LiveOutputRms;
 
-    // Audio-thread only filter state (max 2 channels)
+    // 4th-order HPF (2 cascaded biquads) + 4th-order LPF + 2kHz peaking EQ
     float hpB0, hpB1, hpB2, hpA1, hpA2;
     float lpB0, lpB1, lpB2, lpA1, lpA2;
+    float pkB0, pkB1, pkB2, pkA1, pkA2;
     int cachedSr = -1;
-    readonly float[] hpX1 = new float[4], hpX2 = new float[4], hpY1 = new float[4], hpY2 = new float[4];
-    readonly float[] lpX1 = new float[4], lpX2 = new float[4], lpY1 = new float[4], lpY2 = new float[4];
-    float compEnv = 0.08f;
-    uint rngState = 0x16BADDADu;
+    int cachedCutKey = -1;
+
+    readonly float[,] hpState = new float[2, 4]; // [stage, x1/x2/y1/y2]
+    readonly float[,] lpState = new float[2, 4];
+    readonly float[] pkState = new float[4];
+
+    RadioSignalProcessorState procState;
+    bool stateInit;
+    int sampleCounter;
     volatile float pendingBleedAmp;
     float activeBleedAmp;
 
@@ -414,35 +839,60 @@ public class MilitaryRadioDspFilter : MonoBehaviour
         pendingBleedAmp = Mathf.Clamp01(strength);
     }
 
-    void UpdateCoefficients(int sr)
+    void UpdateCoefficients(int sr, int presetInt, float jam)
     {
         cachedSr = sr;
-        // HPF 300 Hz, Q=0.707
-        float wHp = 2f * Mathf.PI * 300f / sr;
-        float cwHp = Mathf.Cos(wHp), swHp = Mathf.Sin(wHp), alHp = swHp / (2f * 0.707f);
-        float a0Hp = 1f + alHp;
-        hpB0 = ((1f + cwHp) * 0.5f) / a0Hp;
-        hpB1 = (-(1f + cwHp)) / a0Hp;
-        hpB2 = hpB0;
-        hpA1 = (-2f * cwHp) / a0Hp;
-        hpA2 = (1f - alHp) / a0Hp;
+        int jBucket = Mathf.RoundToInt(jam * 20f);
+        cachedCutKey = (sr << 10) | (presetInt << 6) | jBucket;
 
-        // LPF 3400 Hz, Q=0.707
-        float wLp = 2f * Mathf.PI * 3400f / sr;
-        float cwLp = Mathf.Cos(wLp), swLp = Mathf.Sin(wLp), alLp = swLp / (2f * 0.707f);
-        float a0Lp = 1f + alLp;
-        lpB0 = ((1f - cwLp) * 0.5f) / a0Lp;
-        lpB1 = (1f - cwLp) / a0Lp;
-        lpB2 = lpB0;
-        lpA1 = (-2f * cwLp) / a0Lp;
-        lpA2 = (1f - alLp) / a0Lp;
+        var preset = (RadioPresetMode)Mathf.Clamp(presetInt, 0, 2);
+        float hpHz = preset == RadioPresetMode.VehicleIntercom ? 320f : Mathf.Lerp(350f, 480f, Mathf.Max(0f, jam - 0.35f) / 0.65f);
+        float lpHz = preset == RadioPresetMode.VehicleIntercom ? 2750f : Mathf.Lerp(3250f, 2050f, Mathf.Max(0f, jam - 0.35f) / 0.65f);
+
+        float wHp = 2f * Mathf.PI * hpHz / sr;
+        float cwHp = Mathf.Cos(wHp), swHp = Mathf.Sin(wHp), alHp = swHp / (2f * 0.707f), a0Hp = 1f + alHp;
+        hpB0 = ((1f + cwHp) * 0.5f) / a0Hp; hpB1 = (-(1f + cwHp)) / a0Hp; hpB2 = hpB0;
+        hpA1 = (-2f * cwHp) / a0Hp; hpA2 = (1f - alHp) / a0Hp;
+
+        float wLp = 2f * Mathf.PI * lpHz / sr;
+        float cwLp = Mathf.Cos(wLp), swLp = Mathf.Sin(wLp), alLp = swLp / (2f * 0.707f), a0Lp = 1f + alLp;
+        lpB0 = ((1f - cwLp) * 0.5f) / a0Lp; lpB1 = (1f - cwLp) / a0Lp; lpB2 = lpB0;
+        lpA1 = (-2f * cwLp) / a0Lp; lpA2 = (1f - alLp) / a0Lp;
+
+        // +4.5 dB peaking around 2000 Hz (H-250/U military handset nasal mid-boost)
+        float wPk = 2f * Mathf.PI * 2000f / sr;
+        float cwPk = Mathf.Cos(wPk), swPk = Mathf.Sin(wPk), A = 1.2957f, alPk = swPk / (2f * 1.6f), a0Pk = 1f + alPk / A;
+        pkB0 = (1f + alPk * A) / a0Pk; pkB1 = (-2f * cwPk) / a0Pk; pkB2 = (1f - alPk * A) / a0Pk;
+        pkA1 = (-2f * cwPk) / a0Pk; pkA2 = (1f - alPk / A) / a0Pk;
+    }
+
+    static float StepBiquad(float x, float b0, float b1, float b2, float a1, float a2, float[,] st, int stage)
+    {
+        float y = b0 * x + b1 * st[stage, 0] + b2 * st[stage, 1] - a1 * st[stage, 2] - a2 * st[stage, 3];
+        st[stage, 1] = st[stage, 0]; st[stage, 0] = x;
+        st[stage, 3] = st[stage, 2]; st[stage, 2] = y;
+        return y;
     }
 
     void OnAudioFilterRead(float[] data, int channels)
     {
         int sr = AudioSettings.outputSampleRate;
         if (sr <= 0) sr = 48000;
-        if (sr != cachedSr) UpdateCoefficients(sr);
+        if (!stateInit)
+        {
+            procState = new RadioSignalProcessorState(sr);
+            stateInit = true;
+        }
+
+        bool carrier = CarrierOpen;
+        bool applyRadio = RadioFilterEnabled;
+        float jam = Mathf.Clamp01(JammingLevel);
+        int presetInt = Mathf.Clamp(PresetIndex, 0, 2);
+        var preset = (RadioPresetMode)presetInt;
+
+        int jBucket = Mathf.RoundToInt(jam * 20f);
+        int key = (sr << 10) | (presetInt << 6) | jBucket;
+        if (sr != cachedSr || key != cachedCutKey) UpdateCoefficients(sr, presetInt, jam);
 
         if (pendingBleedAmp > activeBleedAmp)
         {
@@ -450,64 +900,69 @@ public class MilitaryRadioDspFilter : MonoBehaviour
             pendingBleedAmp = 0f;
         }
 
-        bool applyRadio = RadioFilterEnabled;
-        float interf = InterferenceLevel;
-        float drive = SaturationDrive;
-        int scopeIdx = ScopeWriteIdx;
-        double sumSq = 0.0;
         int n = data.Length;
+        float inputPeak = 0f;
+        for (int i = 0; i < n; i++)
+        {
+            float a = data[i] >= 0f ? data[i] : -data[i];
+            if (a > inputPeak) inputPeak = a;
+        }
 
-        for (int i = 0; i < n; i += channels)
+        // Strict Squelch Gate: if carrier is closed AND no voice PCM is flowing, mute output to exact 0.000!
+        int scopeIdx = ScopeWriteIdx;
+        if (!carrier && inputPeak < 1e-5f)
+        {
+            Array.Clear(data, 0, n);
+            for (int i = 0; i < n; i += Math.Max(1, channels * 4))
+            {
+                ScopeRing[scopeIdx] = 0f;
+                scopeIdx = (scopeIdx + 1) & 511;
+            }
+            ScopeWriteIdx = scopeIdx;
+            LiveOutputRms = 0f;
+            activeBleedAmp = 0f;
+            return;
+        }
+
+        double sumSq = 0.0;
+        int chCount = Math.Max(1, channels);
+        for (int i = 0; i < n; i += chCount)
         {
             float mono = 0f;
-            for (int c = 0; c < channels; c++)
-            {
-                float x = data[i + c];
-                if (applyRadio && c < 4)
-                {
-                    // HP 300 Hz
-                    float yHp = hpB0 * x + hpB1 * hpX1[c] + hpB2 * hpX2[c] - hpA1 * hpY1[c] - hpA2 * hpY2[c];
-                    hpX2[c] = hpX1[c]; hpX1[c] = x; hpY2[c] = hpY1[c]; hpY1[c] = yHp;
-
-                    // LP 3400 Hz
-                    float yLp = lpB0 * yHp + lpB1 * lpX1[c] + lpB2 * lpX2[c] - lpA1 * lpY1[c] - lpA2 * lpY2[c];
-                    lpX2[c] = lpX1[c]; lpX1[c] = yHp; lpY2[c] = lpY1[c]; lpY1[c] = yLp;
-
-                    x = yLp;
-                }
-                mono += x;
-            }
-            mono /= Math.Max(1, channels);
+            for (int c = 0; c < chCount; c++) mono += data[i + c];
+            mono /= chCount;
 
             float outMono = mono;
             if (applyRadio)
             {
-                float absM = mono >= 0f ? mono : -mono;
-                compEnv = compEnv * 0.9965f + absM * 0.0035f;
-                float agc = compEnv > 0.025f ? (0.24f / compEnv) : 2.8f;
-                if (agc > 3.2f) agc = 3.2f;
-                if (agc < 0.7f) agc = 0.7f;
+                float pre = procState.ProcessPreFilter(mono, sampleCounter++, sr, preset, jam);
+                if (activeBleedAmp > 0.005f)
+                {
+                    uint r = procState.Rng;
+                    r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+                    procState.Rng = r;
+                    float bn = ((r & 0xFFFF) / 32767.5f) - 1f;
+                    pre += bn * activeBleedAmp * 0.28f;
+                    activeBleedAmp *= 0.9993f;
+                }
 
-                float driven = mono * agc * (drive < 1f ? 1f : drive);
-                float sat = (float)(Math.Tanh(driven + 0.11f) - Math.Tanh(0.11f));
+                // 4th-order HPF -> 4th-order LPF -> +4.5 dB @ 2kHz peaking EQ
+                float f = StepBiquad(pre, hpB0, hpB1, hpB2, hpA1, hpA2, hpState, 0);
+                f = StepBiquad(f, hpB0, hpB1, hpB2, hpA1, hpA2, hpState, 1);
+                f = StepBiquad(f, lpB0, lpB1, lpB2, lpA1, lpA2, lpState, 0);
+                f = StepBiquad(f, lpB0, lpB1, lpB2, lpA1, lpA2, lpState, 1);
 
-                rngState ^= rngState << 13; rngState ^= rngState >> 17; rngState ^= rngState << 5;
-                float nVal = ((rngState & 0xFFFF) / 32767.5f) - 1f;
-                float hiss = nVal * (0.018f + 0.045f * interf);
-                float crackle = (rngState % 380 == 0) ? nVal * 0.24f * interf : 0f;
-                float bleed = activeBleedAmp > 0.005f ? nVal * activeBleedAmp * 0.35f : 0f;
-                activeBleedAmp *= 0.9994f;
+                float p = pkB0 * f + pkB1 * pkState[0] + pkB2 * pkState[1] - pkA1 * pkState[2] - pkA2 * pkState[3];
+                pkState[1] = pkState[0]; pkState[0] = f; pkState[3] = pkState[2]; pkState[2] = p;
 
-                outMono = sat * 0.80f + hiss + crackle + bleed;
-                if (outMono > 0.95f) outMono = 0.95f;
-                else if (outMono < -0.95f) outMono = -0.95f;
+                outMono = procState.ProcessPostFilter(p, preset, jam);
             }
 
-            for (int c = 0; c < channels; c++)
+            for (int c = 0; c < chCount; c++)
                 data[i + c] = outMono;
 
             sumSq += outMono * outMono;
-            if ((i / channels) % 4 == 0)
+            if ((i / chCount) % 4 == 0)
             {
                 ScopeRing[scopeIdx] = outMono;
                 scopeIdx = (scopeIdx + 1) & 511;
@@ -515,7 +970,6 @@ public class MilitaryRadioDspFilter : MonoBehaviour
         }
 
         ScopeWriteIdx = scopeIdx;
-        int frames = Math.Max(1, n / Math.Max(1, channels));
-        LiveOutputRms = Mathf.Sqrt((float)(sumSq / frames));
+        LiveOutputRms = Mathf.Sqrt((float)(sumSq / Math.Max(1, n / chCount)));
     }
 }
