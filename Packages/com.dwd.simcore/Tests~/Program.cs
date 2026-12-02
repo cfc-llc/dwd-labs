@@ -57,7 +57,8 @@ namespace Dwd.SimCore.Tests
                 bool stage12Only = args.Length > 0 && args[0] == "--stage12-only";
                 bool stage14Only = args.Length > 0 && args[0] == "--stage14-only";
                 bool stage15Only = args.Length > 0 && args[0] == "--stage15-only";
-                RunAllTests(stage11Only, stage12Only, stage14Only, stage15Only);
+                bool stage16Only = args.Length > 0 && args[0] == "--stage16-only";
+                RunAllTests(stage11Only, stage12Only, stage14Only, stage15Only, stage16Only);
                 Console.WriteLine("ALL SIMCORE TESTS PASSED");
                 return 0;
             }
@@ -74,8 +75,13 @@ namespace Dwd.SimCore.Tests
             Console.WriteLine("  PASS: " + msg);
         }
 
-        private static void RunAllTests(bool stage11Only = false, bool stage12Only = false, bool stage14Only = false, bool stage15Only = false)
+        private static void RunAllTests(bool stage11Only = false, bool stage12Only = false, bool stage14Only = false, bool stage15Only = false, bool stage16Only = false)
         {
+            if (stage16Only)
+            {
+                RunStage16Tests();
+                return;
+            }
             if (stage15Only)
             {
                 RunStage15Tests();
@@ -281,6 +287,20 @@ namespace Dwd.SimCore.Tests
 
             Console.WriteLine("[52] Stage 15 All-3-Tiers 200-unit combat throughput benchmark (<1.5ms/tick)");
             TestStage15AllTiersThroughput200();
+
+            RunStage16Tests();
+        }
+
+        private static void RunStage16Tests()
+        {
+            Console.WriteLine("[53] Stage 16 Acoustic speed-of-sound delay (343m/s), distance low-pass & near-field ducking");
+            TestStage16AcousticPropagationAndAttenuation();
+
+            Console.WriteLine("[54] Stage 16 Barrage voice-stealing cap (<=6/tick) & single-channel priority radio queue");
+            TestStage16VoiceStealingAndRadioPriorityQueue();
+
+            Console.WriteLine("[55] Stage 16 AcousticPhysicsWorld determinism, Deflate parity & 200-source throughput");
+            TestStage16DeterminismAndThroughput();
         }
 
         private static void TestFix32Math()
@@ -3309,6 +3329,82 @@ namespace Dwd.SimCore.Tests
             {
                 if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
             }
+        }
+
+        private static void TestStage16AcousticPropagationAndAttenuation()
+        {
+            var w = new AcousticPhysicsWorld { SpeedOfSoundEnabled = true };
+            var e18 = w.TriggerBlast(AudioOrdnanceKind.Howitzer155mm, AudioSurfaceMaterial.Steel, 18000, 0, 1u);
+            var e85 = w.TriggerBlast(AudioOrdnanceKind.Howitzer155mm, AudioSurfaceMaterial.Concrete, 85000, 0, 2u);
+            var e180 = w.TriggerBlast(AudioOrdnanceKind.Howitzer155mm, AudioSurfaceMaterial.Sand, 180000, 0, 3u);
+            var e280 = w.TriggerBlast(AudioOrdnanceKind.Howitzer155mm, AudioSurfaceMaterial.Water, 280000, 0, 4u);
+
+            Assert(e18.ArrivalTick < e85.ArrivalTick && e85.ArrivalTick < e180.ArrivalTick && e180.ArrivalTick < e280.ArrivalTick,
+                $"53A 343 m/s arrival ticks scale monotonically (18m=+{e18.ArrivalTick}t, 85m=+{e85.ArrivalTick}t, 180m=+{e180.ArrivalTick}t, 280m=+{e280.ArrivalTick}t)");
+            Assert(e18.LowPassCutoffHz == 16000 && e85.LowPassCutoffHz < 5000 && e180.LowPassCutoffHz < e85.LowPassCutoffHz && e280.LowPassCutoffHz <= 850,
+                $"53B Distance atmospheric LPF decays strictly (18m={e18.LowPassCutoffHz}Hz, 85m={e85.LowPassCutoffHz}Hz, 180m={e180.LowPassCutoffHz}Hz, 280m={e280.LowPassCutoffHz}Hz)");
+            Assert(e18.DuckingPermille > 0 && e85.DuckingPermille == 0 && e280.DuckingPermille == 0,
+                $"53C Near-field overpressure triggers sidechain ducking only close-up (18m={e18.DuckingPermille}‰, 85m={e85.DuckingPermille}‰)");
+        }
+
+        private static void TestStage16VoiceStealingAndRadioPriorityQueue()
+        {
+            var w = new AcousticPhysicsWorld { SpeedOfSoundEnabled = false };
+            for (int i = 0; i < 30; i++)
+                w.TriggerBlast(AudioOrdnanceKind.Autocannon30mm, AudioSurfaceMaterial.Concrete, (20 + i * 3) * 1000, (i % 5) * 4000, (uint)(100 + i));
+
+            w.Step();
+            Assert(w.ArrivedThisTick.Count == AcousticPhysicsWorld.MaxActiveBlastsPerTick && w.TotalBlastsCulledByVoiceLimit == 24,
+                $"54A 30 simultaneous blasts capped to {w.ArrivedThisTick.Count} active voices (culled={w.TotalBlastsCulledByVoiceLimit})");
+
+            // Radio single-channel priority: Calm (0) + Alert (2) + Panic (3) -> Panic must pop first!
+            w.EnqueueRadioReport(0, RadioEmotionState.Calm, "巡逻正常", "平静汇报");
+            w.EnqueueRadioReport(2, RadioEmotionState.Panic, "正遭遇敌军重坦！", "惊恐大喊");
+            w.EnqueueRadioReport(1, RadioEmotionState.Alert, "发现装甲纵队", "紧张警戒");
+
+            Assert(w.TryPopNextTransmission(20, out var first) && first.Emotion == RadioEmotionState.Panic && first.RoleId == 2,
+                $"54B Single-channel radio popped highest-priority Panic first (role={first.RoleId}, emo={first.Emotion})");
+            Assert(!w.TryPopNextTransmission(20, out _),
+                $"54C Channel lock prevents overlapping speech while transmission active (remTicks={w.ActiveRadioRemainingTicks})");
+
+            for (int t = 0; t < 20; t++) w.Step();
+            Assert(w.TryPopNextTransmission(15, out var second) && second.Emotion == RadioEmotionState.Alert,
+                $"54D After channel clears, Alert popped before Calm (emo={second.Emotion})");
+        }
+
+        private static void TestStage16DeterminismAndThroughput()
+        {
+            var wA = new AcousticPhysicsWorld();
+            var wB = new AcousticPhysicsWorld();
+            for (int t = 0; t < 40; t++)
+            {
+                if (t % 4 == 0)
+                {
+                    wA.TriggerBlast(AudioOrdnanceKind.TankApfsds125mm, AudioSurfaceMaterial.Steel, 25000 + t * 2000, 10000, (uint)(t + 1));
+                    wB.TriggerBlast(AudioOrdnanceKind.TankApfsds125mm, AudioSurfaceMaterial.Steel, 25000 + t * 2000, 10000, (uint)(t + 1));
+                }
+                wA.Step();
+                wB.Step();
+            }
+            Assert(wA.LastStateHash == wB.LastStateHash, $"55A 40-tick deterministic acoustic replay parity (0x{wA.LastStateHash:X16})");
+
+            byte[] snap = wA.SerializeDeflate();
+            var wLoaded = AcousticPhysicsWorld.DeserializeDeflate(snap);
+            Assert(wLoaded.LastStateHash == wA.LastStateHash, $"55B Deflate snapshot immediate parity ({snap.Length}B)");
+            for (int t = 0; t < 40; t++) { wA.Step(); wLoaded.Step(); }
+            Assert(wA.LastStateHash == wLoaded.LastStateHash, $"55C Post-reload +40 ticks bit-exact parity (0x{wLoaded.LastStateHash:X16})");
+
+            var wPerf = new AcousticPhysicsWorld { SpeedOfSoundEnabled = true };
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int t = 0; t < 100; t++)
+            {
+                wPerf.TriggerBlast(AudioOrdnanceKind.Howitzer155mm, (AudioSurfaceMaterial)(t % 4), 20000 + (t % 12) * 18000, ((t * 7) % 30) * 2000, (uint)(t + 1));
+                wPerf.TriggerBlast(AudioOrdnanceKind.Autocannon30mm, (AudioSurfaceMaterial)((t + 1) % 4), 45000 + (t % 9) * 15000, -15000, (uint)(t + 999));
+                wPerf.Step();
+            }
+            sw.Stop();
+            double avgMs = sw.Elapsed.TotalMilliseconds / 100.0;
+            Assert(avgMs < 1.0, $"55D 200-blast acoustic propagation & scheduling avg={avgMs:0.000}ms/tick (<1.0ms)");
         }
     }
 }

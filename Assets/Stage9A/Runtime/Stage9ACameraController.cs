@@ -79,7 +79,7 @@ public class Stage9ACameraController : MonoBehaviour
     {
         if (!cam) return;
         var bs = FindFirstObjectByType<Stage9ARtsBootstrap>();
-        if (bs != null && (bs.IsAutomatedMode || bs.IsPaintLabActive || bs.IsDestructLabActive || bs.IsModLabActive)) return;
+        if (bs != null && (bs.IsAutomatedMode || bs.IsPaintLabActive || bs.IsDestructLabActive || bs.IsModLabActive || bs.IsAudioLabActive)) return;
 
         if (pendingFullscreenToggle && Time.realtimeSinceStartup >= startupReadyTime)
         {

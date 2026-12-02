@@ -104,6 +104,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     public bool IsDestructLabActive => DestructLabController != null && DestructLabController.IsActive;
     public Stage15ModLabController ModLabController { get; set; }
     public bool IsModLabActive => ModLabController != null && ModLabController.IsActive;
+    public Stage16AudioLabController AudioLabController { get; set; }
+    public bool IsAudioLabActive => AudioLabController != null && AudioLabController.IsActive;
     int lastAutoBattleIssueTick = -100;
     byte[] cachedGridBytes;
     string cachedTapeJson;
@@ -120,6 +122,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     Rect GetPaintLabButtonRect() => new Rect(Screen.width - 252f, 238f, 240f, 28f);
     Rect GetDestructLabButtonRect() => new Rect(Screen.width - 252f, 270f, 240f, 28f);
     Rect GetModLabButtonRect() => new Rect(Screen.width - 252f, 302f, 240f, 28f);
+    Rect GetAudioLabButtonRect() => new Rect(Screen.width - 252f, 334f, 240f, 28f);
 
     float simAccumulator;
     const float FixedSimDt = 0.05f; // 20 Hz
@@ -208,6 +211,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
         DestructLabController.bootstrap = this;
         ModLabController = GetComponent<Stage15ModLabController>() ?? gameObject.AddComponent<Stage15ModLabController>();
         ModLabController.bootstrap = this;
+        AudioLabController = GetComponent<Stage16AudioLabController>() ?? gameObject.AddComponent<Stage16AudioLabController>();
+        AudioLabController.bootstrap = this;
         IsAutomatedMode = HasAutomatedArgs();
         if (!IsAutomatedMode && !Application.isBatchMode)
         {
@@ -247,7 +252,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 string.Equals(args[i], "--bench12-ocean", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench13-paint", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(args[i], "--bench14-destruct", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(args[i], "--bench15-mod", StringComparison.OrdinalIgnoreCase))
+                string.Equals(args[i], "--bench15-mod", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--bench16-audio", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -269,13 +275,22 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             cameraController.cam.enabled = true;
         }
 
-        if (IsAutomatedMode || HasLanCliArgs() || HasMultiMapCliArgs() || HasLlmCliArgs() || HasPhysicsLabCliArgs() || HasOceanLabCliArgs() || HasPaintLabCliArgs() || HasDestructLabCliArgs() || HasModLabCliArgs())
+        if (IsAutomatedMode || HasLanCliArgs() || HasMultiMapCliArgs() || HasLlmCliArgs() || HasPhysicsLabCliArgs() || HasOceanLabCliArgs() || HasPaintLabCliArgs() || HasDestructLabCliArgs() || HasModLabCliArgs() || HasAudioLabCliArgs())
         {
-            // BenchmarkRunner, Stage9D..Stage15 controllers drive initialization
+            // BenchmarkRunner, Stage9D..Stage16 controllers drive initialization
             return;
         }
 
         InitializeMatchFromStreamingAssets();
+    }
+
+    static bool HasAudioLabCliArgs()
+    {
+        var args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length; i++)
+            if (string.Equals(args[i], "--audiolab", StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
     }
 
     static bool HasModLabCliArgs()
@@ -606,6 +621,8 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             return DestructLabController.IsPointerOverGui(guiPt);
         if (IsModLabActive)
             return ModLabController.IsPointerOverGui(guiPt);
+        if (IsAudioLabActive)
+            return AudioLabController.IsPointerOverGui(guiPt);
         if (debugOverlay != null && !debugOverlay.showHud) return false;
         return GetLightsButtonRect().Contains(guiPt)
             || GetResetButtonRect().Contains(guiPt)
@@ -619,6 +636,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             || GetPaintLabButtonRect().Contains(guiPt)
             || GetDestructLabButtonRect().Contains(guiPt)
             || GetModLabButtonRect().Contains(guiPt)
+            || GetAudioLabButtonRect().Contains(guiPt)
             || (IsLlmDirectorActive && LlmController.IsPointerOverGui(guiPt))
             || (LockstepController != null && LockstepController.IsPointerOverLanGui(guiPt));
     }
@@ -1336,7 +1354,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
             }
         }
         if (!IsInitialized || IsAutomatedMode || World == null) return;
-        if (IsLockstepActive || IsMultiMapActive || IsLlmArenaActive || IsPhysicsLabActive || IsOceanLabActive || IsPaintLabActive || IsDestructLabActive || IsModLabActive) return;
+        if (IsLockstepActive || IsMultiMapActive || IsLlmArenaActive || IsPhysicsLabActive || IsOceanLabActive || IsPaintLabActive || IsDestructLabActive || IsModLabActive || IsAudioLabActive) return;
         if (AutoBattleEnabled && World.CurrentTick - lastAutoBattleIssueTick >= 20)
         {
             IssueAutoBattleForTeam(Team.Blue);
@@ -1959,7 +1977,7 @@ public class Stage9ARtsBootstrap : MonoBehaviour
     void OnGUI()
     {
         if (!IsInitialized || World == null) return;
-        if (IsPhysicsLabActive || IsOceanLabActive || IsPaintLabActive || IsDestructLabActive || IsModLabActive) return;
+        if (IsPhysicsLabActive || IsOceanLabActive || IsPaintLabActive || IsDestructLabActive || IsModLabActive || IsAudioLabActive) return;
         if (Stage8Capture.IsCapturing) return;
 
         if (whiteTex == null)
@@ -2154,6 +2172,15 @@ public class Stage9ARtsBootstrap : MonoBehaviour
                 GUI.color = Color.white;
                 if (GUI.Button(modRect, "15 MOD三层架构验证 [F5]"))
                     ModLabController.ToggleActive();
+            }
+            if (!IsLockstepActive && !IsMultiMapActive && !IsLlmArenaActive && !IsPhysicsLabActive && !IsOceanLabActive && AudioLabController != null)
+            {
+                Rect audioRect = GetAudioLabButtonRect();
+                GUI.color = new Color(0.20f, 0.36f, 0.30f, 0.94f);
+                GUI.DrawTexture(audioRect, whiteTex);
+                GUI.color = Color.white;
+                if (GUI.Button(audioRect, "16 物理音效/战地语音 [F7]"))
+                    AudioLabController.ToggleActive();
             }
 
             GUI.color = new Color(0.05f, 0.07f, 0.1f, 0.68f);

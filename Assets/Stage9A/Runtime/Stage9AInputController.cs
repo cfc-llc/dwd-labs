@@ -42,7 +42,7 @@ public class Stage9AInputController : MonoBehaviour
     {
         if (bootstrap == null || bootstrap.IsAutomatedMode) return;
         var kbCheck = Keyboard.current;
-        if (bootstrap.IsPhysicsLabActive || bootstrap.IsOceanLabActive || bootstrap.IsPaintLabActive || bootstrap.IsDestructLabActive || bootstrap.IsModLabActive) return;
+        if (bootstrap.IsPhysicsLabActive || bootstrap.IsOceanLabActive || bootstrap.IsPaintLabActive || bootstrap.IsDestructLabActive || bootstrap.IsModLabActive || bootstrap.IsAudioLabActive) return;
         if (kbCheck != null && kbCheck.f6Key.wasPressedThisFrame && bootstrap.PhysicsLabController != null && !bootstrap.IsLockstepActive && !bootstrap.IsMultiMapActive && !bootstrap.IsLlmArenaActive)
         {
             bootstrap.PhysicsLabController.ToggleActive();
@@ -63,9 +63,14 @@ public class Stage9AInputController : MonoBehaviour
             bootstrap.DestructLabController.ToggleActive();
             return;
         }
-        if (kbCheck != null && kbCheck.f5Key.wasPressedThisFrame && bootstrap.ModLabController != null && !bootstrap.IsLockstepActive && !bootstrap.IsMultiMapActive && !bootstrap.IsLlmArenaActive && !bootstrap.IsPhysicsLabActive && !bootstrap.IsOceanLabActive && !bootstrap.IsPaintLabActive && !bootstrap.IsDestructLabActive)
+        if (kbCheck != null && kbCheck.f5Key.wasPressedThisFrame && bootstrap.ModLabController != null && !bootstrap.IsLockstepActive && !bootstrap.IsMultiMapActive && !bootstrap.IsLlmArenaActive && !bootstrap.IsPhysicsLabActive && !bootstrap.IsOceanLabActive && !bootstrap.IsPaintLabActive && !bootstrap.IsDestructLabActive && !bootstrap.IsAudioLabActive)
         {
             bootstrap.ModLabController.ToggleActive();
+            return;
+        }
+        if (kbCheck != null && kbCheck.f7Key.wasPressedThisFrame && bootstrap.AudioLabController != null && !bootstrap.IsLockstepActive && !bootstrap.IsMultiMapActive && !bootstrap.IsLlmArenaActive && !bootstrap.IsPhysicsLabActive && !bootstrap.IsOceanLabActive && !bootstrap.IsPaintLabActive && !bootstrap.IsDestructLabActive && !bootstrap.IsModLabActive)
+        {
+            bootstrap.AudioLabController.ToggleActive();
             return;
         }
         if (!bootstrap.IsInitialized) return;

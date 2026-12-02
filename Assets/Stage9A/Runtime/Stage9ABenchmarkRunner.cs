@@ -126,6 +126,13 @@ public class Stage9ABenchmarkRunner : MonoBehaviour
                 ctrl15.StartBenchFromArgs(args);
                 return;
             }
+            if (string.Equals(args[i], "--bench16-audio", StringComparison.OrdinalIgnoreCase))
+            {
+                var ctrl16 = GetComponent<Stage16AudioLabController>() ?? gameObject.AddComponent<Stage16AudioLabController>();
+                ctrl16.bootstrap = bootstrap;
+                ctrl16.StartBenchFromArgs(args);
+                return;
+            }
         }
     }
 
