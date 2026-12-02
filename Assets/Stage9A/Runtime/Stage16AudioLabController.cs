@@ -35,8 +35,8 @@ public class Stage16AudioLabController : MonoBehaviour
 
     static readonly string[] RoleNames =
     {
-        "铁锤1号·老班长",
-        "红隼2号·炮兵观察",
+        "铁锤1号·排长",
+        "红隼2号·观察员",
         "猎犬3号·突击手",
         "牦牛4号·重坦车长"
     };
@@ -710,30 +710,30 @@ public class Stage16AudioLabController : MonoBehaviour
         switch (emo)
         {
             case RadioEmotionState.Calm:
-                if (roleId == 0) return "铁锤一号报告，东侧阵地暂时安全，弹药补给充足。";
-                if (roleId == 1) return "红隼二号汇报，前沿视野清晰，暂未发现敌方装甲动向。";
-                if (roleId == 2) return "猎犬三号就位，正在按命令沿沙丘棱线警戒巡逻。";
-                return "牦牛四号引擎稳定，随时准备配合步兵推进。";
+                if (roleId == 0) return "一号汇报，东侧阵地正常，目前没动静，弹药充足。";
+                if (roleId == 1) return "二号观察位，前沿视野清楚，没看到敌方车辆。";
+                if (roleId == 2) return "三号就位，沿沙丘背面推进中，周围安静。";
+                return "四号车况正常，发动机温度稳，随时可以前压。";
             case RadioEmotionState.Alert:
-                if (roleId == 0) return "各单位注意！两点钟方向两百米发现敌军装甲纵队！";
-                if (roleId == 1) return "红隼二号锁定敌炮兵阵地，正在回传坐标请求校准！";
-                if (roleId == 2) return "前方谷地有黑烟升起，好像是敌方先锋侦察车！";
-                return "牦牛四号已转入迎敌角度，主炮穿甲弹装填完毕！";
+                if (roleId == 0) return "注意，两点钟方向两百米，发现敌方装甲车队，正在靠过来。";
+                if (roleId == 1) return "二号发现目标，敌方炮兵在北侧洼地，坐标马上发过去。";
+                if (roleId == 2) return "前面坡顶冒黑烟了，像是对面的侦察车，我先靠过去看一眼。";
+                return "四号收到，炮塔已经转过去了，穿甲弹上膛，等命令开火。";
             case RadioEmotionState.Panic:
-                if (roleId == 0) return "见鬼！敌军重坦突脸了！快隐蔽！重炮砸下来了！";
-                if (roleId == 1) return "不好！我们的观察哨被炮火覆盖了，请求立刻反制！";
-                if (roleId == 2) return "哇啊！左边沙坡全是敌方战车，顶不住了快拉烟！";
-                return "警告！侧面装甲被击穿，履带起火，请求立刻支援！";
+                if (roleId == 0) return "不对，重坦直接顶上来了，所有人找掩体，炮弹落过来了！";
+                if (roleId == 1) return "我们观察点暴露了，对面炮火压过来了，赶紧给反制。";
+                if (roleId == 2) return "左边沙坡全是车，至少三四辆，压不住了，快打烟掩护！";
+                return "侧面中弹了，右边履带断了，动不了，附近有车吗过来帮一下。";
             case RadioEmotionState.Desperate:
-                if (roleId == 0) return "咳……铁锤一号装甲见底，但我们绝不后退半步！";
-                if (roleId == 1) return "电台信号快断了……如果听得见，朝我这里开炮覆盖！";
-                if (roleId == 2) return "弹药只剩最后两发……哪怕拼光也要咬住这帮家伙！";
-                return "车长重伤，动力严重受损……请求友军替我们掩护撤离！";
+                if (roleId == 0) return "一号受损严重，快撑不住了，请求立刻派支援过来。";
+                if (roleId == 1) return "信号不太稳，对面已经摸到近点了，要是听见就直接朝我这边压炮火。";
+                if (roleId == 2) return "弹药基本打空了，就剩最后两个弹匣，左翼真顶不住了，快点！";
+                return "四号车趴窝了，车里有人受伤，麻烦友军给打个烟掩护我们撤出来。";
             default: // Victory
-                if (roleId == 0) return "好球！敌方重型指挥车殉爆，前沿防线守住了！";
-                if (roleId == 1) return "红隼二号确认命中！敌炮兵阵地已被彻底摧毁！";
-                if (roleId == 2) return "漂亮！干掉两辆！这下战场主动权回到我们手里了！";
-                return "敌方残余单位正在溃退，牦牛四号请求乘胜追击！";
+                if (roleId == 0) return "打中了，对面指挥车起火殉爆了，前沿总算稳住了。";
+                if (roleId == 1) return "二号确认命中，目标炮阵地哑火了，干得不错。";
+                if (roleId == 2) return "敲掉两辆，剩下几辆在往回撤，这边压力小多了。";
+                return "目标彻底停了，四号确认安全，问一下要不要继续往前压。";
         }
     }
 
@@ -791,7 +791,7 @@ public class Stage16AudioLabController : MonoBehaviour
         World.EnqueueRadioReport(roleId, emo, lineText, EmotionKeys[(int)emo]);
 
         if (voiceEngine == TtsEngineMode.Qwen3Gpu && !qwenReady)
-            ttsStatusText = "正在加载/预热 Qwen3-1.7B GPU (首次约18s，后续~1.8s)...";
+            ttsStatusText = "正在加载/预热 Qwen3-1.7B VoiceDesign GPU (首次约15s，后续~1.8s)...";
 
         if (!ttsOnline)
             yield return BootTtsSidecarRoutine(voiceEngine == TtsEngineMode.Qwen3Gpu);
@@ -811,7 +811,7 @@ public class Stage16AudioLabController : MonoBehaviour
                 lastTtsVramMb = res.VramMb;
                 lastSpeakerTag = res.SpeakerTag;
                 if (engStr == "qwen") qwenReady = true;
-                ttsStatusText = ttsOnline ? (qwenReady ? "Qwen3-1.7B(GPU真情绪·极速) + Kokoro 就绪" : "Kokoro(CPU)就绪") : "TTS异常";
+                ttsStatusText = ttsOnline ? (qwenReady ? "Qwen3-1.7B VoiceDesign(普通话写实) + Kokoro 就绪" : "Kokoro(CPU)就绪") : "TTS异常";
 
                 // Convert to mono float[] for clean radio DSP & optional export
                 float[] mono = pcm;
@@ -917,7 +917,11 @@ public class Stage16AudioLabController : MonoBehaviour
             string txt = (resp.choices[0].message.content ?? "").Trim();
             int thEnd = txt.IndexOf("</think>", StringComparison.Ordinal);
             if (thEnd >= 0) txt = txt.Substring(thEnd + 8).Trim();
-            return txt.Replace("\"", "").Replace("\n", " ").Replace("\r", "").Trim();
+            txt = txt.Replace("\"", "").Replace("\n", " ").Replace("\r", "").Trim();
+            int cIdx = txt.IndexOf('：');
+            if (cIdx < 0) cIdx = txt.IndexOf(':');
+            if (cIdx > 0 && cIdx <= 12) txt = txt.Substring(cIdx + 1).Trim();
+            return txt;
         }
         catch { return null; }
     }
@@ -926,9 +930,14 @@ public class Stage16AudioLabController : MonoBehaviour
     {
         try
         {
-            string sys = "你是战地RTS士兵语音生成器。请严格输出1句20到35字的中文战场无线电台词，不要解释、不要括号动作、不要思考过程。";
-            string user = $"角色：{RoleNames[roleId]}。当前情绪：{EmotionNames[(int)emo]}。战场情况：{lastBlastTelemetry}。请立刻用口语化的军用无线电语气说一句话汇报。";
-            string body = $"{{\"model\":\"qwen3\",\"messages\":[{{\"role\":\"system\",\"content\":\"{EscapeJsonStr(sys)}\"}},{{\"role\":\"user\",\"content\":\"{EscapeJsonStr(user)}\"}}],\"max_tokens\":64,\"temperature\":0.72,\"chat_template_kwargs\":{{\"enable_thinking\":false}}}}";
+            string situation = emo == RadioEmotionState.Calm ? "阵地暂无敌情，例行巡逻警戒。"
+                             : (emo == RadioEmotionState.Alert ? "前方两百米发现敌方装甲车辆靠近。"
+                             : (emo == RadioEmotionState.Panic ? "敌方重坦抵近并有重炮落弹，情况危急。"
+                             : (emo == RadioEmotionState.Desperate ? "附近刚有重炮爆炸，己方受损严重、弹药快见底。"
+                             : "敌方主力车辆已被击毁，防线暂时稳住。")));
+            string sys = "你是现代写实战争纪录片风格的军事无线电台词生成器。只输出士兵嘴里直接说出的1句15到26字标准普通话短句，像真实一线士兵对讲。严格禁止带角色名前缀、冒号、感叹词(见鬼/哇啊)、口号、方言、英文单位或Hz/ms技术参数。示例：三号弹药快打空了，左翼压力很大，需要支援。";
+            string user = $"发言人：{RoleNames[roleId]}。情绪状态：{EmotionNames[(int)emo]}。战况：{situation} 直接输出台词本身：";
+            string body = $"{{\"model\":\"qwen3\",\"messages\":[{{\"role\":\"system\",\"content\":\"{EscapeJsonStr(sys)}\"}},{{\"role\":\"user\",\"content\":\"{EscapeJsonStr(user)}\"}}],\"max_tokens\":64,\"temperature\":0.60,\"chat_template_kwargs\":{{\"enable_thinking\":false}}}}";
             using (var content = new StringContent(body, Encoding.UTF8, "application/json"))
             using (var resp = await SharedHttp.PostAsync($"http://127.0.0.1:{LlmPort}/v1/chat/completions", content))
             {
@@ -1258,7 +1267,7 @@ public class Stage16AudioLabController : MonoBehaviour
         float topH = 38f * sc;
         topBarRect = new Rect(10f, 8f, Screen.width - 20f, topH);
         DrawBox(topBarRect, new Color(0.06f, 0.08f, 0.12f, 0.90f));
-        string engName = voiceEngine == TtsEngineMode.Qwen3Gpu ? "Qwen3-1.7B(GPU真情绪·极速)" : "Kokoro-82M(CPU对照·无情绪)";
+        string engName = voiceEngine == TtsEngineMode.Qwen3Gpu ? "Qwen3-1.7B VoiceDesign(普通话写实)" : "Kokoro-82M(CPU对照·无情绪)";
         string blastName = blastSourceMode == BlastAudioSourceMode.HybridRealDry ? "真实干声+物理声学" : "纯程序化(无正弦)";
         string presetName = radioPreset == RadioPresetMode.AnalogVhfFm ? "VHF模拟电台" : (radioPreset == RadioPresetMode.DigitalPrc152 ? "PRC-152数字加密" : "车载内通");
         GUI.Label(new Rect(20f, 13f, topBarRect.width - 20f, 26f * sc),
@@ -1343,7 +1352,7 @@ public class Stage16AudioLabController : MonoBehaviour
         ry += 26f * sc;
 
         float halfW = (rw - 6f) * 0.5f;
-        if (GUI.Button(new Rect(rx, ry, halfW, 26f * sc), "Qwen3-1.7B (GPU真情绪·极速)", voiceEngine == TtsEngineMode.Qwen3Gpu ? btnActiveStyle : btnSmallStyle))
+        if (GUI.Button(new Rect(rx, ry, halfW, 26f * sc), "Qwen3-1.7B VoiceDesign (写实)", voiceEngine == TtsEngineMode.Qwen3Gpu ? btnActiveStyle : btnSmallStyle))
             voiceEngine = TtsEngineMode.Qwen3Gpu;
         if (GUI.Button(new Rect(rx + halfW + 6f, ry, halfW, 26f * sc), "Kokoro-82M (CPU对照·无情绪)", voiceEngine == TtsEngineMode.KokoroCpu ? btnActiveStyle : btnSmallStyle))
             voiceEngine = TtsEngineMode.KokoroCpu;
@@ -1429,19 +1438,19 @@ public class Stage16AudioLabController : MonoBehaviour
         bool txOpen = radioFilter != null && radioFilter.CarrierOpen;
         string squelchTag = txOpen ? "TX 信道开启" : "静噪待机(0dB静音)";
         string jamNotice = jammingLevel >= 0.75f ? " [强干扰·信号几近淹没]" : (jammingLevel >= 0.40f ? " [信号衰落断续]" : "");
-        DrawBox(new Rect(rx, ry, rw, 68f * sc), new Color(0.08f, 0.14f, 0.18f, 0.94f));
-        GUI.Label(new Rect(rx + 6f, ry + 4f, rw - 12f, 60f * sc),
+        DrawBox(new Rect(rx, ry, rw, 74f * sc), new Color(0.08f, 0.14f, 0.18f, 0.94f));
+        GUI.Label(new Rect(rx + 6f, ry + 4f, rw - 12f, 66f * sc),
             $"[{squelchTag}{jamNotice}] ({lastSpeakerTag}): {lastBroadcastLine}\n" +
             $"LLM耗时={lastLlmMs:0}ms | TTS耗时={lastTtsMs:0}ms (时长={lastAudioSec:0.00}s, RTF={lastTtsRtf:0.00})",
             smallStyle);
-        ry += 72f * sc;
+        ry += 78f * sc;
 
         float logH = Mathf.Max(60f, rightPanelRect.yMax - ry - 8f);
-        logScroll = GUI.BeginScrollView(new Rect(rx, ry, rw, logH), logScroll, new Rect(0f, 0f, rw - 18f, Mathf.Max(logH, radioLog.Count * 54f * sc)));
+        logScroll = GUI.BeginScrollView(new Rect(rx, ry, rw, logH), logScroll, new Rect(0f, 0f, rw - 18f, Mathf.Max(logH, radioLog.Count * 58f * sc)));
         for (int i = 0; i < radioLog.Count; i++)
         {
-            DrawBox(new Rect(0f, i * 54f * sc, rw - 20f, 50f * sc), new Color(0.10f, 0.12f, 0.17f, 0.88f));
-            GUI.Label(new Rect(6f, i * 54f * sc + 3f, rw - 30f, 44f * sc), radioLog[i], smallStyle);
+            DrawBox(new Rect(0f, i * 58f * sc, rw - 20f, 54f * sc), new Color(0.10f, 0.12f, 0.17f, 0.88f));
+            GUI.Label(new Rect(6f, i * 58f * sc + 3f, rw - 30f, 48f * sc), radioLog[i], smallStyle);
         }
         GUI.EndScrollView();
 
@@ -1486,7 +1495,7 @@ public class Stage16AudioLabController : MonoBehaviour
         Directory.CreateDirectory(samplesDir);
 
         QualitySettings.vSyncCount = 0;
-        Application.targetFrameRate = -1;
+        Application.targetFrameRate = 120;
         Application.runInBackground = true;
         Screen.SetResolution(1920, 1080, FullScreenMode.Windowed);
         yield return null;

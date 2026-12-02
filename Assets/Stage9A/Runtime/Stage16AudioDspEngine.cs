@@ -500,14 +500,14 @@ public static class ProceduralAudioDsp
         for (int i = 0; i < buf.Length; i++)
             buf[i] = proc.ProcessPreFilter(buf[i], i, sr, preset, jam);
 
-        // Pass 2: 4th-order HPF + 4th-order LPF + 2kHz handset peak (identical to live filter)
-        float hpHz = preset == RadioPresetMode.VehicleIntercom ? 320f : Mathf.Lerp(350f, 480f, Mathf.Max(0f, jam - 0.35f) / 0.65f);
-        float lpHz = preset == RadioPresetMode.VehicleIntercom ? 2750f : Mathf.Lerp(3250f, 2050f, Mathf.Max(0f, jam - 0.35f) / 0.65f);
+        // Pass 2: 4th-order HPF + 4th-order LPF + 2kHz handset peak (+3.2dB, identical to live filter)
+        float hpHz = preset == RadioPresetMode.VehicleIntercom ? 300f : Mathf.Lerp(320f, 460f, Mathf.Max(0f, jam - 0.35f) / 0.65f);
+        float lpHz = preset == RadioPresetMode.VehicleIntercom ? 2850f : Mathf.Lerp(3350f, 2100f, Mathf.Max(0f, jam - 0.35f) / 0.65f);
         ApplyBiquadHighPassInPlace(buf, sr, hpHz, 0.707f);
         ApplyBiquadHighPassInPlace(buf, sr, hpHz, 0.707f);
         ApplyBiquadLowPassInPlace(buf, sr, lpHz, 0.707f);
         ApplyBiquadLowPassInPlace(buf, sr, lpHz, 0.707f);
-        ApplyBiquadPeakingInPlace(buf, sr, 2000f, 1.6f, 4.5f);
+        ApplyBiquadPeakingInPlace(buf, sr, 2000f, 1.5f, 3.2f);
 
         // Pass 3: Heavy military AGC compressor + asymmetric soft clip
         for (int i = 0; i < buf.Length; i++)
@@ -686,7 +686,7 @@ internal struct RadioSignalProcessorState
         }
         else if (preset == RadioPresetMode.AnalogVhfFm)
         {
-            envBed = Brown * 0.008f;
+            envBed = Brown * (0.002f + jam * 0.006f);
         }
 
         // 2. Rayleigh multi-frequency signal fading (above 12% jamming)
@@ -760,21 +760,20 @@ internal struct RadioSignalProcessorState
         }
         else
         {
-            // Analog VHF-FM / Vehicle Intercom: random carrier dropouts + dense barrage noise suppression
+            // Analog VHF-FM / Vehicle Intercom: calibrated EW jamming SNR curve (0% clean, 55% noisy ~70% intelligible, 90% drowned out)
             if (DropSamplesLeft > 0)
             {
                 DropSamplesLeft--;
                 v *= 0.08f;
             }
-            else if (jam > 0.42f && (Rng % 1400) < (uint)((jam - 0.40f) * 18f))
+            else if (jam > 0.45f && (Rng % 1500) < (uint)((jam - 0.43f) * 16f))
             {
-                DropSamplesLeft = Mathf.RoundToInt(Mathf.Lerp(0.035f, 0.125f, jam) * sr);
+                DropSamplesLeft = Mathf.RoundToInt(Mathf.Lerp(0.025f, 0.135f, Mathf.Clamp01((jam - 0.45f) / 0.55f)) * sr);
             }
 
-            // At 0% jam: ultra-clean minimal analog floor (~0.004); at 85-100% jam: heavy saturated pink barrage swallows speech!
-            float voiceAtten = Mathf.Lerp(1.0f, 0.24f, jam * jam);
-            float barrageAmp = 0.004f + Mathf.Pow(jam, 1.55f) * 0.24f;
-            float crackle = (jam > 0.15f && (Rng % 520) == 0) ? n * (0.04f + jam * 0.22f) : 0f;
+            float voiceAtten = Mathf.Lerp(1.0f, 0.22f, Mathf.Pow(jam, 2.2f));
+            float barrageAmp = 0.002f + Mathf.Pow(jam, 2.65f) * 0.19f;
+            float crackle = (jam > 0.15f && (Rng % 560) == 0) ? n * (0.025f + Mathf.Pow(jam, 1.4f) * 0.18f) : 0f;
             float barrage = (Brown * 0.75f + n * 0.45f) * barrageAmp + crackle;
             return v * voiceAtten + envBed + barrage;
         }
@@ -789,10 +788,11 @@ internal struct RadioSignalProcessorState
         if (agc > 4.2f) agc = 4.2f;
         if (agc < 0.65f) agc = 0.65f;
 
-        float drive = preset == RadioPresetMode.AnalogVhfFm ? 2.4f : (preset == RadioPresetMode.VehicleIntercom ? 2.8f : 1.9f);
+        float drive = preset == RadioPresetMode.AnalogVhfFm ? 1.75f : (preset == RadioPresetMode.VehicleIntercom ? 2.15f : 1.65f);
         drive *= Mathf.Lerp(1.0f, 1.55f, jam);
         float driven = filteredMono * agc * drive;
-        float sat = (float)(Math.Tanh(driven + 0.12f) - Math.Tanh(0.12f)) * 0.82f;
+        float asym = Mathf.Lerp(0.06f, 0.14f, jam);
+        float sat = (float)(Math.Tanh(driven + asym) - Math.Tanh(asym)) * 0.84f;
         if (sat > 0.95f) sat = 0.95f;
         else if (sat < -0.95f) sat = -0.95f;
         return sat;
@@ -846,8 +846,8 @@ public class MilitaryRadioDspFilter : MonoBehaviour
         cachedCutKey = (sr << 10) | (presetInt << 6) | jBucket;
 
         var preset = (RadioPresetMode)Mathf.Clamp(presetInt, 0, 2);
-        float hpHz = preset == RadioPresetMode.VehicleIntercom ? 320f : Mathf.Lerp(350f, 480f, Mathf.Max(0f, jam - 0.35f) / 0.65f);
-        float lpHz = preset == RadioPresetMode.VehicleIntercom ? 2750f : Mathf.Lerp(3250f, 2050f, Mathf.Max(0f, jam - 0.35f) / 0.65f);
+        float hpHz = preset == RadioPresetMode.VehicleIntercom ? 300f : Mathf.Lerp(320f, 460f, Mathf.Max(0f, jam - 0.35f) / 0.65f);
+        float lpHz = preset == RadioPresetMode.VehicleIntercom ? 2850f : Mathf.Lerp(3350f, 2100f, Mathf.Max(0f, jam - 0.35f) / 0.65f);
 
         float wHp = 2f * Mathf.PI * hpHz / sr;
         float cwHp = Mathf.Cos(wHp), swHp = Mathf.Sin(wHp), alHp = swHp / (2f * 0.707f), a0Hp = 1f + alHp;
@@ -859,9 +859,9 @@ public class MilitaryRadioDspFilter : MonoBehaviour
         lpB0 = ((1f - cwLp) * 0.5f) / a0Lp; lpB1 = (1f - cwLp) / a0Lp; lpB2 = lpB0;
         lpA1 = (-2f * cwLp) / a0Lp; lpA2 = (1f - alLp) / a0Lp;
 
-        // +4.5 dB peaking around 2000 Hz (H-250/U military handset nasal mid-boost)
+        // +3.2 dB peaking around 2000 Hz (H-250/U military handset clarity mid-boost)
         float wPk = 2f * Mathf.PI * 2000f / sr;
-        float cwPk = Mathf.Cos(wPk), swPk = Mathf.Sin(wPk), A = 1.2957f, alPk = swPk / (2f * 1.6f), a0Pk = 1f + alPk / A;
+        float cwPk = Mathf.Cos(wPk), swPk = Mathf.Sin(wPk), A = 1.20226f, alPk = swPk / (2f * 1.5f), a0Pk = 1f + alPk / A;
         pkB0 = (1f + alPk * A) / a0Pk; pkB1 = (-2f * cwPk) / a0Pk; pkB2 = (1f - alPk * A) / a0Pk;
         pkA1 = (-2f * cwPk) / a0Pk; pkA2 = (1f - alPk / A) / a0Pk;
     }
