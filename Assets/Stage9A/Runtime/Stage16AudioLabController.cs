@@ -41,10 +41,10 @@ public class Stage16AudioLabController : MonoBehaviour
 
     static readonly string[] RoleNames =
     {
-        "铁锤1号·排长",
-        "红隼2号·观察员",
-        "猎犬3号·突击手",
-        "牦牛4号·重坦车长"
+        "洞幺·铁锤排长",
+        "洞两·红隼观察",
+        "拐两·猎犬突击",
+        "拐四·牦牛车长"
     };
 
     static readonly string[] EmotionNames =
@@ -64,6 +64,8 @@ public class Stage16AudioLabController : MonoBehaviour
     TtsEngineMode voiceEngine = TtsEngineMode.Qwen3BaseCloneStream;
     TextSourceMode textSource = TextSourceMode.RuleTemplate;
     bool englishRadioMode;
+    bool radioTonesEnabled = true;
+    bool combatAmbienceEnabled = true;
     AudioOrdnanceKind selectedOrdnance = AudioOrdnanceKind.Howitzer155mm;
     AudioSurfaceMaterial selectedMaterial = AudioSurfaceMaterial.Steel;
     int selectedRoleId = 0;
@@ -71,6 +73,7 @@ public class Stage16AudioLabController : MonoBehaviour
     float jammingLevel = 0f;
     readonly DrySampleBank dryBank = new DrySampleBank();
     readonly TacticalPhraseBank phraseBank = new TacticalPhraseBank();
+    readonly CombatAmbienceBank ambienceBank = new CombatAmbienceBank();
 
     // Telemetry & sidecar status
     Process ownedTtsProc;
@@ -104,8 +107,7 @@ public class Stage16AudioLabController : MonoBehaviour
     MilitaryRadioDspFilter radioFilter;
     readonly List<AudioSource> blastPool = new List<AudioSource>(12);
     int blastPoolCursor;
-    AudioClip pttOnAnalogClip, pttOffAnalogClip;
-    AudioClip pttOnDigitalClip, pttOffDigitalClip;
+    readonly AudioClip[] pttClipCache = new AudioClip[12]; // [preset * 4 + tones * 2 + (on ? 1 : 0)]
     AudioClip lastVoiceClip;
     float lastVoiceAudioSec;
     int lastVoiceRoleId;
@@ -226,10 +228,10 @@ public class Stage16AudioLabController : MonoBehaviour
         ShutdownSidecars();
         DestroyLabObjects();
         void DestroyTex(ref Texture2D t) { if (t != null) { Destroy(t); t = null; } }
-        if (pttOnAnalogClip != null) { Destroy(pttOnAnalogClip); pttOnAnalogClip = null; }
-        if (pttOffAnalogClip != null) { Destroy(pttOffAnalogClip); pttOffAnalogClip = null; }
-        if (pttOnDigitalClip != null) { Destroy(pttOnDigitalClip); pttOnDigitalClip = null; }
-        if (pttOffDigitalClip != null) { Destroy(pttOffDigitalClip); pttOffDigitalClip = null; }
+        for (int i = 0; i < pttClipCache.Length; i++)
+        {
+            if (pttClipCache[i] != null) { Destroy(pttClipCache[i]); pttClipCache[i] = null; }
+        }
         if (ringMesh != null) { Destroy(ringMesh); ringMesh = null; }
         DestroyTex(ref whiteTex);
         DestroyTex(ref btnNormTex); DestroyTex(ref btnHoverTex); DestroyTex(ref btnActiveTex);
@@ -241,6 +243,7 @@ public class Stage16AudioLabController : MonoBehaviour
     {
         dryBank.EnsureLoaded();
         phraseBank.EnsureLoaded();
+        ambienceBank.EnsureLoaded();
         Camera cam = (bootstrap != null && bootstrap.cameraController != null && bootstrap.cameraController.cam != null)
             ? bootstrap.cameraController.cam
             : Camera.main;
@@ -264,6 +267,9 @@ public class Stage16AudioLabController : MonoBehaviour
             radioFilter.CarrierOpen = false;
             radioFilter.JammingLevel = jammingLevel;
             radioFilter.PresetIndex = (int)radioPreset;
+            radioFilter.AmbienceBank = ambienceBank;
+            radioFilter.CombatAmbienceEnabled = combatAmbienceEnabled;
+            radioFilter.AmbienceMood = 0;
 
             var pttGo = new GameObject("PttClickSource");
             pttGo.transform.SetParent(audioBusRoot.transform, false);
@@ -272,10 +278,14 @@ public class Stage16AudioLabController : MonoBehaviour
             pttSource.playOnAwake = false;
             pttSource.volume = 0.65f;
 
-            pttOnAnalogClip = ProceduralAudioDsp.BuildPttClickClip(true, RadioPresetMode.AnalogVhfFm);
-            pttOffAnalogClip = ProceduralAudioDsp.BuildPttClickClip(false, RadioPresetMode.AnalogVhfFm);
-            pttOnDigitalClip = ProceduralAudioDsp.BuildPttClickClip(true, RadioPresetMode.DigitalPrc152);
-            pttOffDigitalClip = ProceduralAudioDsp.BuildPttClickClip(false, RadioPresetMode.DigitalPrc152);
+            for (int p = 0; p < 3; p++)
+            {
+                for (int t = 0; t < 2; t++)
+                {
+                    for (int o = 0; o < 2; o++)
+                        pttClipCache[p * 4 + t * 2 + o] = ProceduralAudioDsp.BuildPttClickClip(o == 1, (RadioPresetMode)p, t == 1);
+                }
+            }
 
             blastPool.Clear();
             for (int i = 0; i < 12; i++)
@@ -715,47 +725,82 @@ public class Stage16AudioLabController : MonoBehaviour
 
     // ==================== Real-Time Tactical Voice Synthesis ====================
 
-    public static string BuildTemplateReport(int roleId, RadioEmotionState emo)
+    static int ComputeAmbienceMood(RadioEmotionState emo, RadioPresetMode preset)
     {
+        if (preset == RadioPresetMode.VehicleIntercom) return 2;
+        if (emo == RadioEmotionState.Panic || emo == RadioEmotionState.Desperate) return 1;
+        return 0;
+    }
+
+    AudioClip GetPttClip(bool on)
+    {
+        int idx = Mathf.Clamp((int)radioPreset, 0, 2) * 4 + (radioTonesEnabled ? 2 : 0) + (on ? 1 : 0);
+        return pttClipCache[idx];
+    }
+
+    public static string BuildTemplateReport(int roleId, RadioEmotionState emo, int variantIdx = -1)
+    {
+        bool stutter = variantIdx == 1 || (variantIdx < 0 && UnityEngine.Random.value < 0.42f);
         switch (emo)
         {
             case RadioEmotionState.Calm:
-                if (roleId == 0) return "一号汇报，东侧阵地正常，目前没动静，弹药充足。";
-                if (roleId == 1) return "二号观察位，前沿视野清楚，没看到敌方车辆。";
-                if (roleId == 2) return "三号就位，沿沙丘背面推进中，周围安静。";
-                return "四号车况正常，发动机温度稳，随时可以前压。";
+                if (roleId == 0) return "洞幺呼叫，东侧阵地正常，目前无敌情，弹药基数满，完毕。";
+                if (roleId == 1) return "洞两观察位，前沿视野清楚，没发现敌方动静，完毕。";
+                if (roleId == 2) return "拐两就位，沙丘北侧安静，未见异常目标，完毕。";
+                return "拐四车况正常，动力和火控稳，随时可以前出，完毕。";
             case RadioEmotionState.Alert:
-                if (roleId == 0) return "注意，两点钟方向两百米，发现敌方装甲车队，正在靠过来。";
-                if (roleId == 1) return "二号发现目标，敌方炮兵在北侧洼地，坐标马上发过去。";
-                if (roleId == 2) return "前面坡顶冒黑烟了，像是对面的侦察车，我先靠过去看一眼。";
-                return "四号收到，炮塔已经转过去了，穿甲弹上膛，等命令开火。";
+                if (roleId == 0) return "注意注意，洞幺发现情况，两点钟两百米有敌装甲纵队，正在逼近，完毕。";
+                if (roleId == 1) return "洞两发现目标，北侧洼地有敌炮兵阵地，立即核对坐标，完毕。";
+                if (roleId == 2) return "前方坡顶起烟，疑似敌侦察车前出，拐两准备接敌，完毕。";
+                return "拐四收到，炮塔已转向两点钟，穿甲弹上膛，请示开火，完毕。";
             case RadioEmotionState.Panic:
-                if (roleId == 0) return "不对，重坦直接顶上来了，所有人找掩体，炮弹落过来了！";
-                if (roleId == 1) return "我们观察点暴露了，对面炮火压过来了，赶紧给反制。";
-                if (roleId == 2) return "左边沙坡全是车，至少三四辆，压不住了，快打烟掩护！";
-                return "侧面中弹了，右边履带断了，动不了，附近有车吗过来帮一下。";
+                if (roleId == 0) return stutter
+                    ? "呼叫呼叫呼叫！我们遭遇袭击！这边，呃，重坦，大批敌重坦冲过来了，快打拦截炮，完毕！"
+                    : "呼叫呼叫呼叫！我们遭遇袭击！大批敌重坦向我阵地突进，请求炮火拦截，完毕！";
+                if (roleId == 1) return stutter
+                    ? "洞两急呼！我们……呃，观测点暴露了，对面重炮砸过来了，快反制，完毕！"
+                    : "洞两急呼！我们遭遇袭击，坐标暴露，敌炮火压过来了，重复，立即反制，完毕！";
+                if (roleId == 2) return stutter
+                    ? "左翼！我们遭遇袭击，这边……呃，至少四辆重坦，压不住了，快打烟，完毕！"
+                    : "呼叫呼叫！左翼遭遇袭击，沙坡全是敌战车，压不住了，快打烟掩护，完毕！";
+                return stutter
+                    ? "拐四中弹！这边……呃，履带断了，车体进烟，附近战车赶紧过来拉一把，完毕！"
+                    : "拐四中弹！右侧履带打断，动不了，呼叫附近战车支援，重复，请求掩护，完毕！";
             case RadioEmotionState.Desperate:
-                if (roleId == 0) return "一号受损严重，快撑不住了，请求立刻派支援过来。";
-                if (roleId == 1) return "信号不太稳，对面已经摸到近点了，要是听见就直接朝我这边压炮火。";
-                if (roleId == 2) return "弹药基本打空了，就剩最后两个弹匣，左翼真顶不住了，快点！";
-                return "四号车趴窝了，车里有人受伤，麻烦友军给打个烟掩护我们撤出来。";
+                if (roleId == 0) return stutter
+                    ? "洞幺，信号快断了！我们，呃，撑不住了，友军听见没有，快派人上来！"
+                    : "洞幺急呼！一线快顶不住了，弹药告急，请求立即派预备队增援，完毕！";
+                if (roleId == 1) return stutter
+                    ? "洞两受损！敌军……呃，冲进百米了，听见就朝我这边压炮火，快！"
+                    : "洞两受损！敌步战摸到百米内了，重复，向我方坐标急促射，完毕！";
+                if (roleId == 2) return stutter
+                    ? "拐两快没弹了！左翼……呃，真顶不住了，只剩最后几发，快给支援！"
+                    : "拐两弹药打空！就剩最后一个弹匣，左翼防线快破了，快增援，完毕！";
+                return stutter
+                    ? "拐四趴窝了！车里……呃，兄弟负伤了，快打发烟弹过来，掩护我们出来！"
+                    : "拐四趴窝！车内有人负伤，火控失效，请求打烟掩护乘员撤出，完毕！";
             default: // Victory
-                if (roleId == 0) return "打中了，对面指挥车起火殉爆了，前沿总算稳住了。";
-                if (roleId == 1) return "二号确认命中，目标炮阵地哑火了，干得不错。";
-                if (roleId == 2) return "敲掉两辆，剩下几辆在往回撤，这边压力小多了。";
-                return "目标彻底停了，四号确认安全，问一下要不要继续往前压。";
+                if (roleId == 0) return "命中目标！敌指挥车起火殉爆，前沿防线稳住了，完毕。";
+                if (roleId == 1) return "洞两确认摧毁，敌炮兵阵地哑火，重复，威胁解除，完毕。";
+                if (roleId == 2) return "敲掉两辆，残敌正在后撤，左翼压力解除，完毕。";
+                return "目标彻底瘫痪，拐四车组安全，请示是否继续前压，完毕。";
         }
     }
 
-    public static string BuildEnglishReport(RadioEmotionState emo)
+    public static string BuildEnglishReport(RadioEmotionState emo, int variantIdx = -1)
     {
+        bool stutter = variantIdx == 1 || (variantIdx < 0 && UnityEngine.Random.value < 0.42f);
         switch (emo)
         {
-            case RadioEmotionState.Calm: return "Hammer One, east sector is quiet, ammo status green, over.";
-            case RadioEmotionState.Alert: return "Two o'clock, two hundred meters, armored column moving south.";
-            case RadioEmotionState.Panic: return "Hammer One, two heavy tanks moving east at two hundred meters, pop smoke and fall back!";
-            case RadioEmotionState.Desperate: return "Taking heavy fire on left flank, almost out of ammo, need immediate support!";
-            default: return "Target destroyed, command vehicle burning, sector clear.";
+            case RadioEmotionState.Calm: return "Hammer One, sector east is quiet, ammo status green, over.";
+            case RadioEmotionState.Alert: return "Contact! Two o'clock, two hundred meters, armored column moving north, over.";
+            case RadioEmotionState.Panic: return stutter
+                ? "Break, break, break! Taking heavy fire, uh, heavy armor pushing right on top of us, send artillery, over!"
+                : "Break, break, break! Contact front! Enemy heavy tanks pushing our line, need artillery now, over!";
+            case RadioEmotionState.Desperate: return stutter
+                ? "Break, break! Hammer Two, out of ammo, uh, enemy inside one hundred meters, send support now, out!"
+                : "Break, break! Hammer Two, ammo critical, enemy inside one hundred meters, need immediate support, out!";
+            default: return "Splash! Command vehicle burning, enemy pulling back, sector clear, out.";
         }
     }
 
@@ -785,7 +830,7 @@ public class Stage16AudioLabController : MonoBehaviour
         PlayClipThroughRadioBus(lastVoiceClip, lastVoiceRoleId, lastVoiceAudioSec);
     }
 
-    IEnumerator SynthesizeAndPlayRadioRoutine(int roleId, RadioEmotionState emo, string overrideText, string exportWavBasePath)
+    IEnumerator SynthesizeAndPlayRadioRoutine(int roleId, RadioEmotionState emo, string overrideText, string exportWavBasePath, int variantIdx = -1)
     {
         if (isSynthesizing) yield break;
         isSynthesizing = true;
@@ -833,7 +878,8 @@ public class Stage16AudioLabController : MonoBehaviour
             {
                 ProceduralAudioDsp.ExportWavFile(exportWavBasePath + "_dry.wav", mono, TacticalPhraseBank.BankSampleRate, 1);
                 float[] radioOut = ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(
-                    mono, TacticalPhraseBank.BankSampleRate, radioPreset, jammingLevel, true);
+                    mono, TacticalPhraseBank.BankSampleRate, radioPreset, jammingLevel, true,
+                    ambienceBank, ComputeAmbienceMood(emo, radioPreset), combatAmbienceEnabled, radioTonesEnabled);
                 ProceduralAudioDsp.ExportWavFile(exportWavBasePath + "_radio.wav", radioOut, TacticalPhraseBank.BankSampleRate, 1);
             }
 
@@ -875,7 +921,7 @@ public class Stage16AudioLabController : MonoBehaviour
                 }
             }
             if (string.IsNullOrEmpty(lineText))
-                lineText = englishRadioMode ? BuildEnglishReport(emo) : BuildTemplateReport(roleId, emo);
+                lineText = englishRadioMode ? BuildEnglishReport(emo, variantIdx) : BuildTemplateReport(roleId, emo, variantIdx);
         }
 
         lastBroadcastLine = $"[{RoleNames[roleId]} · {EmotionNames[(int)emo]}] {lineText}";
@@ -941,7 +987,7 @@ public class Stage16AudioLabController : MonoBehaviour
                     yield return null;
                 }
 
-                AudioClip offClip = radioPreset == RadioPresetMode.DigitalPrc152 ? pttOffDigitalClip : pttOffAnalogClip;
+                AudioClip offClip = GetPttClip(false);
                 if (pttSource != null && offClip != null && IsActive) pttSource.PlayOneShot(offClip);
 
                 lastTtfaMs = srRes.TtfaMs > 0 ? srRes.TtfaMs : firstAudioMs;
@@ -958,7 +1004,8 @@ public class Stage16AudioLabController : MonoBehaviour
                 {
                     ProceduralAudioDsp.ExportWavFile(exportWavBasePath + "_dry.wav", fullMono, 24000, 1);
                     float[] radioOut = ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(
-                        fullMono, 24000, radioPreset, jammingLevel, true);
+                        fullMono, 24000, radioPreset, jammingLevel, true,
+                        ambienceBank, ComputeAmbienceMood(emo, radioPreset), combatAmbienceEnabled, radioTonesEnabled);
                     ProceduralAudioDsp.ExportWavFile(exportWavBasePath + "_radio.wav", radioOut, 24000, 1);
                 }
 
@@ -1009,7 +1056,8 @@ public class Stage16AudioLabController : MonoBehaviour
                 {
                     ProceduralAudioDsp.ExportWavFile(exportWavBasePath + "_dry.wav", mono, sr, 1);
                     float[] radioOut = ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(
-                        mono, sr, radioPreset, jammingLevel, true);
+                        mono, sr, radioPreset, jammingLevel, true,
+                        ambienceBank, ComputeAmbienceMood(emo, radioPreset), combatAmbienceEnabled, radioTonesEnabled);
                     ProceduralAudioDsp.ExportWavFile(exportWavBasePath + "_radio.wav", radioOut, sr, 1);
                 }
 
@@ -1042,12 +1090,15 @@ public class Stage16AudioLabController : MonoBehaviour
     {
         lastTtfaMs = ttfaMs;
         if (radioSource != null && radioSource.isPlaying) radioSource.Stop();
-        AudioClip onClip = radioPreset == RadioPresetMode.DigitalPrc152 ? pttOnDigitalClip : pttOnAnalogClip;
+        AudioClip onClip = GetPttClip(true);
         if (pttSource != null && onClip != null) pttSource.PlayOneShot(onClip);
         if (radioFilter != null)
         {
             radioFilter.PresetIndex = (int)radioPreset;
             radioFilter.JammingLevel = jammingLevel;
+            radioFilter.AmbienceBank = ambienceBank;
+            radioFilter.CombatAmbienceEnabled = combatAmbienceEnabled;
+            radioFilter.AmbienceMood = ComputeAmbienceMood(selectedEmotion, radioPreset);
             radioFilter.CarrierOpen = true;
             radioFilter.UseStreamFeed = true;
         }
@@ -1058,13 +1109,16 @@ public class Stage16AudioLabController : MonoBehaviour
 
     void PlayClipThroughRadioBus(AudioClip clip, int roleId, float audioSec)
     {
-        AudioClip onClip = radioPreset == RadioPresetMode.DigitalPrc152 ? pttOnDigitalClip : pttOnAnalogClip;
+        AudioClip onClip = GetPttClip(true);
         if (pttSource != null && onClip != null) pttSource.PlayOneShot(onClip);
         if (radioFilter != null)
         {
             radioFilter.UseStreamFeed = false;
             radioFilter.PresetIndex = (int)radioPreset;
             radioFilter.JammingLevel = jammingLevel;
+            radioFilter.AmbienceBank = ambienceBank;
+            radioFilter.CombatAmbienceEnabled = combatAmbienceEnabled;
+            radioFilter.AmbienceMood = ComputeAmbienceMood(selectedEmotion, radioPreset);
             radioFilter.CarrierOpen = true;
         }
         carrierReleaseAt = Time.realtimeSinceStartup + Mathf.Max(0.25f, audioSec) + 0.14f;
@@ -1083,7 +1137,7 @@ public class Stage16AudioLabController : MonoBehaviour
     IEnumerator PlayEndSquelchRoutine(float delay)
     {
         yield return new WaitForSecondsRealtime(delay);
-        AudioClip offClip = radioPreset == RadioPresetMode.DigitalPrc152 ? pttOffDigitalClip : pttOffAnalogClip;
+        AudioClip offClip = GetPttClip(false);
         if (pttSource != null && offClip != null && IsActive)
             pttSource.PlayOneShot(offClip);
     }
@@ -1175,8 +1229,8 @@ public class Stage16AudioLabController : MonoBehaviour
                              : (emo == RadioEmotionState.Desperate ? "附近刚有重炮爆炸，己方受损严重、弹药快见底。"
                              : "敌方主力车辆已被击毁，防线暂时稳住。")));
             string sys = useEnglish
-                ? "You are a modern military tactical radio operator. Output ONLY 1 terse spoken English radio callout (10-18 words), realistic combat brevity, no role prefix or explanations."
-                : "你是现代写实战争纪录片风格的军事无线电台词生成器。只输出士兵嘴里直接说出的1句15到24字标准普通话短句，像真实一线士兵对讲。严格禁止带角色名前缀、冒号、感叹词(见鬼/哇啊)、口号、方言、英文单位或Hz/ms技术参数。示例：三号弹药快打空了，左翼压力很大，需要支援。";
+                ? "You are a modern combat radio operator. Output ONLY 1 terse spoken English NATO radio callout (8-18 words) using real prowords (Break break, Contact, Over, Out). Urgent reports can repeat 'Break, break!' or hesitate briefly ('uh'). No role prefixes or explanations."
+                : "你是现代化战场一线无线电通信模拟生成器。输出1句极其地道紧迫的12到26字军事无线电通话，符合真实PLA通话习惯（可用洞幺、拐两、完毕、重复）。严禁用‘遭遇袭击了’这种事后完成时态，紧急时必须用现时短促语序如‘呼叫呼叫呼叫！我们遭遇袭击！大批敌重坦向我阵地突进！’（极急时允许简短‘呃’字停顿卡壳或重复呼号）。严禁角色名前缀、引号、解释或英文参数。";
             string user = $"发言人：{RoleNames[roleId]}。情绪状态：{EmotionNames[(int)emo]}。战况：{situation} 直接输出台词本身：";
             string body = $"{{\"model\":\"qwen3\",\"messages\":[{{\"role\":\"system\",\"content\":\"{EscapeJsonStr(sys)}\"}},{{\"role\":\"user\",\"content\":\"{EscapeJsonStr(user)}\"}}],\"max_tokens\":64,\"temperature\":0.55,\"chat_template_kwargs\":{{\"enable_thinking\":false}}}}";
             using (var content = new StringContent(body, Encoding.UTF8, "application/json"))
@@ -1382,6 +1436,9 @@ public class Stage16AudioLabController : MonoBehaviour
         {
             radioFilter.PresetIndex = (int)radioPreset;
             radioFilter.JammingLevel = jammingLevel;
+            radioFilter.AmbienceBank = ambienceBank;
+            radioFilter.CombatAmbienceEnabled = combatAmbienceEnabled;
+            radioFilter.AmbienceMood = ComputeAmbienceMood(selectedEmotion, radioPreset);
             bool playing = (radioSource != null && radioSource.isPlaying) || radioFilter.UseStreamFeed;
             if (radioFilter.CarrierOpen && !playing && Time.realtimeSinceStartup >= carrierReleaseAt)
                 radioFilter.CarrierOpen = false;
@@ -1733,7 +1790,7 @@ public class Stage16AudioLabController : MonoBehaviour
         float replayBtnW = rw - mainBtnW - 6f;
         string speakLabel = isSynthesizing
             ? $"⏳ 合成中 (已耗时 {Time.realtimeSinceStartup - synthStartRealtime:0.0}s)..."
-            : $"▶ 让 {RoleNames[selectedRoleId].Substring(0, 4)} 立刻喊话";
+            : $"▶ 让 {RoleNames[selectedRoleId].Split('·')[0]} 立刻喊话";
         if (GUI.Button(new Rect(rx, ry, mainBtnW, 32f * sc), speakLabel, isSynthesizing ? btnBusyStyle : btnPrimaryStyle) && !isSynthesizing)
             TriggerSoldierRadioSpeech(selectedRoleId, selectedEmotion);
         if (GUI.Button(new Rect(rx + mainBtnW + 6f, ry, replayBtnW, 32f * sc), "↻ 重放对比 [R]", btnReplayStyle))
@@ -1753,8 +1810,11 @@ public class Stage16AudioLabController : MonoBehaviour
 
         if (radioFilter != null)
         {
-            radioFilter.RadioFilterEnabled = GUI.Toggle(new Rect(rx, ry, rw * 0.56f, 20f * sc), radioFilter.RadioFilterEnabled, " [E] 军用窄带电台 (带静噪)");
+            radioFilter.RadioFilterEnabled = GUI.Toggle(new Rect(rx, ry, rw * 0.56f, 20f * sc), radioFilter.RadioFilterEnabled, " [E] 军用窄带电台 (共振+静噪)");
             radioFilter.BlastBleedEnabled = GUI.Toggle(new Rect(rx + rw * 0.58f, ry, rw * 0.42f, 20f * sc), radioFilter.BlastBleedEnabled, " 近爆电磁耦合");
+            ry += 20f * sc;
+            radioTonesEnabled = GUI.Toggle(new Rect(rx, ry, rw * 0.54f, 20f * sc), radioTonesEnabled, " 真实电台信令 (MDC/哗声)");
+            combatAmbienceEnabled = GUI.Toggle(new Rect(rx + rw * 0.56f, ry, rw * 0.44f, 20f * sc), combatAmbienceEnabled, " 交火与队友背景音");
             ry += 21f * sc;
         }
 
@@ -1949,18 +2009,20 @@ public class Stage16AudioLabController : MonoBehaviour
         double kokoroRtf = lastTtsRtf;
         double kokoroConcurrentFps = kokoroFpsAccum > 0.001 ? kokoroFrames / kokoroFpsAccum : idleFps;
 
-        // Shot 3: Track A Free-Form Streaming Clone Ceiling (Qwen3-1.7B-Base real human refs + English contrast + calibrated EW jamming)
+        // Shot 3: Track A Free-Form Streaming Ceiling
+        // 3A. Qwen3-1.7B-Base Clone (runs first on preloaded clone model -> zero cold swap inside metrics)
         voiceEngine = TtsEngineMode.Qwen3BaseCloneStream;
         textSource = TextSourceMode.RuleTemplate;
         englishRadioMode = false;
+        radioPreset = RadioPresetMode.AnalogVhfFm;
         jammingLevel = 0f;
-        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Calm, null, Path.Combine(samplesDir, "trackA_clone_calm")));
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Calm, null, Path.Combine(samplesDir, "trackA_clone_calm"), variantIdx: 0));
         while (!pendingSpeakQueueDone) yield return null;
         double qwenCalmTtfaMs = lastTtfaMs;
         double qwenCalmTotalMs = lastTtsMs;
 
         string panicBase = Path.Combine(samplesDir, "trackA_clone_panic");
-        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, panicBase));
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, panicBase, variantIdx: 0));
         double qwenFpsAccum = 0; int qwenFrames = 0;
         while (!pendingSpeakQueueDone)
         {
@@ -1976,17 +2038,17 @@ public class Stage16AudioLabController : MonoBehaviour
         double qwenVramMb = lastTtsVramMb;
         double qwenConcurrentFps = qwenFpsAccum > 0.001 ? qwenFrames / qwenFpsAccum : idleFps;
 
-        StartCoroutine(SynthesizeAndPlayRadioRoutine(2, RadioEmotionState.Desperate, null, Path.Combine(samplesDir, "trackA_clone_desperate")));
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(2, RadioEmotionState.Desperate, null, Path.Combine(samplesDir, "trackA_clone_desperate"), variantIdx: 0));
         while (!pendingSpeakQueueDone) yield return null;
         double qwenDesperateTtfaMs = lastTtfaMs;
 
-        StartCoroutine(SynthesizeAndPlayRadioRoutine(3, RadioEmotionState.Victory, null, Path.Combine(samplesDir, "trackA_clone_victory")));
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(3, RadioEmotionState.Victory, null, Path.Combine(samplesDir, "trackA_clone_victory"), variantIdx: 0));
         while (!pendingSpeakQueueDone) yield return null;
         double qwenVictoryTtfaMs = lastTtfaMs;
 
-        // Multinational tactical contrast: real English speaker clone
+        // Multinational tactical contrast: real English NATO speaker clone
         englishRadioMode = true;
-        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, Path.Combine(samplesDir, "trackA_clone_en_panic")));
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, Path.Combine(samplesDir, "trackA_clone_en_panic"), variantIdx: 0));
         while (!pendingSpeakQueueDone) yield return null;
         double qwenEnTtfaMs = lastTtfaMs;
         englishRadioMode = false;
@@ -1997,39 +2059,68 @@ public class Stage16AudioLabController : MonoBehaviour
             ProceduralAudioDsp.TryDecodeWav(File.ReadAllBytes(panicBase + "_dry.wav"), out float[] pDry, out int pCh, out int pSr))
         {
             ProceduralAudioDsp.ExportWavFile(panicBase + "_radio_jam00.wav",
-                ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(pDry, pSr, RadioPresetMode.AnalogVhfFm, 0.00f, true), pSr, 1);
+                ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(pDry, pSr, RadioPresetMode.AnalogVhfFm, 0.00f, true, ambienceBank, 1, true, true), pSr, 1);
             ProceduralAudioDsp.ExportWavFile(panicBase + "_radio_jam55.wav",
-                ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(pDry, pSr, RadioPresetMode.AnalogVhfFm, 0.55f, true), pSr, 1);
+                ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(pDry, pSr, RadioPresetMode.AnalogVhfFm, 0.55f, true, ambienceBank, 1, true, true), pSr, 1);
             ProceduralAudioDsp.ExportWavFile(panicBase + "_radio_jam90.wav",
-                ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(pDry, pSr, RadioPresetMode.AnalogVhfFm, 0.90f, true), pSr, 1);
+                ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(pDry, pSr, RadioPresetMode.AnalogVhfFm, 0.90f, true, ambienceBank, 1, true, true), pSr, 1);
             ProceduralAudioDsp.ExportWavFile(panicBase + "_prc152_jam75.wav",
-                ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(pDry, pSr, RadioPresetMode.DigitalPrc152, 0.75f, true), pSr, 1);
+                ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(pDry, pSr, RadioPresetMode.DigitalPrc152, 0.75f, true, ambienceBank, 1, true, true), pSr, 1);
         }
 
-        // Showcase 55% EW Jamming live on screen
+        // 3B. Qwen3-VoiceDesign (unmeasured warmup ping isolates model-swap CUDA Graph capture cost)
+        voiceEngine = TtsEngineMode.Qwen3VoiceDesignStream;
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Calm, "洞幺收到，完毕。", null, variantIdx: 0));
+        while (!pendingSpeakQueueDone) yield return null;
+
+        radioPreset = RadioPresetMode.AnalogVhfFm;
+        jammingLevel = 0f;
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Calm, null, Path.Combine(samplesDir, "trackA_vd_calm_vhf"), variantIdx: 0));
+        while (!pendingSpeakQueueDone) yield return null;
+
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, Path.Combine(samplesDir, "trackA_vd_panic_vhf"), variantIdx: 0));
+        while (!pendingSpeakQueueDone) yield return null;
+        double vdPanicTtfaMs = lastTtfaMs;
+        double vdPanicTotalMs = lastTtsMs;
+        double vdRtf = lastTtsRtf;
+
+        radioPreset = RadioPresetMode.DigitalPrc152;
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, Path.Combine(samplesDir, "trackA_vd_panic_stutter_prc152"), variantIdx: 1));
+        while (!pendingSpeakQueueDone) yield return null;
+
+        radioPreset = RadioPresetMode.VehicleIntercom;
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(3, RadioEmotionState.Desperate, null, Path.Combine(samplesDir, "trackA_vd_desperate_intercom"), variantIdx: 1));
+        while (!pendingSpeakQueueDone) yield return null;
+
+        // Showcase 55% EW Jamming live on screen with stabilized VoiceDesign
         radioPreset = RadioPresetMode.AnalogVhfFm;
         jammingLevel = 0.55f;
-        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, null));
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, null, variantIdx: 0));
         while (!pendingSpeakQueueDone) yield return null;
         yield return new WaitForSecondsRealtime(0.25f);
         yield return Capture("s16_03_qwen_gpu_emotion_panic.png");
 
-        // Shot 4: End-to-End Local LLM (Qwen3-0.6B CPU) -> Qwen3-1.7B-Base Streaming Clone -> PRC-152 Digital (75% Jamming)
+        // Shot 4: End-to-End Local LLM (Qwen3-0.6B CPU) -> Qwen3-1.7B VoiceDesign Streaming -> PRC-152 Digital (75% Jamming)
         textSource = TextSourceMode.LocalLlm;
-        voiceEngine = TtsEngineMode.Qwen3BaseCloneStream;
+        voiceEngine = TtsEngineMode.Qwen3VoiceDesignStream;
         radioPreset = RadioPresetMode.DigitalPrc152;
         jammingLevel = 0.75f;
-        StartCoroutine(SynthesizeAndPlayRadioRoutine(2, RadioEmotionState.Desperate, null, Path.Combine(samplesDir, "trackA_e2e_llm_clone")));
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(2, RadioEmotionState.Desperate, null, Path.Combine(samplesDir, "trackA_e2e_llm")));
         while (!pendingSpeakQueueDone) yield return null;
         yield return new WaitForSecondsRealtime(0.25f);
         yield return Capture("s16_04_llm_to_tts_end2end.png");
 
         bool allPassed = ttsOnline && kokoroMs > 0 && qwenReady && phraseBank.IsReady &&
                          phraseBankRuleMs < 50.0 && qwenPanicTtfaMs > 0 && qwenPanicTtfaMs < 2500.0 &&
-                         qwenRtf < 1.0 && idleRadioRms < 0.0001f && dryBank.IsReady &&
+                         qwenRtf < 1.0 && vdPanicTtfaMs > 0 && vdPanicTtfaMs < 2500.0 && vdRtf < 1.0 &&
+                         idleRadioRms < 0.0001f && dryBank.IsReady &&
                          File.Exists(Path.Combine(samplesDir, "trackB_phrasebank_rule_urgent_radio.wav")) &&
                          File.Exists(panicBase + "_radio_jam90.wav") &&
-                         File.Exists(Path.Combine(samplesDir, "trackA_clone_en_panic_radio.wav"));
+                         File.Exists(Path.Combine(samplesDir, "trackA_vd_panic_vhf_radio.wav")) &&
+                         File.Exists(Path.Combine(samplesDir, "trackA_vd_panic_stutter_prc152_radio.wav")) &&
+                         File.Exists(Path.Combine(samplesDir, "trackA_vd_desperate_intercom_radio.wav")) &&
+                         File.Exists(Path.Combine(samplesDir, "trackA_clone_en_panic_radio.wav")) &&
+                         File.Exists(Path.Combine(samplesDir, "trackA_e2e_llm_radio.wav"));
 
         string json = string.Format(CultureInfo.InvariantCulture,
             "{{\n" +
@@ -2058,10 +2149,13 @@ public class Stage16AudioLabController : MonoBehaviour
             "  \"qwen_rtf\": {22:0.000},\n" +
             "  \"qwen_vram_mb\": {23:0.0},\n" +
             "  \"qwen_concurrent_fps\": {24:0.0},\n" +
-            "  \"e2e_llm_ms\": {25:0.0},\n" +
-            "  \"e2e_tts_ttfa_ms\": {26:0.0},\n" +
-            "  \"e2e_tts_total_ms\": {27:0.0},\n" +
-            "  \"last_line\": \"{28}\"\n" +
+            "  \"qwen_vd_panic_ttfa_ms\": {25:0.0},\n" +
+            "  \"qwen_vd_panic_total_ms\": {26:0.0},\n" +
+            "  \"qwen_vd_rtf\": {27:0.000},\n" +
+            "  \"e2e_llm_ms\": {28:0.0},\n" +
+            "  \"e2e_tts_ttfa_ms\": {29:0.0},\n" +
+            "  \"e2e_tts_total_ms\": {30:0.0},\n" +
+            "  \"last_line\": \"{31}\"\n" +
             "}}\n",
             allPassed ? "true" : "false",
             ttsOnline ? "true" : "false",
@@ -2088,12 +2182,15 @@ public class Stage16AudioLabController : MonoBehaviour
             qwenRtf,
             qwenVramMb,
             qwenConcurrentFps,
+            vdPanicTtfaMs,
+            vdPanicTotalMs,
+            vdRtf,
             lastLlmMs,
             lastTtfaMs,
             lastTtsMs,
             EscapeJsonStr(lastBroadcastLine));
         File.WriteAllText(Path.Combine(outDir, "bench16_audio_summary.json"), json, new UTF8Encoding(false));
-        Debug.Log($"[Stage16Bench] DONE all_passed={allPassed} phraseRule={phraseBankRuleMs:0.0}ms cloneTTFA={qwenPanicTtfaMs:0}ms cloneTotal={qwenPanicTotalMs:0}ms rtf={qwenRtf:0.000} vram={qwenVramMb:0}MB");
+        Debug.Log($"[Stage16Bench] DONE all_passed={allPassed} phraseRule={phraseBankRuleMs:0.0}ms cloneTTFA={qwenPanicTtfaMs:0}ms cloneRTF={qwenRtf:0.000} vdTTFA={vdPanicTtfaMs:0}ms vdRTF={vdRtf:0.000} vram={qwenVramMb:0}MB");
 
         ShutdownSidecars();
         Application.Quit(allPassed ? 0 : 1);
