@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using Dwd.SimCore;
@@ -6,6 +7,302 @@ using UnityEngine;
 
 public enum BlastAudioSourceMode { HybridRealDry = 0, PureProcedural = 1 }
 public enum RadioPresetMode { AnalogVhfFm = 0, DigitalPrc152 = 1, VehicleIntercom = 2 }
+
+/// <summary>
+/// Stage 16 R5 Track B: Zero-VRAM modular breath-group PhraseBank loaded from
+/// StreamingAssets/Stage16Audio/PhraseBank (24 kHz mono PCM16, drop-in replaceable with human recordings).
+/// Stitches call + sector + target + action using mood-paced gaps, continuous -48 dBFS room bridge,
+/// and 20 ms equal-power raised-cosine crossfades.
+/// </summary>
+public sealed class TacticalPhraseBank
+{
+    public const int BankSampleRate = 24000;
+    readonly Dictionary<string, float[]> clips = new Dictionary<string, float[]>(128);
+    bool attempted;
+
+    public int LoadedCount => clips.Count;
+    public bool IsReady => clips.Count >= 48;
+
+    static readonly string[] RoleNormalCalls = { "一号汇报", "二号报告", "三号就位", "四号确认" };
+    static readonly string[] RoleUrgentCalls = { "一号紧急呼叫", "二号紧急呼叫", "三号呼叫支援", "四号车况告警" };
+
+    public void EnsureLoaded()
+    {
+        if (attempted) return;
+        attempted = true;
+        string root = Path.Combine(Application.streamingAssetsPath, "Stage16Audio", "PhraseBank");
+        if (!Directory.Exists(root)) return;
+
+        foreach (string wavPath in Directory.GetFiles(root, "*.wav", SearchOption.AllDirectories))
+        {
+            string dirName = Path.GetFileName(Path.GetDirectoryName(wavPath)) ?? "";
+            string fileKey = Path.GetFileNameWithoutExtension(wavPath);
+            string key = $"{dirName}/{fileKey}";
+            if (ProceduralAudioDsp.TryDecodeWav(File.ReadAllBytes(wavPath), out float[] pcm, out int ch, out int sr) && pcm != null && pcm.Length > 0)
+            {
+                if (ch > 1)
+                {
+                    int frames = pcm.Length / ch;
+                    var m = new float[frames];
+                    for (int i = 0; i < frames; i++) m[i] = pcm[i * ch];
+                    pcm = m;
+                }
+                if (sr != BankSampleRate)
+                    pcm = ResampleLinear(pcm, sr, BankSampleRate);
+                clips[key] = pcm;
+            }
+        }
+    }
+
+    public float[] SynthesizeSpliced(
+        int roleId,
+        bool urgent,
+        string sectorKey,
+        string targetKey,
+        string actionKey,
+        out string assembledText)
+    {
+        EnsureLoaded();
+        roleId = Mathf.Clamp(roleId, 0, 3);
+        string folder = $"r{roleId}_{(urgent ? "urgent" : "normal")}";
+        string secSlot = NormalizeSector(sectorKey);
+        string tgtSlot = NormalizeTarget(targetKey);
+        string actSlot = NormalizeAction(actionKey);
+
+        assembledText = BuildAssembledText(roleId, urgent, secSlot, tgtSlot, actSlot);
+
+        string[] keys =
+        {
+            $"{folder}/call",
+            $"{folder}/sector_{secSlot}",
+            $"{folder}/tgt_{tgtSlot}",
+            $"{folder}/act_{actSlot}"
+        };
+
+        var segs = new List<float[]>(4);
+        for (int i = 0; i < keys.Length; i++)
+        {
+            if (clips.TryGetValue(keys[i], out float[] pcm) && pcm != null && pcm.Length > 0)
+                segs.Add(pcm);
+        }
+        if (segs.Count == 0)
+            return new float[BankSampleRate / 5];
+
+        int gapN = Mathf.RoundToInt((urgent ? 0.048f : 0.078f) * BankSampleRate);
+        int cfN = Mathf.RoundToInt(0.020f * BankSampleRate);
+        uint rng = (uint)(0x5B1600u + roleId * 97 + (urgent ? 31 : 7));
+
+        int maxCap = gapN * segs.Count + 256;
+        for (int i = 0; i < segs.Count; i++) maxCap += segs[i].Length;
+        var outList = new List<float>(maxCap);
+
+        for (int s = 0; s < segs.Count; s++)
+        {
+            float[] seg = segs[s];
+            if (s == 0)
+            {
+                outList.AddRange(seg);
+                continue;
+            }
+
+            // Build mood gap with subtle -48 dBFS room-tone bridge
+            var gap = new float[gapN];
+            for (int g = 0; g < gapN; g++)
+            {
+                rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+                gap[g] = (((rng & 0xFFFF) / 32767.5f) - 1f) * 0.0035f;
+            }
+
+            // Equal-power crossfade outList tail into gap head
+            int ov1 = Mathf.Min(cfN, Mathf.Min(outList.Count / 3, gapN / 2));
+            int tailStart = outList.Count - ov1;
+            for (int i = 0; i < ov1; i++)
+            {
+                float th = (i / (float)Mathf.Max(1, ov1 - 1)) * (Mathf.PI * 0.5f);
+                outList[tailStart + i] = outList[tailStart + i] * Mathf.Cos(th) + gap[i] * Mathf.Sin(th);
+            }
+            for (int i = ov1; i < gapN; i++) outList.Add(gap[i]);
+
+            // Equal-power crossfade gap tail into next segment head
+            int ov2 = Mathf.Min(cfN, Mathf.Min(outList.Count / 2, seg.Length / 3));
+            int gTailStart = outList.Count - ov2;
+            for (int i = 0; i < ov2; i++)
+            {
+                float th = (i / (float)Mathf.Max(1, ov2 - 1)) * (Mathf.PI * 0.5f);
+                outList[gTailStart + i] = outList[gTailStart + i] * Mathf.Cos(th) + seg[i] * Mathf.Sin(th);
+            }
+            for (int i = ov2; i < seg.Length; i++) outList.Add(seg[i]);
+        }
+
+        float[] result = outList.ToArray();
+        float peak = 0f;
+        for (int i = 0; i < result.Length; i++)
+        {
+            float a = result[i] >= 0f ? result[i] : -result[i];
+            if (a > peak) peak = a;
+        }
+        if (peak > 1e-4f)
+        {
+            float g = 0.82f / peak;
+            for (int i = 0; i < result.Length; i++) result[i] *= g;
+        }
+        return result;
+    }
+
+    static string NormalizeSector(string s)
+    {
+        if (s == "close" || s == "mid" || s == "flank") return s;
+        return "mid";
+    }
+
+    static string NormalizeTarget(string s)
+    {
+        if (s == "armor" || s == "arty" || s == "clear" || s == "kill") return s;
+        return "armor";
+    }
+
+    static string NormalizeAction(string s)
+    {
+        if (s == "hold" || s == "smoke" || s == "fire" || s == "push") return s;
+        return "hold";
+    }
+
+    static string BuildAssembledText(int roleId, bool urgent, string sec, string tgt, string act)
+    {
+        string call = urgent ? RoleUrgentCalls[roleId] : RoleNormalCalls[roleId];
+        string sTxt = urgent
+            ? (sec == "close" ? "正前方不到两百米" : (sec == "mid" ? "两点钟两百米" : "左边沙坡全是车"))
+            : (sec == "close" ? "两点钟一百米" : (sec == "mid" ? "北侧洼地两百米" : "左翼沙坡后面"));
+        string tTxt = urgent
+            ? (tgt == "armor" ? "重坦直接压上来了" : (tgt == "arty" ? "对面重炮砸过来了" : (tgt == "clear" ? "左翼实在顶不住了" : "打掉一辆还在冒烟")))
+            : (tgt == "armor" ? "有敌方装甲车队" : (tgt == "arty" ? "发现对面炮兵阵地" : (tgt == "clear" ? "目前视野清楚没动静" : "目标已经起火停了")));
+        string aTxt = urgent
+            ? (act == "hold" ? "所有人找掩体！" : (act == "smoke" ? "快打烟给支援！" : (act == "fire" ? "直接朝这边压炮火！" : "弹药见底了快点！")))
+            : (act == "hold" ? "继续警戒观察。" : (act == "smoke" ? "先拉烟掩护。" : (act == "fire" ? "坐标发过去了等命令。" : "随时可以往前压。")));
+        return $"{call}，{sTxt}，{tTxt}，{aTxt}";
+    }
+
+    static float[] ResampleLinear(float[] src, int srcSr, int dstSr)
+    {
+        int outLen = Mathf.Max(1, Mathf.RoundToInt(src.Length * (dstSr / (float)srcSr)));
+        var dst = new float[outLen];
+        float ratio = (src.Length - 1) / (float)Mathf.Max(1, outLen - 1);
+        for (int i = 0; i < outLen; i++)
+        {
+            float idx = i * ratio;
+            int i0 = Mathf.Clamp((int)idx, 0, src.Length - 1);
+            int i1 = Mathf.Min(i0 + 1, src.Length - 1);
+            dst[i] = Mathf.Lerp(src[i0], src[i1], idx - i0);
+        }
+        return dst;
+    }
+}
+
+/// <summary>
+/// Thread-safe streaming PCM buffer resampling 24 kHz TTS chunks smoothly into Unity's outputSampleRate.
+/// Allows OnAudioFilterRead to start playing audio immediately on Chunk #1 arrival (~0.35-0.8s TTFA).
+/// </summary>
+public sealed class StreamingRadioBuffer
+{
+    readonly object sync = new object();
+    readonly float[] ring = new float[48000 * 35];
+    int readPos;
+    int writePos;
+    int count;
+    int srcRate = 24000;
+    int dstRate = 48000;
+    bool hasPrevSrc;
+    float prevSrcSample;
+    float phase;
+    bool endOfStream;
+
+    public int BufferedCount { get { lock (sync) return count; } }
+    public bool IsEndOfStream { get { lock (sync) return endOfStream; } }
+    public bool IsFinishedAndEmpty { get { lock (sync) return endOfStream && count == 0; } }
+
+    public void Reset(int sourceSampleRate, int unityOutputSampleRate)
+    {
+        lock (sync)
+        {
+            readPos = 0;
+            writePos = 0;
+            count = 0;
+            srcRate = Mathf.Max(8000, sourceSampleRate);
+            dstRate = Mathf.Max(8000, unityOutputSampleRate);
+            hasPrevSrc = false;
+            prevSrcSample = 0f;
+            phase = 0f;
+            endOfStream = false;
+        }
+    }
+
+    public void PushPcm16Bytes(byte[] bytes, int byteCount, List<float> captureSrcMono)
+    {
+        int nSrc = byteCount / 2;
+        if (nSrc <= 0) return;
+        lock (sync)
+        {
+            float step = srcRate / (float)dstRate;
+            for (int i = 0; i < nSrc; i++)
+            {
+                short s16 = (short)(bytes[i * 2] | (bytes[i * 2 + 1] << 8));
+                float curr = s16 / 32768f;
+                if (captureSrcMono != null) captureSrcMono.Add(curr);
+
+                if (!hasPrevSrc)
+                {
+                    hasPrevSrc = true;
+                    prevSrcSample = curr;
+                    PushDstSampleNoLock(curr);
+                    continue;
+                }
+
+                // Linearly resample from prevSrcSample -> curr
+                while (phase < 1.0f)
+                {
+                    float v = prevSrcSample + (curr - prevSrcSample) * phase;
+                    PushDstSampleNoLock(v);
+                    phase += step;
+                }
+                phase -= 1.0f;
+                prevSrcSample = curr;
+            }
+        }
+    }
+
+    void PushDstSampleNoLock(float v)
+    {
+        if (count >= ring.Length)
+        {
+            readPos = (readPos + 1) % ring.Length;
+            count--;
+        }
+        ring[writePos] = v;
+        writePos = (writePos + 1) % ring.Length;
+        count++;
+    }
+
+    public void MarkEndOfStream()
+    {
+        lock (sync) endOfStream = true;
+    }
+
+    public int PopBlock(float[] dst, int maxSamples, out bool eosEmpty)
+    {
+        lock (sync)
+        {
+            int n = Mathf.Min(maxSamples, count);
+            for (int i = 0; i < n; i++)
+            {
+                dst[i] = ring[readPos];
+                readPos = (readPos + 1) % ring.Length;
+            }
+            count -= n;
+            eosEmpty = endOfStream && count == 0;
+            return n;
+        }
+    }
+}
 
 /// <summary>
 /// Stage 16 R2: Cached CC0 / Public Domain real dry explosion & debris bank
@@ -811,7 +1108,10 @@ public class MilitaryRadioDspFilter : MonoBehaviour
     public volatile float JammingLevel = 0.0f;
     public volatile int PresetIndex = 0;
     public volatile bool BlastBleedEnabled = true;
+    public volatile bool UseStreamFeed = false;
 
+    public readonly StreamingRadioBuffer StreamBuffer = new StreamingRadioBuffer();
+    float[] streamScratch = new float[2048];
     public readonly float[] ScopeRing = new float[512];
     public volatile int ScopeWriteIdx;
     public volatile float LiveOutputRms;
@@ -901,6 +1201,27 @@ public class MilitaryRadioDspFilter : MonoBehaviour
         }
 
         int n = data.Length;
+        int chCount = Math.Max(1, channels);
+        int frames = n / chCount;
+        bool streamMode = UseStreamFeed;
+        if (streamMode)
+        {
+            if (streamScratch == null || streamScratch.Length < frames)
+                streamScratch = new float[Math.Max(frames, 2048)];
+            int popped = StreamBuffer.PopBlock(streamScratch, frames, out bool eosEmpty);
+            for (int f = 0; f < frames; f++)
+            {
+                float sv = f < popped ? streamScratch[f] : 0f;
+                for (int c = 0; c < chCount; c++)
+                    data[f * chCount + c] = sv;
+            }
+            if (eosEmpty)
+            {
+                UseStreamFeed = false;
+                CarrierOpen = false;
+            }
+        }
+
         float inputPeak = 0f;
         for (int i = 0; i < n; i++)
         {
@@ -910,7 +1231,7 @@ public class MilitaryRadioDspFilter : MonoBehaviour
 
         // Strict Squelch Gate: if carrier is closed AND no voice PCM is flowing, mute output to exact 0.000!
         int scopeIdx = ScopeWriteIdx;
-        if (!carrier && inputPeak < 1e-5f)
+        if (!carrier && !streamMode && inputPeak < 1e-5f)
         {
             Array.Clear(data, 0, n);
             for (int i = 0; i < n; i += Math.Max(1, channels * 4))
@@ -925,7 +1246,6 @@ public class MilitaryRadioDspFilter : MonoBehaviour
         }
 
         double sumSq = 0.0;
-        int chCount = Math.Max(1, channels);
         for (int i = 0; i < n; i += chCount)
         {
             float mono = 0f;

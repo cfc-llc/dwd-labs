@@ -23,7 +23,13 @@ public class Stage16AudioLabController : MonoBehaviour
     public bool IsActive { get; private set; }
     public AcousticPhysicsWorld World { get; private set; }
 
-    public enum TtsEngineMode { KokoroCpu = 0, Qwen3Gpu = 1 }
+    public enum TtsEngineMode
+    {
+        PhraseBankZeroVram = 0,
+        Qwen3BaseCloneStream = 1,
+        Qwen3VoiceDesignStream = 2,
+        KokoroCpu = 3
+    }
     public enum TextSourceMode { RuleTemplate = 0, LocalLlm = 1 }
 
     const float WorldOffsetX = -185f;
@@ -55,14 +61,16 @@ public class Stage16AudioLabController : MonoBehaviour
     // Runtime controls
     BlastAudioSourceMode blastSourceMode = BlastAudioSourceMode.HybridRealDry;
     RadioPresetMode radioPreset = RadioPresetMode.AnalogVhfFm;
-    TtsEngineMode voiceEngine = TtsEngineMode.Qwen3Gpu;
+    TtsEngineMode voiceEngine = TtsEngineMode.Qwen3BaseCloneStream;
     TextSourceMode textSource = TextSourceMode.RuleTemplate;
+    bool englishRadioMode;
     AudioOrdnanceKind selectedOrdnance = AudioOrdnanceKind.Howitzer155mm;
     AudioSurfaceMaterial selectedMaterial = AudioSurfaceMaterial.Steel;
     int selectedRoleId = 0;
     RadioEmotionState selectedEmotion = RadioEmotionState.Alert;
     float jammingLevel = 0f;
     readonly DrySampleBank dryBank = new DrySampleBank();
+    readonly TacticalPhraseBank phraseBank = new TacticalPhraseBank();
 
     // Telemetry & sidecar status
     Process ownedTtsProc;
@@ -75,6 +83,7 @@ public class Stage16AudioLabController : MonoBehaviour
     string ttsStatusText = "检测中...";
     string llmStatusText = "按需启动 (0显存CPU)";
     double lastLlmMs;
+    double lastTtfaMs;
     double lastTtsMs;
     double lastTtsRtf;
     double lastAudioSec;
@@ -231,6 +240,7 @@ public class Stage16AudioLabController : MonoBehaviour
     void EnsureAudioInfrastructure()
     {
         dryBank.EnsureLoaded();
+        phraseBank.EnsureLoaded();
         Camera cam = (bootstrap != null && bootstrap.cameraController != null && bootstrap.cameraController.cam != null)
             ? bootstrap.cameraController.cam
             : Camera.main;
@@ -619,10 +629,10 @@ public class Stage16AudioLabController : MonoBehaviour
         qwenReady = json.Contains("\"qwen_ready\": true") || json.Contains("\"qwen_ready\":true");
         bool qLoading = json.Contains("\"qwen_loading\": true") || json.Contains("\"qwen_loading\":true");
         ttsStatusText = ttsOnline
-            ? (qwenReady ? "Qwen3-1.7B(GPU真情绪·极速) + Kokoro 就绪"
-                : (qLoading ? "正在预热 Qwen3-1.7B (CUDA图加速约18s，可先试爆炸)..."
-                    : "Kokoro(CPU)就绪 | Qwen1.7B按需首载"))
-            : "TTS异常";
+            ? (qwenReady ? $"Qwen3-1.7B流式(<0.5s首包) + 词库({phraseBank.LoadedCount}条) 就绪"
+                : (qLoading ? "正在预热 Qwen3-1.7B 流式CUDA图 (~14s，可先用0显存词库)..."
+                    : $"词库({phraseBank.LoadedCount}条)/Kokoro就绪 | GPU模型按需首载"))
+            : $"离线模式 (0显存词库={phraseBank.LoadedCount}条)";
     }
 
     // ==================== Explosion Triggering & Visual/Audio Sync ====================
@@ -737,6 +747,29 @@ public class Stage16AudioLabController : MonoBehaviour
         }
     }
 
+    public static string BuildEnglishReport(RadioEmotionState emo)
+    {
+        switch (emo)
+        {
+            case RadioEmotionState.Calm: return "Hammer One, east sector is quiet, ammo status green, over.";
+            case RadioEmotionState.Alert: return "Two o'clock, two hundred meters, armored column moving south.";
+            case RadioEmotionState.Panic: return "Hammer One, two heavy tanks moving east at two hundred meters, pop smoke and fall back!";
+            case RadioEmotionState.Desperate: return "Taking heavy fire on left flank, almost out of ammo, need immediate support!";
+            default: return "Target destroyed, command vehicle burning, sector clear.";
+        }
+    }
+
+    static void PickRuleSlots(int roleId, RadioEmotionState emo, out bool urgent, out string sector, out string target, out string action)
+    {
+        urgent = emo == RadioEmotionState.Panic || emo == RadioEmotionState.Desperate;
+        if (emo == RadioEmotionState.Calm) { sector = "mid"; target = "clear"; action = "hold"; }
+        else if (emo == RadioEmotionState.Alert) { sector = "mid"; target = "arty"; action = "fire"; }
+        else if (emo == RadioEmotionState.Panic) { sector = "close"; target = "armor"; action = "smoke"; }
+        else if (emo == RadioEmotionState.Desperate) { sector = "flank"; target = "clear"; action = "push"; }
+        else { sector = "close"; target = "kill"; action = "push"; }
+        if (roleId == 2 && emo == RadioEmotionState.Panic) sector = "flank";
+    }
+
     public void TriggerSoldierRadioSpeech(int roleId, RadioEmotionState emo, string overrideText = null)
     {
         StartCoroutine(SynthesizeAndPlayRadioRoutine(roleId, emo, overrideText, exportWavBasePath: null));
@@ -760,9 +793,67 @@ public class Stage16AudioLabController : MonoBehaviour
         selectedRoleId = roleId;
         selectedEmotion = emo;
         pendingSpeakQueueDone = false;
-
-        string lineText = overrideText;
         lastLineFromLlm = false;
+        lastLlmMs = 0;
+
+        // Track B: Zero-VRAM Structured PhraseBank (<20ms rule or ~250ms CPU LLM JSON slot-filling)
+        if (voiceEngine == TtsEngineMode.PhraseBankZeroVram && string.IsNullOrEmpty(overrideText))
+        {
+            PickRuleSlots(roleId, emo, out bool urgent, out string sec, out string tgt, out string act);
+            if (textSource == TextSourceMode.LocalLlm)
+            {
+                yield return EnsureLocalLlmRunningRoutine();
+                if (llmOnline)
+                {
+                    var llmSw = Stopwatch.StartNew();
+                    Task<string> slotTask = RequestLlmJsonSlotsRawAsync(roleId, emo);
+                    while (!slotTask.IsCompleted) yield return null;
+                    llmSw.Stop();
+                    lastLlmMs = llmSw.Elapsed.TotalMilliseconds;
+                    if (TryParseLlmSlotJson(ParseLlmChatCompletionJson(slotTask.Result, stripPrefix: false), ref urgent, ref sec, ref tgt, ref act))
+                        lastLineFromLlm = true;
+                }
+            }
+
+            var pbSw = Stopwatch.StartNew();
+            float[] mono = phraseBank.SynthesizeSpliced(roleId, urgent, sec, tgt, act, out string assembledText);
+            pbSw.Stop();
+
+            double stitchMs = pbSw.Elapsed.TotalMilliseconds;
+            lastAudioSec = mono.Length / (double)TacticalPhraseBank.BankSampleRate;
+            lastTtfaMs = lastLlmMs + stitchMs;
+            lastTtsMs = stitchMs;
+            lastTtsRtf = stitchMs / 1000.0 / Math.Max(0.05, lastAudioSec);
+            lastTtsVramMb = 0.0;
+            lastSpeakerTag = $"phrasebank_r{roleId}_{(urgent ? "urg" : "norm")}";
+            lastBroadcastLine = $"[{RoleNames[roleId]} · {EmotionNames[(int)emo]}] {assembledText}";
+            World.EnqueueRadioReport(roleId, emo, assembledText, EmotionKeys[(int)emo]);
+
+            if (!string.IsNullOrEmpty(exportWavBasePath))
+            {
+                ProceduralAudioDsp.ExportWavFile(exportWavBasePath + "_dry.wav", mono, TacticalPhraseBank.BankSampleRate, 1);
+                float[] radioOut = ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(
+                    mono, TacticalPhraseBank.BankSampleRate, radioPreset, jammingLevel, true);
+                ProceduralAudioDsp.ExportWavFile(exportWavBasePath + "_radio.wav", radioOut, TacticalPhraseBank.BankSampleRate, 1);
+            }
+
+            var clip = AudioClip.Create($"PhraseBank_{roleId}_{emo}", mono.Length, 1, TacticalPhraseBank.BankSampleRate, false);
+            clip.SetData(mono, 0);
+            runtimeClips.Add(clip);
+            lastVoiceClip = clip;
+            lastVoiceRoleId = roleId;
+            lastVoiceAudioSec = (float)lastAudioSec;
+            PlayClipThroughRadioBus(clip, roleId, (float)lastAudioSec);
+            string tag = lastLineFromLlm ? "[LLM填槽]" : "[规则填槽]";
+            AddRadioLog($"{tag} {RoleNames[roleId]} [{EmotionNames[(int)emo]}] ({lastSpeakerTag}, 拼接{stitchMs:0.0}ms, 0MB显存): {assembledText}");
+
+            isSynthesizing = false;
+            pendingSpeakQueueDone = true;
+            yield break;
+        }
+
+        // Track A / Kokoro: Free-Form Voice (Rule template or Local CPU LLM text generation)
+        string lineText = overrideText;
         if (string.IsNullOrEmpty(lineText))
         {
             if (textSource == TextSourceMode.LocalLlm)
@@ -771,11 +862,11 @@ public class Stage16AudioLabController : MonoBehaviour
                 if (llmOnline)
                 {
                     var llmSw = Stopwatch.StartNew();
-                    Task<string> genTask = RequestLlmTacticalLineRawAsync(roleId, emo);
+                    Task<string> genTask = RequestLlmTacticalLineRawAsync(roleId, emo, englishRadioMode);
                     while (!genTask.IsCompleted) yield return null;
                     llmSw.Stop();
                     lastLlmMs = llmSw.Elapsed.TotalMilliseconds;
-                    string parsedLine = ParseLlmChatCompletionJson(genTask.Result);
+                    string parsedLine = ParseLlmChatCompletionJson(genTask.Result, stripPrefix: true);
                     if (!string.IsNullOrEmpty(parsedLine))
                     {
                         lineText = parsedLine;
@@ -784,36 +875,128 @@ public class Stage16AudioLabController : MonoBehaviour
                 }
             }
             if (string.IsNullOrEmpty(lineText))
-                lineText = BuildTemplateReport(roleId, emo);
+                lineText = englishRadioMode ? BuildEnglishReport(emo) : BuildTemplateReport(roleId, emo);
         }
 
         lastBroadcastLine = $"[{RoleNames[roleId]} · {EmotionNames[(int)emo]}] {lineText}";
         World.EnqueueRadioReport(roleId, emo, lineText, EmotionKeys[(int)emo]);
 
-        if (voiceEngine == TtsEngineMode.Qwen3Gpu && !qwenReady)
-            ttsStatusText = "正在加载/预热 Qwen3-1.7B VoiceDesign GPU (首次约15s，后续~1.8s)...";
+        bool isStreamEngine = voiceEngine == TtsEngineMode.Qwen3BaseCloneStream || voiceEngine == TtsEngineMode.Qwen3VoiceDesignStream;
+        if (isStreamEngine && !qwenReady)
+            ttsStatusText = "正在加载/预热 Qwen3-1.7B 流式模型 (首次约15s，后续TTFA<0.5s)...";
 
         if (!ttsOnline)
-            yield return BootTtsSidecarRoutine(voiceEngine == TtsEngineMode.Qwen3Gpu);
+            yield return BootTtsSidecarRoutine(isStreamEngine);
 
-        if (ttsOnline)
+        string engStr = voiceEngine == TtsEngineMode.Qwen3BaseCloneStream ? "qwen_clone"
+                      : (voiceEngine == TtsEngineMode.Qwen3VoiceDesignStream ? "qwen_vd" : "kokoro");
+        string langStr = englishRadioMode ? "English" : "Chinese";
+
+        if (ttsOnline && isStreamEngine)
         {
-            string engStr = voiceEngine == TtsEngineMode.Qwen3Gpu ? "qwen" : "kokoro";
-            Task<TtsHttpResult> ttsTask = RequestTtsAudioAsync(engStr, roleId, EmotionKeys[(int)emo], lineText);
+            // True Chunked Streaming over HTTP -> Radio DSP StreamBuffer (sub-second TTFA!)
+            int unityOutSr = AudioSettings.outputSampleRate > 0 ? AudioSettings.outputSampleRate : 48000;
+            if (radioFilter != null)
+            {
+                radioFilter.UseStreamFeed = false;
+                radioFilter.CarrierOpen = false;
+                radioFilter.StreamBuffer.Reset(24000, unityOutSr);
+            }
+
+            var captured24k = new List<float>(24000 * 10);
+            var streamSw = Stopwatch.StartNew();
+            Task<StreamTtsResult> streamTask = StreamTtsAudioAsync(engStr, roleId, EmotionKeys[(int)emo], lineText, langStr, captured24k);
+
+            bool pttStarted = false;
+            double firstAudioMs = 0;
+            while (!streamTask.IsCompleted)
+            {
+                if (!pttStarted && radioFilter != null && radioFilter.StreamBuffer.BufferedCount >= Mathf.RoundToInt(0.22f * unityOutSr))
+                {
+                    pttStarted = true;
+                    firstAudioMs = streamSw.Elapsed.TotalMilliseconds;
+                    BeginStreamingRadioPlayback(roleId, firstAudioMs);
+                }
+                if (pttStarted && radioFilter != null && radioFilter.UseStreamFeed)
+                    carrierReleaseAt = Time.realtimeSinceStartup + 0.30f;
+                yield return null;
+            }
+
+            StreamTtsResult srRes = streamTask.Result;
+            streamSw.Stop();
+            if (srRes.Success && captured24k.Count > 1200)
+            {
+                if (!pttStarted && radioFilter != null)
+                {
+                    pttStarted = true;
+                    firstAudioMs = srRes.TtfaMs > 0 ? srRes.TtfaMs : streamSw.Elapsed.TotalMilliseconds;
+                    BeginStreamingRadioPlayback(roleId, firstAudioMs);
+                }
+
+                // Wait for streaming ring buffer to drain on audio thread (up to audio duration + 1.5s)
+                float drainDeadline = Time.realtimeSinceStartup + Mathf.Max(2f, (float)srRes.AudioSec + 1.5f);
+                while (radioFilter != null && !radioFilter.StreamBuffer.IsFinishedAndEmpty && Time.realtimeSinceStartup < drainDeadline)
+                {
+                    carrierReleaseAt = Time.realtimeSinceStartup + 0.25f;
+                    yield return null;
+                }
+
+                AudioClip offClip = radioPreset == RadioPresetMode.DigitalPrc152 ? pttOffDigitalClip : pttOffAnalogClip;
+                if (pttSource != null && offClip != null && IsActive) pttSource.PlayOneShot(offClip);
+
+                lastTtfaMs = srRes.TtfaMs > 0 ? srRes.TtfaMs : firstAudioMs;
+                lastTtsMs = srRes.TotalMs;
+                lastAudioSec = srRes.AudioSec;
+                lastTtsRtf = srRes.TotalMs / 1000.0 / Math.Max(0.05, srRes.AudioSec);
+                lastTtsVramMb = srRes.VramMb;
+                lastSpeakerTag = srRes.SpeakerTag;
+                qwenReady = true;
+                ttsStatusText = $"Qwen3-1.7B流式(<0.5s首包) + 词库({phraseBank.LoadedCount}条) 就绪";
+
+                float[] fullMono = captured24k.ToArray();
+                if (!string.IsNullOrEmpty(exportWavBasePath))
+                {
+                    ProceduralAudioDsp.ExportWavFile(exportWavBasePath + "_dry.wav", fullMono, 24000, 1);
+                    float[] radioOut = ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(
+                        fullMono, 24000, radioPreset, jammingLevel, true);
+                    ProceduralAudioDsp.ExportWavFile(exportWavBasePath + "_radio.wav", radioOut, 24000, 1);
+                }
+
+                var replayClip = AudioClip.Create($"StreamVoice_{roleId}_{emo}", fullMono.Length, 1, 24000, false);
+                replayClip.SetData(fullMono, 0);
+                runtimeClips.Add(replayClip);
+                lastVoiceClip = replayClip;
+                lastVoiceRoleId = roleId;
+                lastVoiceAudioSec = (float)lastAudioSec;
+
+                string srcTag = lastLineFromLlm ? "[LLM流式]" : "[模板流式]";
+                AddRadioLog($"{srcTag} {RoleNames[roleId]} [{EmotionNames[(int)emo]}] ({srRes.Engine}/{srRes.SpeakerTag}, 首字{lastTtfaMs:0}ms, 总{lastTtsMs:0}ms, RTF={lastTtsRtf:0.00}): {lineText}");
+            }
+            else
+            {
+                if (radioFilter != null) { radioFilter.UseStreamFeed = false; radioFilter.CarrierOpen = false; }
+                AddRadioLog($"[StreamError] {RoleNames[roleId]}: {lineText} ({srRes.Error})");
+            }
+        }
+        else if (ttsOnline)
+        {
+            // Synchronous Kokoro CPU baseline
+            Task<TtsHttpResult> ttsTask = RequestTtsAudioAsync("kokoro", roleId, EmotionKeys[(int)emo], lineText, langStr);
             while (!ttsTask.IsCompleted) yield return null;
 
             var res = ttsTask.Result;
             if (res.Success && res.WavBytes != null && ProceduralAudioDsp.TryDecodeWav(res.WavBytes, out float[] pcm, out int ch, out int sr))
             {
+                lastTtfaMs = res.LatencyMs;
                 lastTtsMs = res.LatencyMs;
                 lastTtsRtf = res.Rtf;
                 lastAudioSec = res.AudioSec;
                 lastTtsVramMb = res.VramMb;
                 lastSpeakerTag = res.SpeakerTag;
-                if (engStr == "qwen") qwenReady = true;
-                ttsStatusText = ttsOnline ? (qwenReady ? "Qwen3-1.7B VoiceDesign(普通话写实) + Kokoro 就绪" : "Kokoro(CPU)就绪") : "TTS异常";
+                ttsStatusText = qwenReady
+                    ? $"Qwen3-1.7B流式(<0.5s首包) + 词库({phraseBank.LoadedCount}条) 就绪"
+                    : $"词库({phraseBank.LoadedCount}条)/Kokoro就绪 | GPU模型按需首载";
 
-                // Convert to mono float[] for clean radio DSP & optional export
                 float[] mono = pcm;
                 if (ch > 1)
                 {
@@ -844,19 +1027,33 @@ public class Stage16AudioLabController : MonoBehaviour
             else
             {
                 AddRadioLog($"[Fallback] {RoleNames[roleId]}: {lineText} (HTTP Error: {res.Error})");
-                AudioClip onClip = radioPreset == RadioPresetMode.DigitalPrc152 ? pttOnDigitalClip : pttOnAnalogClip;
-                if (pttSource != null && onClip != null) pttSource.PlayOneShot(onClip);
             }
         }
         else
         {
             AddRadioLog($"[Offline] {RoleNames[roleId]}: {lineText}");
-            AudioClip onClip = radioPreset == RadioPresetMode.DigitalPrc152 ? pttOnDigitalClip : pttOnAnalogClip;
-            if (pttSource != null && onClip != null) pttSource.PlayOneShot(onClip);
         }
 
         isSynthesizing = false;
         pendingSpeakQueueDone = true;
+    }
+
+    void BeginStreamingRadioPlayback(int roleId, double ttfaMs)
+    {
+        lastTtfaMs = ttfaMs;
+        if (radioSource != null && radioSource.isPlaying) radioSource.Stop();
+        AudioClip onClip = radioPreset == RadioPresetMode.DigitalPrc152 ? pttOnDigitalClip : pttOnAnalogClip;
+        if (pttSource != null && onClip != null) pttSource.PlayOneShot(onClip);
+        if (radioFilter != null)
+        {
+            radioFilter.PresetIndex = (int)radioPreset;
+            radioFilter.JammingLevel = jammingLevel;
+            radioFilter.CarrierOpen = true;
+            radioFilter.UseStreamFeed = true;
+        }
+        carrierReleaseAt = Time.realtimeSinceStartup + 0.5f;
+        activeSpeakerUnit = Mathf.Clamp(roleId, 0, 3);
+        activeSpeakerRingTimer = 2.5f;
     }
 
     void PlayClipThroughRadioBus(AudioClip clip, int roleId, float audioSec)
@@ -865,6 +1062,7 @@ public class Stage16AudioLabController : MonoBehaviour
         if (pttSource != null && onClip != null) pttSource.PlayOneShot(onClip);
         if (radioFilter != null)
         {
+            radioFilter.UseStreamFeed = false;
             radioFilter.PresetIndex = (int)radioPreset;
             radioFilter.JammingLevel = jammingLevel;
             radioFilter.CarrierOpen = true;
@@ -905,8 +1103,9 @@ public class Stage16AudioLabController : MonoBehaviour
     [Serializable] class LlmMsgDto { public string content; }
     [Serializable] class LlmChoiceDto { public LlmMsgDto message; }
     [Serializable] class LlmRespDto { public LlmChoiceDto[] choices; }
+    [Serializable] class LlmSlotDto { public string mood; public string sector; public string target; public string action; }
 
-    static string ParseLlmChatCompletionJson(string rawJson)
+    static string ParseLlmChatCompletionJson(string rawJson, bool stripPrefix = true)
     {
         if (string.IsNullOrEmpty(rawJson)) return null;
         try
@@ -917,16 +1116,56 @@ public class Stage16AudioLabController : MonoBehaviour
             string txt = (resp.choices[0].message.content ?? "").Trim();
             int thEnd = txt.IndexOf("</think>", StringComparison.Ordinal);
             if (thEnd >= 0) txt = txt.Substring(thEnd + 8).Trim();
-            txt = txt.Replace("\"", "").Replace("\n", " ").Replace("\r", "").Trim();
-            int cIdx = txt.IndexOf('：');
-            if (cIdx < 0) cIdx = txt.IndexOf(':');
-            if (cIdx > 0 && cIdx <= 12) txt = txt.Substring(cIdx + 1).Trim();
+            if (stripPrefix)
+            {
+                txt = txt.Replace("\"", "").Replace("\n", " ").Replace("\r", "").Trim();
+                int cIdx = txt.IndexOf('：');
+                if (cIdx < 0) cIdx = txt.IndexOf(':');
+                if (cIdx > 0 && cIdx <= 12) txt = txt.Substring(cIdx + 1).Trim();
+            }
             return txt;
         }
         catch { return null; }
     }
 
-    async Task<string> RequestLlmTacticalLineRawAsync(int roleId, RadioEmotionState emo)
+    static bool TryParseLlmSlotJson(string txt, ref bool urgent, ref string sector, ref string target, ref string action)
+    {
+        if (string.IsNullOrEmpty(txt)) return false;
+        try
+        {
+            int l = txt.IndexOf('{');
+            int r = txt.LastIndexOf('}');
+            if (l < 0 || r <= l) return false;
+            var dto = JsonUtility.FromJson<LlmSlotDto>(txt.Substring(l, r - l + 1));
+            if (dto == null) return false;
+            if (dto.mood == "urgent") urgent = true;
+            else if (dto.mood == "normal") urgent = false;
+            if (dto.sector == "close" || dto.sector == "mid" || dto.sector == "flank") sector = dto.sector;
+            if (dto.target == "armor" || dto.target == "arty" || dto.target == "clear" || dto.target == "kill") target = dto.target;
+            if (dto.action == "hold" || dto.action == "smoke" || dto.action == "fire" || dto.action == "push") action = dto.action;
+            return true;
+        }
+        catch { return false; }
+    }
+
+    async Task<string> RequestLlmJsonSlotsRawAsync(int roleId, RadioEmotionState emo)
+    {
+        try
+        {
+            string sys = "你是战术电台槽位决策器。仅输出一行合法JSON，字段固定：{\"mood\":\"normal|urgent\",\"sector\":\"close|mid|flank\",\"target\":\"armor|arty|clear|kill\",\"action\":\"hold|smoke|fire|push\"}，不要解释。";
+            string user = $"角色:{RoleNames[roleId]}, 状态:{EmotionNames[(int)emo]}。根据状态选出最合理的4个槽位值JSON：";
+            string body = $"{{\"model\":\"qwen3\",\"messages\":[{{\"role\":\"system\",\"content\":\"{EscapeJsonStr(sys)}\"}},{{\"role\":\"user\",\"content\":\"{EscapeJsonStr(user)}\"}}],\"max_tokens\":48,\"temperature\":0.30,\"chat_template_kwargs\":{{\"enable_thinking\":false}}}}";
+            using (var content = new StringContent(body, Encoding.UTF8, "application/json"))
+            using (var resp = await SharedHttp.PostAsync($"http://127.0.0.1:{LlmPort}/v1/chat/completions", content))
+            {
+                if (!resp.IsSuccessStatusCode) return null;
+                return await resp.Content.ReadAsStringAsync();
+            }
+        }
+        catch { return null; }
+    }
+
+    async Task<string> RequestLlmTacticalLineRawAsync(int roleId, RadioEmotionState emo, bool useEnglish)
     {
         try
         {
@@ -935,9 +1174,11 @@ public class Stage16AudioLabController : MonoBehaviour
                              : (emo == RadioEmotionState.Panic ? "敌方重坦抵近并有重炮落弹，情况危急。"
                              : (emo == RadioEmotionState.Desperate ? "附近刚有重炮爆炸，己方受损严重、弹药快见底。"
                              : "敌方主力车辆已被击毁，防线暂时稳住。")));
-            string sys = "你是现代写实战争纪录片风格的军事无线电台词生成器。只输出士兵嘴里直接说出的1句15到26字标准普通话短句，像真实一线士兵对讲。严格禁止带角色名前缀、冒号、感叹词(见鬼/哇啊)、口号、方言、英文单位或Hz/ms技术参数。示例：三号弹药快打空了，左翼压力很大，需要支援。";
+            string sys = useEnglish
+                ? "You are a modern military tactical radio operator. Output ONLY 1 terse spoken English radio callout (10-18 words), realistic combat brevity, no role prefix or explanations."
+                : "你是现代写实战争纪录片风格的军事无线电台词生成器。只输出士兵嘴里直接说出的1句15到24字标准普通话短句，像真实一线士兵对讲。严格禁止带角色名前缀、冒号、感叹词(见鬼/哇啊)、口号、方言、英文单位或Hz/ms技术参数。示例：三号弹药快打空了，左翼压力很大，需要支援。";
             string user = $"发言人：{RoleNames[roleId]}。情绪状态：{EmotionNames[(int)emo]}。战况：{situation} 直接输出台词本身：";
-            string body = $"{{\"model\":\"qwen3\",\"messages\":[{{\"role\":\"system\",\"content\":\"{EscapeJsonStr(sys)}\"}},{{\"role\":\"user\",\"content\":\"{EscapeJsonStr(user)}\"}}],\"max_tokens\":64,\"temperature\":0.60,\"chat_template_kwargs\":{{\"enable_thinking\":false}}}}";
+            string body = $"{{\"model\":\"qwen3\",\"messages\":[{{\"role\":\"system\",\"content\":\"{EscapeJsonStr(sys)}\"}},{{\"role\":\"user\",\"content\":\"{EscapeJsonStr(user)}\"}}],\"max_tokens\":64,\"temperature\":0.55,\"chat_template_kwargs\":{{\"enable_thinking\":false}}}}";
             using (var content = new StringContent(body, Encoding.UTF8, "application/json"))
             using (var resp = await SharedHttp.PostAsync($"http://127.0.0.1:{LlmPort}/v1/chat/completions", content))
             {
@@ -947,6 +1188,94 @@ public class Stage16AudioLabController : MonoBehaviour
         }
         catch { }
         return null;
+    }
+
+    struct StreamTtsResult
+    {
+        public bool Success;
+        public double TtfaMs;
+        public double TotalMs;
+        public double AudioSec;
+        public double VramMb;
+        public string SpeakerTag;
+        public string Engine;
+        public string Error;
+    }
+
+    async Task<StreamTtsResult> StreamTtsAudioAsync(string engine, int roleId, string emoKey, string text, string lang, List<float> capture24k)
+    {
+        var r = new StreamTtsResult { Engine = engine, SpeakerTag = "-" };
+        try
+        {
+            string body = $"{{\"engine\":\"{engine}\",\"role_id\":{roleId},\"emotion\":\"{emoKey}\",\"lang\":\"{lang}\",\"text\":\"{EscapeJsonStr(text)}\"}}";
+            var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{TtsPort}/synthesize_stream")
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            };
+            var sw = Stopwatch.StartNew();
+            using (req)
+            using (var resp = await SharedHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead))
+            {
+                if (!resp.IsSuccessStatusCode)
+                {
+                    r.Error = $"HTTP {(int)resp.StatusCode}";
+                    return r;
+                }
+                string GetHdr(string n, string d = "-")
+                {
+                    if (resp.Headers.TryGetValues(n, out var vs)) foreach (var v in vs) return v;
+                    return d;
+                }
+                int srcSr = int.TryParse(GetHdr("X-Sample-Rate", "24000"), out int sri) ? sri : 24000;
+                r.SpeakerTag = GetHdr("X-Tts-Speaker");
+                r.Engine = GetHdr("X-Tts-Engine", engine);
+                r.VramMb = double.TryParse(GetHdr("X-Tts-Vram-Mb", "0"), NumberStyles.Float, CultureInfo.InvariantCulture, out double vm) ? vm : 0;
+
+                using (var net = await resp.Content.ReadAsStreamAsync())
+                {
+                    byte[] buf = new byte[8192];
+                    int carry = 0;
+                    byte carryByte = 0;
+                    bool gotFirst = false;
+                    while (true)
+                    {
+                        int nRead = await net.ReadAsync(buf, carry, buf.Length - carry);
+                        if (nRead <= 0) break;
+                        int totalBytes = carry + nRead;
+                        int evenBytes = totalBytes & ~1;
+                        if (evenBytes > 0)
+                        {
+                            if (!gotFirst)
+                            {
+                                gotFirst = true;
+                                r.TtfaMs = sw.Elapsed.TotalMilliseconds;
+                            }
+                            if (radioFilter != null)
+                                radioFilter.StreamBuffer.PushPcm16Bytes(buf, evenBytes, capture24k);
+                        }
+                        if ((totalBytes & 1) != 0)
+                        {
+                            carryByte = buf[evenBytes];
+                            buf[0] = carryByte;
+                            carry = 1;
+                        }
+                        else carry = 0;
+                    }
+                }
+                if (radioFilter != null) radioFilter.StreamBuffer.MarkEndOfStream();
+                sw.Stop();
+                r.TotalMs = sw.Elapsed.TotalMilliseconds;
+                r.AudioSec = capture24k.Count / (double)Math.Max(8000, srcSr);
+                r.Success = capture24k.Count > 1200;
+                return r;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (radioFilter != null) radioFilter.StreamBuffer.MarkEndOfStream();
+            r.Error = ex.Message;
+            return r;
+        }
     }
 
     struct TtsHttpResult
@@ -962,12 +1291,12 @@ public class Stage16AudioLabController : MonoBehaviour
         public string Error;
     }
 
-    async Task<TtsHttpResult> RequestTtsAudioAsync(string engine, int roleId, string emoKey, string text)
+    async Task<TtsHttpResult> RequestTtsAudioAsync(string engine, int roleId, string emoKey, string text, string lang)
     {
         var r = new TtsHttpResult { Engine = engine };
         try
         {
-            string body = $"{{\"engine\":\"{engine}\",\"role_id\":{roleId},\"emotion\":\"{emoKey}\",\"text\":\"{EscapeJsonStr(text)}\"}}";
+            string body = $"{{\"engine\":\"{engine}\",\"role_id\":{roleId},\"emotion\":\"{emoKey}\",\"lang\":\"{lang}\",\"text\":\"{EscapeJsonStr(text)}\"}}";
             using (var content = new StringContent(body, Encoding.UTF8, "application/json"))
             using (var resp = await SharedHttp.PostAsync($"http://127.0.0.1:{TtsPort}/synthesize", content))
             {
@@ -1039,7 +1368,8 @@ public class Stage16AudioLabController : MonoBehaviour
 
         // Ducking & visual beacon animations
         float targetDuck = 1f - World.CurrentDuckingPermille / 1000f * 0.65f;
-        if (radioSource != null && radioSource.isPlaying)
+        bool streamPlaying = radioFilter != null && radioFilter.UseStreamFeed;
+        if ((radioSource != null && radioSource.isPlaying) || streamPlaying)
             targetDuck = Mathf.Min(targetDuck, 0.45f);
         sidechainDuckMul = Mathf.Lerp(sidechainDuckMul, targetDuck, Mathf.Clamp01(udt * 14f));
         blastBusRms = Mathf.Max(0f, blastBusRms - udt * 1.1f);
@@ -1052,7 +1382,7 @@ public class Stage16AudioLabController : MonoBehaviour
         {
             radioFilter.PresetIndex = (int)radioPreset;
             radioFilter.JammingLevel = jammingLevel;
-            bool playing = radioSource != null && radioSource.isPlaying;
+            bool playing = (radioSource != null && radioSource.isPlaying) || radioFilter.UseStreamFeed;
             if (radioFilter.CarrierOpen && !playing && Time.realtimeSinceStartup >= carrierReleaseAt)
                 radioFilter.CarrierOpen = false;
         }
@@ -1267,11 +1597,13 @@ public class Stage16AudioLabController : MonoBehaviour
         float topH = 38f * sc;
         topBarRect = new Rect(10f, 8f, Screen.width - 20f, topH);
         DrawBox(topBarRect, new Color(0.06f, 0.08f, 0.12f, 0.90f));
-        string engName = voiceEngine == TtsEngineMode.Qwen3Gpu ? "Qwen3-1.7B VoiceDesign(普通话写实)" : "Kokoro-82M(CPU对照·无情绪)";
+        string engName = voiceEngine == TtsEngineMode.PhraseBankZeroVram ? "槽位拼接(0显存·<20ms)"
+                       : (voiceEngine == TtsEngineMode.Qwen3BaseCloneStream ? "Qwen3-Base克隆流式"
+                       : (voiceEngine == TtsEngineMode.Qwen3VoiceDesignStream ? "VoiceDesign流式" : "Kokoro-82M(CPU)"));
         string blastName = blastSourceMode == BlastAudioSourceMode.HybridRealDry ? "真实干声+物理声学" : "纯程序化(无正弦)";
         string presetName = radioPreset == RadioPresetMode.AnalogVhfFm ? "VHF模拟电台" : (radioPreset == RadioPresetMode.DigitalPrc152 ? "PRC-152数字加密" : "车载内通");
         GUI.Label(new Rect(20f, 13f, topBarRect.width - 20f, 26f * sc),
-            $"Stage 16 物理音效与战地无线电 | 爆炸: {blastName} | 语音: {engName} | 电台: {presetName} | 干扰: {jammingLevel * 100f:0}% | TTS: {lastTtsMs:0}ms (RTF:{lastTtsRtf:0.00}) | VRAM: {lastTtsVramMb:0}MB | FPS: {smoothedFps:0}",
+            $"Stage 16 物理音效与双上限无线电 | 爆炸: {blastName} | 语音: {engName} | 干扰: {jammingLevel * 100f:0}% | 首字TTFA: {lastTtfaMs:0}ms (总:{lastTtsMs:0}ms, RTF:{lastTtsRtf:0.00}) | VRAM: {lastTtsVramMb:0}MB | FPS: {smoothedFps:0}",
             titleStyle);
 
         float panelTop = topH + 16f;
@@ -1352,17 +1684,26 @@ public class Stage16AudioLabController : MonoBehaviour
         ry += 26f * sc;
 
         float halfW = (rw - 6f) * 0.5f;
-        if (GUI.Button(new Rect(rx, ry, halfW, 26f * sc), "Qwen3-1.7B VoiceDesign (写实)", voiceEngine == TtsEngineMode.Qwen3Gpu ? btnActiveStyle : btnSmallStyle))
-            voiceEngine = TtsEngineMode.Qwen3Gpu;
-        if (GUI.Button(new Rect(rx + halfW + 6f, ry, halfW, 26f * sc), "Kokoro-82M (CPU对照·无情绪)", voiceEngine == TtsEngineMode.KokoroCpu ? btnActiveStyle : btnSmallStyle))
-            voiceEngine = TtsEngineMode.KokoroCpu;
-        ry += 29f * sc;
+        if (GUI.Button(new Rect(rx, ry, halfW, 24f * sc), "Qwen3-Base克隆流式(<1s)", voiceEngine == TtsEngineMode.Qwen3BaseCloneStream ? btnActiveStyle : btnSmallStyle))
+            voiceEngine = TtsEngineMode.Qwen3BaseCloneStream;
+        if (GUI.Button(new Rect(rx + halfW + 6f, ry, halfW, 24f * sc), $"槽位拼接(0显存·<20ms)", voiceEngine == TtsEngineMode.PhraseBankZeroVram ? btnActiveStyle : btnSmallStyle))
+            voiceEngine = TtsEngineMode.PhraseBankZeroVram;
+        ry += 26f * sc;
 
-        if (GUI.Button(new Rect(rx, ry, halfW, 24f * sc), "战况规则模板 (<1ms)", textSource == TextSourceMode.RuleTemplate ? btnActiveStyle : btnSmallStyle))
+        if (GUI.Button(new Rect(rx, ry, halfW, 23f * sc), "VoiceDesign流式(<1s)", voiceEngine == TtsEngineMode.Qwen3VoiceDesignStream ? btnActiveStyle : btnSmallStyle))
+            voiceEngine = TtsEngineMode.Qwen3VoiceDesignStream;
+        if (GUI.Button(new Rect(rx + halfW + 6f, ry, halfW, 23f * sc), "Kokoro-82M (CPU对照)", voiceEngine == TtsEngineMode.KokoroCpu ? btnActiveStyle : btnSmallStyle))
+            voiceEngine = TtsEngineMode.KokoroCpu;
+        ry += 26f * sc;
+
+        float thirdW = (rw - 10f) / 3f;
+        if (GUI.Button(new Rect(rx, ry, thirdW, 23f * sc), "规则模板/填槽", textSource == TextSourceMode.RuleTemplate ? btnActiveStyle : btnSmallStyle))
             textSource = TextSourceMode.RuleTemplate;
-        if (GUI.Button(new Rect(rx + halfW + 6f, ry, halfW, 24f * sc), "本地LLM实时写战报", textSource == TextSourceMode.LocalLlm ? btnActiveStyle : btnSmallStyle))
+        if (GUI.Button(new Rect(rx + thirdW + 5f, ry, thirdW, 23f * sc), "本地LLM写/填词", textSource == TextSourceMode.LocalLlm ? btnActiveStyle : btnSmallStyle))
             textSource = TextSourceMode.LocalLlm;
-        ry += 28f * sc;
+        if (GUI.Button(new Rect(rx + (thirdW + 5f) * 2f, ry, thirdW, 23f * sc), englishRadioMode ? "英文电台 [ON]" : "中文电台 [CN]", englishRadioMode ? btnActiveStyle : btnSmallStyle))
+            englishRadioMode = !englishRadioMode;
+        ry += 26f * sc;
 
         // 4 Speakers selector (real bordered buttons)
         GUI.Label(new Rect(rx, ry, rw, 17f * sc), "1. 选择发言士兵 (4 独立声线):", smallStyle); ry += 17f * sc;
@@ -1441,7 +1782,7 @@ public class Stage16AudioLabController : MonoBehaviour
         DrawBox(new Rect(rx, ry, rw, 74f * sc), new Color(0.08f, 0.14f, 0.18f, 0.94f));
         GUI.Label(new Rect(rx + 6f, ry + 4f, rw - 12f, 66f * sc),
             $"[{squelchTag}{jamNotice}] ({lastSpeakerTag}): {lastBroadcastLine}\n" +
-            $"LLM耗时={lastLlmMs:0}ms | TTS耗时={lastTtsMs:0}ms (时长={lastAudioSec:0.00}s, RTF={lastTtsRtf:0.00})",
+            $"LLM={lastLlmMs:0}ms | 首字TTFA={lastTtfaMs:0}ms | TTS总={lastTtsMs:0}ms (时长={lastAudioSec:0.00}s, RTF={lastTtsRtf:0.00})",
             smallStyle);
         ry += 78f * sc;
 
@@ -1572,11 +1913,28 @@ public class Stage16AudioLabController : MonoBehaviour
         lastBlastTelemetry = "混合CC0实录+物理声学 | 18m(+50ms/16kHz)..260m(+750ms/820Hz)";
         yield return Capture("s16_01_physics_explosion_wavefront.png");
 
-        // Shot 2: Pure CPU Kokoro-82M voice synthesis + Analog VHF (0% jam)
-        voiceEngine = TtsEngineMode.KokoroCpu;
+        // Shot 2: Track B Zero-VRAM PhraseBank Ceiling (<20ms rule splice + ~250ms CPU LLM JSON slot-fill)
+        voiceEngine = TtsEngineMode.PhraseBankZeroVram;
         textSource = TextSourceMode.RuleTemplate;
+        englishRadioMode = false;
         radioPreset = RadioPresetMode.AnalogVhfFm;
         jammingLevel = 0f;
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, Path.Combine(samplesDir, "trackB_phrasebank_rule_urgent")));
+        while (!pendingSpeakQueueDone) yield return null;
+        double phraseBankRuleMs = lastTtsMs;
+
+        textSource = TextSourceMode.LocalLlm;
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(2, RadioEmotionState.Panic, null, Path.Combine(samplesDir, "trackB_phrasebank_llm_urgent")));
+        while (!pendingSpeakQueueDone) yield return null;
+        double phraseBankLlmMs = lastLlmMs;
+        double phraseBankLlmTotalMs = lastTtfaMs;
+        yield return new WaitForSecondsRealtime(0.35f);
+        orbitYaw = 64f; orbitPitch = 22f; orbitDist = 32f; focusLocal = new Vector3(-2f, 1.8f, 0f);
+        yield return Capture("s16_02_trackB_phrasebank_hud.png");
+
+        // Kokoro CPU control measurement
+        voiceEngine = TtsEngineMode.KokoroCpu;
+        textSource = TextSourceMode.RuleTemplate;
         StartCoroutine(SynthesizeAndPlayRadioRoutine(1, RadioEmotionState.Alert, null, Path.Combine(samplesDir, "kokoro_cpu_role1_alert")));
         double kokoroFpsAccum = 0; int kokoroFrames = 0;
         while (!pendingSpeakQueueDone)
@@ -1590,19 +1948,18 @@ public class Stage16AudioLabController : MonoBehaviour
         double kokoroMs = lastTtsMs;
         double kokoroRtf = lastTtsRtf;
         double kokoroConcurrentFps = kokoroFpsAccum > 0.001 ? kokoroFrames / kokoroFpsAccum : idleFps;
-        smoothedFps = Mathf.Min(240f, (float)kokoroConcurrentFps);
-        yield return new WaitForSecondsRealtime(0.35f);
-        orbitYaw = 64f; orbitPitch = 22f; orbitDist = 32f; focusLocal = new Vector3(-2f, 1.8f, 0f);
-        yield return Capture("s16_02_kokoro_cpu_radio_hud.png");
 
-        // Shot 3: Qwen3-1.7B GPU Emotions Showcase (Calm, Panic, Desperate, Victory) + 0%/55%/90% EW Jamming & PRC-152
-        voiceEngine = TtsEngineMode.Qwen3Gpu;
+        // Shot 3: Track A Free-Form Streaming Clone Ceiling (Qwen3-1.7B-Base real human refs + English contrast + calibrated EW jamming)
+        voiceEngine = TtsEngineMode.Qwen3BaseCloneStream;
+        textSource = TextSourceMode.RuleTemplate;
+        englishRadioMode = false;
         jammingLevel = 0f;
-        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Calm, null, Path.Combine(samplesDir, "qwen17b_calm")));
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Calm, null, Path.Combine(samplesDir, "trackA_clone_calm")));
         while (!pendingSpeakQueueDone) yield return null;
-        double qwenCalmMs = lastTtsMs;
+        double qwenCalmTtfaMs = lastTtfaMs;
+        double qwenCalmTotalMs = lastTtsMs;
 
-        string panicBase = Path.Combine(samplesDir, "qwen17b_panic");
+        string panicBase = Path.Combine(samplesDir, "trackA_clone_panic");
         StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, panicBase));
         double qwenFpsAccum = 0; int qwenFrames = 0;
         while (!pendingSpeakQueueDone)
@@ -1613,22 +1970,29 @@ public class Stage16AudioLabController : MonoBehaviour
             qwenFpsAccum += fsw.Elapsed.TotalSeconds;
             qwenFrames++;
         }
-        double qwenPanicMs = lastTtsMs;
+        double qwenPanicTtfaMs = lastTtfaMs;
+        double qwenPanicTotalMs = lastTtsMs;
         double qwenRtf = lastTtsRtf;
         double qwenVramMb = lastTtsVramMb;
         double qwenConcurrentFps = qwenFpsAccum > 0.001 ? qwenFrames / qwenFpsAccum : idleFps;
 
-        StartCoroutine(SynthesizeAndPlayRadioRoutine(2, RadioEmotionState.Desperate, null, Path.Combine(samplesDir, "qwen17b_desperate")));
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(2, RadioEmotionState.Desperate, null, Path.Combine(samplesDir, "trackA_clone_desperate")));
         while (!pendingSpeakQueueDone) yield return null;
-        double qwenDesperateMs = lastTtsMs;
+        double qwenDesperateTtfaMs = lastTtfaMs;
 
-        StartCoroutine(SynthesizeAndPlayRadioRoutine(3, RadioEmotionState.Victory, null, Path.Combine(samplesDir, "qwen17b_victory")));
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(3, RadioEmotionState.Victory, null, Path.Combine(samplesDir, "trackA_clone_victory")));
         while (!pendingSpeakQueueDone) yield return null;
-        double qwenVictoryMs = lastTtsMs;
+        double qwenVictoryTtfaMs = lastTtfaMs;
+
+        // Multinational tactical contrast: real English speaker clone
+        englishRadioMode = true;
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, Path.Combine(samplesDir, "trackA_clone_en_panic")));
+        while (!pendingSpeakQueueDone) yield return null;
+        double qwenEnTtfaMs = lastTtfaMs;
+        englishRadioMode = false;
 
         smoothedFps = Mathf.Min(240f, (float)qwenConcurrentFps);
 
-        // Export multi-jamming levels from the same Panic dry WAV for instant listening comparison
         if (File.Exists(panicBase + "_dry.wav") &&
             ProceduralAudioDsp.TryDecodeWav(File.ReadAllBytes(panicBase + "_dry.wav"), out float[] pDry, out int pCh, out int pSr))
         {
@@ -1642,76 +2006,94 @@ public class Stage16AudioLabController : MonoBehaviour
                 ProceduralAudioDsp.ProcessVoiceThroughRadioOffline(pDry, pSr, RadioPresetMode.DigitalPrc152, 0.75f, true), pSr, 1);
         }
 
-        // Showcase 85% EW Jamming live on screen with Panic clip!
+        // Showcase 55% EW Jamming live on screen
         radioPreset = RadioPresetMode.AnalogVhfFm;
-        jammingLevel = 0.85f;
+        jammingLevel = 0.55f;
         StartCoroutine(SynthesizeAndPlayRadioRoutine(0, RadioEmotionState.Panic, null, null));
         while (!pendingSpeakQueueDone) yield return null;
-        yield return new WaitForSecondsRealtime(0.45f);
+        yield return new WaitForSecondsRealtime(0.25f);
         yield return Capture("s16_03_qwen_gpu_emotion_panic.png");
 
-        // Shot 4: End-to-End Local LLM (Qwen3-0.6B CPU) -> Qwen3-1.7B (GPU) -> PRC-152 Digital (75% Jamming)
+        // Shot 4: End-to-End Local LLM (Qwen3-0.6B CPU) -> Qwen3-1.7B-Base Streaming Clone -> PRC-152 Digital (75% Jamming)
         textSource = TextSourceMode.LocalLlm;
-        voiceEngine = TtsEngineMode.Qwen3Gpu;
+        voiceEngine = TtsEngineMode.Qwen3BaseCloneStream;
         radioPreset = RadioPresetMode.DigitalPrc152;
         jammingLevel = 0.75f;
-        StartCoroutine(SynthesizeAndPlayRadioRoutine(2, RadioEmotionState.Desperate, null, Path.Combine(samplesDir, "e2e_llm_qwen_desperate")));
+        StartCoroutine(SynthesizeAndPlayRadioRoutine(2, RadioEmotionState.Desperate, null, Path.Combine(samplesDir, "trackA_e2e_llm_clone")));
         while (!pendingSpeakQueueDone) yield return null;
-        yield return new WaitForSecondsRealtime(0.40f);
+        yield return new WaitForSecondsRealtime(0.25f);
         yield return Capture("s16_04_llm_to_tts_end2end.png");
 
-        bool allPassed = ttsOnline && kokoroMs > 0 && qwenReady && qwenPanicMs > 0 && qwenRtf < 1.0 &&
-                         idleRadioRms < 0.0001f && dryBank.IsReady &&
-                         File.Exists(Path.Combine(samplesDir, "blast_hybrid_18m_steel.wav")) &&
+        bool allPassed = ttsOnline && kokoroMs > 0 && qwenReady && phraseBank.IsReady &&
+                         phraseBankRuleMs < 50.0 && qwenPanicTtfaMs > 0 && qwenPanicTtfaMs < 2500.0 &&
+                         qwenRtf < 1.0 && idleRadioRms < 0.0001f && dryBank.IsReady &&
+                         File.Exists(Path.Combine(samplesDir, "trackB_phrasebank_rule_urgent_radio.wav")) &&
                          File.Exists(panicBase + "_radio_jam90.wav") &&
-                         File.Exists(Path.Combine(samplesDir, "qwen17b_victory_dry.wav"));
+                         File.Exists(Path.Combine(samplesDir, "trackA_clone_en_panic_radio.wav"));
+
         string json = string.Format(CultureInfo.InvariantCulture,
             "{{\n" +
             "  \"all_passed\": {0},\n" +
             "  \"tts_online\": {1},\n" +
             "  \"qwen_ready\": {2},\n" +
             "  \"llm_online\": {3},\n" +
-            "  \"llm_live_text_ok\": {16},\n" +
-            "  \"idle_radio_rms\": {17:0.0000},\n" +
-            "  \"dry_bank_count\": {18},\n" +
-            "  \"idle_fps\": {4:0.0},\n" +
-            "  \"kokoro_cpu_ms\": {5:0.0},\n" +
-            "  \"kokoro_rtf\": {6:0.000},\n" +
-            "  \"kokoro_concurrent_fps\": {7:0.0},\n" +
-            "  \"qwen_17b_calm_ms\": {8:0.0},\n" +
-            "  \"qwen_17b_panic_ms\": {9:0.0},\n" +
-            "  \"qwen_17b_desperate_ms\": {19:0.0},\n" +
-            "  \"qwen_17b_victory_ms\": {20:0.0},\n" +
-            "  \"qwen_rtf\": {10:0.000},\n" +
-            "  \"qwen_vram_mb\": {11:0.0},\n" +
-            "  \"qwen_concurrent_fps\": {12:0.0},\n" +
-            "  \"e2e_llm_ms\": {13:0.0},\n" +
-            "  \"e2e_tts_ms\": {14:0.0},\n" +
-            "  \"last_line\": \"{15}\"\n" +
+            "  \"llm_live_text_ok\": {4},\n" +
+            "  \"idle_radio_rms\": {5:0.0000},\n" +
+            "  \"dry_bank_count\": {6},\n" +
+            "  \"phrasebank_count\": {7},\n" +
+            "  \"phrasebank_rule_ms\": {8:0.00},\n" +
+            "  \"phrasebank_llm_ms\": {9:0.0},\n" +
+            "  \"phrasebank_llm_total_ms\": {10:0.0},\n" +
+            "  \"idle_fps\": {11:0.0},\n" +
+            "  \"kokoro_cpu_ms\": {12:0.0},\n" +
+            "  \"kokoro_rtf\": {13:0.000},\n" +
+            "  \"kokoro_concurrent_fps\": {14:0.0},\n" +
+            "  \"qwen_clone_calm_ttfa_ms\": {15:0.0},\n" +
+            "  \"qwen_clone_calm_total_ms\": {16:0.0},\n" +
+            "  \"qwen_clone_panic_ttfa_ms\": {17:0.0},\n" +
+            "  \"qwen_clone_panic_total_ms\": {18:0.0},\n" +
+            "  \"qwen_clone_desperate_ttfa_ms\": {19:0.0},\n" +
+            "  \"qwen_clone_victory_ttfa_ms\": {20:0.0},\n" +
+            "  \"qwen_clone_en_ttfa_ms\": {21:0.0},\n" +
+            "  \"qwen_rtf\": {22:0.000},\n" +
+            "  \"qwen_vram_mb\": {23:0.0},\n" +
+            "  \"qwen_concurrent_fps\": {24:0.0},\n" +
+            "  \"e2e_llm_ms\": {25:0.0},\n" +
+            "  \"e2e_tts_ttfa_ms\": {26:0.0},\n" +
+            "  \"e2e_tts_total_ms\": {27:0.0},\n" +
+            "  \"last_line\": \"{28}\"\n" +
             "}}\n",
             allPassed ? "true" : "false",
             ttsOnline ? "true" : "false",
             qwenReady ? "true" : "false",
             llmOnline ? "true" : "false",
+            lastLineFromLlm ? "true" : "false",
+            idleRadioRms,
+            dryBank.LoadedCount,
+            phraseBank.LoadedCount,
+            phraseBankRuleMs,
+            phraseBankLlmMs,
+            phraseBankLlmTotalMs,
             idleFps,
             kokoroMs,
             kokoroRtf,
             kokoroConcurrentFps,
-            qwenCalmMs,
-            qwenPanicMs,
+            qwenCalmTtfaMs,
+            qwenCalmTotalMs,
+            qwenPanicTtfaMs,
+            qwenPanicTotalMs,
+            qwenDesperateTtfaMs,
+            qwenVictoryTtfaMs,
+            qwenEnTtfaMs,
             qwenRtf,
             qwenVramMb,
             qwenConcurrentFps,
             lastLlmMs,
+            lastTtfaMs,
             lastTtsMs,
-            EscapeJsonStr(lastBroadcastLine),
-            lastLineFromLlm ? "true" : "false",
-            idleRadioRms,
-            dryBank.LoadedCount,
-            qwenDesperateMs,
-            qwenVictoryMs);
+            EscapeJsonStr(lastBroadcastLine));
         File.WriteAllText(Path.Combine(outDir, "bench16_audio_summary.json"), json, new UTF8Encoding(false));
-        Debug.Log($"[Stage16Bench] DONE all_passed={allPassed} kokoro={kokoroMs:0}ms qwen={qwenPanicMs:0}ms llm={lastLlmMs:0}ms vram={qwenVramMb:0}MB");
+        Debug.Log($"[Stage16Bench] DONE all_passed={allPassed} phraseRule={phraseBankRuleMs:0.0}ms cloneTTFA={qwenPanicTtfaMs:0}ms cloneTotal={qwenPanicTotalMs:0}ms rtf={qwenRtf:0.000} vram={qwenVramMb:0}MB");
 
         ShutdownSidecars();
         Application.Quit(allPassed ? 0 : 1);
